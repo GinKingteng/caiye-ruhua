@@ -1,9 +1,28 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// 随包携带的浏览器优先：用户下载完就能用，不要求他先装 Chrome。
+// 相对位置固定为 <Resources>/chrome/...，从本文件往上四层就是 Resources。
+const BUNDLED_CHROME = (() => {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));            // .../server/vendor/zee-rp/studio
+    const res = resolve(here, '..', '..', '..', '..');               // .../Contents/Resources
+    const cands = [
+      join(res, 'chrome', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+      join(res, 'chrome', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+      join(res, 'chrome', 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+      join(res, 'chrome', 'chrome-win64', 'chrome.exe'),
+      join(res, 'chrome', 'chrome-headless-shell-win64', 'chrome-headless-shell.exe'),
+    ];
+    return cands.find(p => existsSync(p)) || '';
+  } catch { return ''; }
+})();
 
 const CHROME_CANDIDATES = [
+  BUNDLED_CHROME,
   process.env.CHROME_BIN,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',

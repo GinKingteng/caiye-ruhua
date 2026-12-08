@@ -136,7 +136,7 @@ try {
   const _c = loadConfig();
   if (_c && typeof _c.outDir === 'string' && isAbsPath(_c.outDir)) OUT = _c.outDir;
 } catch { /* 首次运行没有配置文件 */ }
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.5';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(HERE, 'history.json');
