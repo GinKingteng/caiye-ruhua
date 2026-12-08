@@ -1,0 +1,1311 @@
+#!/usr/bin/env node
+/**
+ * Proto Studio — 最小可行的「一句话 → 可编辑 Axure 原型」客户端
+ *
+ * 流程：自然语言需求 → AI 生成 RP/1 JSON → 语法校验（失败自动重试）→
+ *       compile（出预览图）→ buildInteractiveRp（出原生 .rp）
+ *
+ * 跨平台：路径全部走 path.join，Python 解释器可配置（Windows 填 python.exe 即可）。
+ */
+import http from 'node:http';
+import { homedir } from 'node:os';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseRp1 } from './rp1parse.mjs';
+import { dirname, join, basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const VENDOR = join(HERE, 'vendor', 'zee-rp');
+let OUT = process.env.PROTO_OUT || join(homedir(), 'Documents', '青藤原型');
+
+// 给用户在 Finder 里看得懂的文件名：<标题>.rp，重名自动 -2
+function humanRpName(title) {
+  const clean = String(title || '')
+    .replace(/[\\/:*?"<>|\n\r\t]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[，,。；;：:、]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 16) || '未命名原型';
+  let p = join(OUT, clean + '.rp');
+  let i = 2;
+  while (existsSync(p)) { p = join(OUT, `${clean}-${i}.rp`); i += 1; }
+  return basename(p);
+}
+
+// AI 生成的 spec 里带一个短名字（如「客户列表」），优先用它
+function specName(rpPath) {
+  try {
+    const j = String(rpPath).replace(/\.rp$/i, '.json');
+    if (existsSync(j)) {
+      const d = JSON.parse(readFileSync(j, 'utf8'));
+      if (d && d.name) return String(d.name);
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+// 把机器名产物复制一份成可读名（原文件保留，作为中间产物）
+function publishReadable(srcPath, title) {
+  try {
+    if (!srcPath || !existsSync(srcPath)) return null;
+    const name = humanRpName(specName(srcPath) || title);
+    copyFileSync(srcPath, join(OUT, name));
+    // 预览图也复制一份同名，历史里点开才有图
+    const idDir = join(OUT, String(srcPath).replace(/\.rp$/i, '').split('/').pop());
+    const pv = join(idDir, '01-preview.png');
+    if (existsSync(pv)) {
+      try { copyFileSync(pv, join(OUT, name.replace(/\.rp$/i, '') + '.png')); } catch {}
+    }
+    return name;
+  } catch { return null; }
+}
+/* ---------- 任务进度 / 取消 ----------
+   前端提交转换时带一个 jobId（就是它自己的任务 id），服务端在这条流水线的
+   关键节点上打点；前端轮询 /api/progress 拿「现在真的在哪一步」，不再按秒数猜。
+   报不出进度的路径（比如 AI 生成）前端走不确定态，不编造百分比。 */
+const JOBS = new Map(); // jobId → { step, label, total, startedAt, canceled, children }
+const STAGES = [
+  { key: 'read', label: '读页面结构', step: 0 },
+  { key: 'extract', label: '拆成元件', step: 1 },
+  { key: 'compile', label: '写成 Axure', step: 2 },
+  { key: 'pack', label: '打包 .rp', step: 3 },
+];
+
+// 当前 node 进程的所有后代 pid（取消时用来找到这次转换拉起的 Chrome / Python）
+function descendantPids() {
+  try {
+    const raw = execFileSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 4000 });
+    const byParent = new Map();
+    for (const line of raw.split('\n')) {
+      const p = line.trim().split(/\s+/).map(Number);
+      if (p.length < 2 || !p[0] || !p[1]) continue;
+      if (!byParent.has(p[1])) byParent.set(p[1], []);
+      byParent.get(p[1]).push(p[0]);
+    }
+    const seen = new Set();
+    const stack = [process.pid];
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const c of byParent.get(cur) || []) {
+        if (seen.has(c)) continue;
+        seen.add(c);
+        stack.push(c);
+      }
+    }
+    return seen;
+  } catch { return new Set(); }
+}
+
+function beginJob(id) {
+  const job = {
+    id, step: 0, label: STAGES[0].label, total: STAGES.length,
+    startedAt: Date.now(), canceled: false,
+    children: descendantPids(), // 开工前就存在的，不能碰
+  };
+  JOBS.set(id, job);
+  // 顺手清掉太久之前、没人再问的记录
+  for (const [k, v] of JOBS) {
+    if (Date.now() - v.startedAt > 10 * 60 * 1000) JOBS.delete(k);
+  }
+  return job;
+}
+function stageOf(id, key) {
+  const j = JOBS.get(id);
+  if (!j) return;
+  const s = STAGES.find(x => x.key === key);
+  if (!s) return;
+  j.step = s.step; j.label = s.label;
+}
+function throwIfCanceled(id) {
+  const j = JOBS.get(id);
+  if (j && j.canceled) {
+    const e = new Error('已取消');
+    e.canceled = true;
+    throw e;
+  }
+}
+// 杀掉本次转换新拉起的子进程（Chrome 是独立进程组，先杀组再杀进程）
+function killJobChildren(job) {
+  const now = descendantPids();
+  const fresh = [...now].filter(p => !job.children.has(p));
+  for (const p of fresh) { try { process.kill(-p, 'SIGKILL'); } catch { /* 不是组长 */ } }
+  for (const p of fresh) { try { process.kill(p, 'SIGKILL'); } catch { /* 已经退了 */ } }
+
+  // Chrome 的真身会从 detached 启动器里 fork 出来、被 launchd 收养（ppid=1），
+  // 之后就查不到在 node 的进程树里了。按「本次任务开始之后启动的 zee-studio 临时
+  // profile」把它补收一遍，否则取消完用户机器上会留一堆后台 Chrome。
+  let stray = 0;
+  try {
+    const raw = execFileSync('/bin/ps', ['-axo', 'pid=,lstart=,command='], {
+      encoding: 'utf8', timeout: 4000, maxBuffer: 32 * 1024 * 1024,
+    });
+    const re = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
+    for (const line of raw.split('\n')) {
+      // 只认「Chrome 的临时 profile 目录」这一条，不要只匹配目录名前缀：
+      // 命令行里恰好提到这个字符串的进程（日志、grep、编辑器）不是我们要动的对象。
+      if (!/--user-data-dir=\S*zee-studio-chrome-/.test(line)) continue;
+      const m = line.match(re);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      if (!pid || pid === process.pid || job.children.has(pid)) continue;
+      const started = Date.parse(m[2]);
+      if (Number.isFinite(started) && started + 2000 < job.startedAt) continue; // 早于本次任务，不动
+      try { process.kill(-pid, 'SIGKILL'); } catch { /* 不是组长 */ }
+      try { process.kill(pid, 'SIGKILL'); stray++; } catch { /* 已经退了 */ }
+    }
+  } catch { /* 拿不到进程表就算了 */ }
+
+  return fresh.length + stray;
+}
+
+const CONFIG_PATH = join(HERE, 'config.json');
+const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
+const PORT = Number(process.env.PORT || 7788);
+try {
+  const _c = loadConfig();
+  if (_c && typeof _c.outDir === 'string' && _c.outDir.startsWith('/')) OUT = _c.outDir;
+} catch { /* 首次运行没有配置文件 */ }
+const APP_VERSION = '1.1.3';
+
+mkdirSync(OUT, { recursive: true });
+const HISTORY = join(HERE, 'history.json');
+
+/* ---------- 配置 ---------- */
+const DEFAULT_CONFIG = {
+  apiBase: 'https://api.deepseek.com/v1',
+  apiKey: '',
+  model: 'deepseek-chat',
+  python: process.platform === 'win32' ? 'python' : 'python3',
+  maxRetry: 2,
+};
+function loadConfig() {
+  if (!existsSync(CONFIG_PATH)) return { ...DEFAULT_CONFIG };
+  try { return { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) }; }
+  catch { return { ...DEFAULT_CONFIG }; }
+}
+/* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
+   有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */
+const BUNDLED_PY_BIN = join(dirname(HERE), 'pyenv', 'python', 'bin', 'python3.12');
+const BUNDLED_PY_SITE = join(dirname(HERE), 'pyenv', 'site');
+function bundledPython() {
+  try { return existsSync(BUNDLED_PY_BIN) ? BUNDLED_PY_BIN : ''; } catch { return ''; }
+}
+
+function saveConfig(patch) {
+  const next = { ...loadConfig(), ...patch };
+  writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
+/* ---------- 工具 ---------- */
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    req.on('data', c => { buf += c; if (buf.length > 8 * 1024 * 1024) reject(new Error('body too large')); });
+    req.on('end', () => { try { resolve(buf ? JSON.parse(buf) : {}); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}
+function run(cmd, args, opts = {}) {
+  return new Promise(resolve => {
+    const p = spawn(cmd, args, { cwd: opts.cwd || HERE, env: { ...process.env, ...opts.env } });
+    let out = '', err = '';
+    p.stdout.on('data', d => out += d);
+    p.stderr.on('data', d => err += d);
+    p.on('close', code => resolve({ code, out, err }));
+    p.on('error', e => resolve({ code: -1, out, err: String(e.message || e) }));
+  });
+}
+function pythonEnv(cfg) {
+  const env = { ZEE_PYTHON: process.env.ZEE_PYTHON || effectivePython(cfg) };
+  if (existsSync(BUNDLED_PY_SITE)) env.PYTHONPATH = BUNDLED_PY_SITE;
+  return env;
+}
+function effectivePython(cfg) {
+  // 内置解释器优先；config 里配的路径必须真实存在才算数（换机器后旧路径会失效）
+  const b = bundledPython();
+  if (b) return b;
+  try {
+    if (cfg && cfg.python && existsSync(cfg.python)) return cfg.python;
+  } catch {}
+  return 'python3';
+}
+
+/* ---------- 调 AI ---------- */
+async function callAI(cfg, messages, opts) {
+  if (!cfg.apiKey) throw new Error('还没配置 API Key，点右上角「设置」填入。');
+  const url = cfg.apiBase.replace(/\/+$/, '') + '/chat/completions';
+  const o = opts || {};
+  const body = {
+    model: cfg.model,
+    messages,
+    temperature: o.temperature == null ? 0.3 : o.temperature,
+    max_tokens: o.maxTokens || 8000,
+  };
+  if (!o.noJson) body.response_format = { type: 'json_object' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.apiKey },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = await r.text();
+    if (!r.ok) throw new Error(`AI 接口返回 ${r.status}：${text.slice(0, 400)}`);
+    const json = JSON.parse(text);
+    const choice = json?.choices?.[0];
+    const content = choice?.message?.content;
+    if (!content) throw new Error('AI 没有返回内容：' + text.slice(0, 300));
+    if (choice.finish_reason === 'length') {
+      const e = new Error('生成的页面太长，超出了模型一次能写完的量。');
+      e.truncated = true;
+      e.partial = content;
+      throw e;
+    }
+    return content;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
+/* 括号不匹配时做最小修复：定位第一个多余的闭合符并删除，最多试 20 次 */
+function repairJson(text) {
+  let s = text.trim();
+  if (s.startsWith('```')) s = s.replace(/^```[a-z]*\n?/i, '').replace(/```$/, '');
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a > 0) s = s.slice(a);
+  if (b >= 0 && b < s.length - 1) s = s.slice(0, b + 1);
+
+  for (let round = 0; round < 20; round++) {
+    try { return JSON.parse(s); } catch (e) {
+      const m = /position (\d+)/.exec(e.message);
+      if (!m) break;
+      const pos = +m[1];
+      // 在错误位置附近找多余闭合符：从 pos 往前找最近的 } 或 ]
+      let cut = -1;
+      for (let i = Math.min(pos, s.length - 1); i >= Math.max(0, pos - 40); i--) {
+        if (s[i] === ']' || s[i] === '}') { cut = i; break; }
+      }
+      if (cut < 0) break;
+      s = s.slice(0, cut) + s.slice(cut + 1);
+    }
+  }
+  return null;
+}
+
+/* 从模型输出里抠出 JSON（容忍 ```json 包裹） */
+
+// HTML 导入会把 CSS 渐变原样写进 fill，而 RP/1 的 fill 只接受纯色。
+// 这里把非法的渐变/函数值退化成渐变里的第一个颜色，保证能编译。
+function rgbToHex(str) {
+  const m = String(str).match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
+  if (!m) return null;
+  const to = (n) => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0').toUpperCase();
+  return '#' + to(m[1]) + to(m[2]) + to(m[3]);
+}
+
+function sanitizeRp1(text) {
+  let fixed = 0;
+  const out = text.replace(/\b(fill|color|stroke)="([^"]*)"/g, (whole, prop, val) => {
+    const v = val.trim();
+    if (!v) return whole;
+    // 合法：$token、#RGB/#RRGGBB/#RRGGBBAA、rgb()/rgba()、none、transparent
+    if (/^\$[\w-]+$/.test(v)) return whole;
+    if (/^#[0-9A-Fa-f]{3,8}$/.test(v)) return whole;
+    if (/^rgba?\(/i.test(v)) return whole;
+    if (/^(none|transparent|inherit|currentColor)$/i.test(v)) return whole;
+    // 非法：渐变等多色值，取第一个颜色
+    fixed++;
+    const hex = rgbToHex(v);
+    if (hex) return `${prop}="${hex}"`;
+    const h = v.match(/#[0-9A-Fa-f]{6}\b/);
+    if (h) return `${prop}="${h[0]}"`;
+    return prop === 'fill' ? `${prop}="none"` : whole;
+  });
+  // borderSides 允许字符串，但原生层按位掩码（top=1 right=2 bottom=4 left=8）解析，
+  // html-import 会写成 "bottom" 这种文本，必须转成数字
+  const withSides = out.replace(/\bborderSides=(?:"([^"]*)"|([a-z ]+?)(?=\s|$))/g, (whole, q, bare) => {
+    const val = (q !== undefined ? q : bare) || '';
+    const v = val.trim();
+    if (/^\d+$/.test(v)) return whole;
+    const map = { top: 1, right: 2, bottom: 4, left: 8 };
+    let mask = 0;
+    if (/all/i.test(v)) mask = 15;
+    else v.split(/[\s,]+/).forEach(k => { if (map[k.toLowerCase()]) mask |= map[k.toLowerCase()]; });
+    fixed++;
+    return mask ? `borderSides=${mask}` : '';
+  });
+  return { text: withSides, fixed };
+}
+
+function extractJson(text) {
+  try { return __extractJsonStrict(text); }
+  catch (e) {
+    const fixed = repairJson(text);
+    if (fixed) { console.log('[repair] JSON 括号异常，已自动修复'); return fixed; }
+    throw e;
+  }
+}
+function __extractJsonStrict(text) {
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const raw = fence ? fence[1] : text;
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('AI 输出里找不到 JSON');
+  return JSON.parse(raw.slice(start, end + 1));
+}
+
+/* ---------- 编译流水线 ---------- */
+async function checkSpec(cfg, specPath) {
+  const r = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'check', '--spec', specPath], {
+    env: pythonEnv(cfg),
+  });
+  // check 会返回结构化 JSON：structural_ok 才是「能不能编译」的判据；
+  // aesthetic_ok 只是审美建议（例如留白过多），不该拦下生成。
+  let parsed = null;
+  const lastLine = r.out.trim().split('\n').filter(Boolean).pop() || '';
+  try { parsed = JSON.parse(lastLine); } catch { /* 非 JSON 输出 */ }
+
+  if (parsed) {
+    const ok = parsed.structural_ok !== false && parsed.ok !== false;
+    const diags = (parsed.diagnostics || []).concat(parsed.errors || []);
+    const detail = ok ? '' : JSON.stringify(diags.length ? diags : parsed).slice(0, 1500);
+    return { ok, detail, warnings: parsed.warnings || [] };
+  }
+  const detail = (r.err || r.out).slice(0, 1500);
+  return { ok: r.code === 0, detail, warnings: [] };
+}
+
+// 编译产物里常出现「frame-grp-root 套一层 frame-xxx」的壳，Axure 里打开整页是一个大组合，
+// 要改任何东西都得先取消组合。这里把只有一层、且覆盖整页的壳拆掉，让元件直接挂在页面上。
+function flattenRootGroups(outDir) {
+  // 只拆「页面壳」：root 层、body 容器层。业务分组（卡片、表格行）不叫这些名字。
+  // 多页时同名会加 -2 / -3 后缀，后缀要一起认
+  const isRootShell = name => /(grp-root|frame-root|grp-html_box|frame-html_box)[-_]?\d*$/i.test(String(name || ''));
+  try {
+    const files = readdirSync(outDir).filter(f => /\.axvg\.json$/.test(f));
+    for (const f of files) {
+      const p = join(outDir, f);
+      const doc = JSON.parse(readFileSync(p, 'utf8'));
+      const scene = doc.scene || doc;
+      let items = scene.items || [];
+      let changed = false;
+      // itemType: 1 = 普通元件，0/2 = 组合（见 native-scene.mjs 的 group 判定）
+      for (let guard = 0; guard < 8; guard++) {
+        let hit = false;
+        const next = [];
+        for (const it of items) {
+          const isGroup = it.itemType !== 1;
+          const kids = (it.scene && it.scene.items) || [];
+          if (isGroup && isRootShell(it.name) && kids.length) { next.push(...kids); hit = true; continue; }
+          next.push(it);
+        }
+        if (!hit) break;
+        items = next;
+        changed = true;
+      }
+      if (changed) {
+        scene.items = items;
+        writeFileSync(p, JSON.stringify(doc, null, 2));
+        console.log('[flatten]', f, '→', items.length, '个顶层元件');
+      }
+    }
+  } catch (e) {
+    console.warn('[flatten] skipped:', e.message);
+  }
+}
+
+async function compileAndBuild(cfg, specPath, jobId, onStage) {
+  const outDir = join(OUT, jobId);
+  mkdirSync(outDir, { recursive: true });
+  if (onStage) onStage('compile');
+  const comp = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'compile', '--spec', specPath, '--out-dir', outDir], {
+    env: pythonEnv(cfg),
+  });
+  const planPath = join(outDir, 'compile-plan.json');
+  // proto.py 在「结构性审计不过」时也会返回非 0，但 plan 已经产出了。
+  // 这种情况要继续，把审计结论如实告诉用户，不要当成编译失败。
+  if (comp.code !== 0 && !existsSync(planPath)) {
+    throw new Error('编译失败：' + (comp.err || comp.out).slice(-800));
+  }
+  if (!existsSync(planPath)) throw new Error('编译没有产出 compile-plan.json');
+  flattenRootGroups(outDir);
+
+  if (onStage) onStage('pack');
+  const { buildInteractiveRp } = await import(join(VENDOR, 'scripts', 'proto.mjs'));
+  const rpPath = join(OUT, jobId + '.rp');
+  const rpVersion = Number(cfg.rpVersion) === 11 ? 11 : 9;
+  console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
+  const r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
+
+  const previewPath = join(outDir, '01-preview.png');
+  return {
+    rpPath,
+    previewPath: existsSync(previewPath) ? previewPath : null,
+    auditPath: existsSync(join(outDir, 'audit-report.json')) ? join(outDir, 'audit-report.json') : null,
+    rpBytes: existsSync(rpPath) ? statSync(rpPath).size : 0,
+    sha: r?.rpSha256 || '',
+  };
+}
+
+/* ---------- 最近记录 ---------- */
+function loadHistory() {
+  try { return JSON.parse(readFileSync(HISTORY, 'utf8')); } catch { return []; }
+}
+function pushHistory(rec) {
+  let list = loadHistory();
+  list.unshift({ id: rec.id || rec.jobId || randomUUID().slice(0, 8), ...rec });
+  list = list.slice(0, 500);
+  try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); } catch {}
+}
+function queryHistory({ page = 1, size = 20, kind = '', q = '' } = {}) {
+  let list = loadHistory().map(x => ({
+    kind: x.prompt ? 'prompt' : 'html',
+    title: x.title || (x.prompt ? String(x.prompt).slice(0, 42) : 'HTML 导入'),
+    ...x,
+  }));
+  if (kind) list = list.filter(x => x.kind === kind);
+  const kw = String(q || '').trim().toLowerCase();
+  if (kw) {
+    // 只搜用户看得见的三类字段：名称 / 需求原文 / 源文件名（不能拿整个 JSON 匹配，会命中 id 和 base64）
+    list = list.filter(x => {
+      const hay = [x.title, x.prompt, x.rpName, x.sourceName, x.fileName]
+        .filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(kw);
+    });
+  }
+  const total = list.length;
+  const sizeN = Math.max(1, Math.min(100, Number(size) || 20));
+  const pageN = Math.max(1, Number(page) || 1);
+  const pages = Math.max(1, Math.ceil(total / sizeN));
+  const start = (pageN - 1) * sizeN;
+  return { items: list.slice(start, start + sizeN), total, page: pageN, pages, size: sizeN };
+}
+function deleteHistory(id) {
+  const list = loadHistory();
+  const hit = list.find(x => x.id === id || x.jobId === id);
+  if (!hit) return false;
+  const rest = list.filter(x => x !== hit);
+  try { writeFileSync(HISTORY, JSON.stringify(rest, null, 2), 'utf8'); } catch {}
+  // 一并清掉产物：.rp / 预览图 / rp1 / 导入的 html
+  const base = String(hit.rpName || '').replace(/\.rp$/i, '');
+  const wipe = [];
+  if (hit.rpName) wipe.push(join(OUT, basename(hit.rpName)));
+  if (base) {
+    wipe.push(join(OUT, base + '.rp1'), join(OUT, base + '.html'));
+    try {
+      for (const f of readdirSync(OUT)) {
+        if (f.startsWith(base + '@') || f.startsWith(base + '.')) wipe.push(join(OUT, f));
+      }
+    } catch {}
+  }
+  for (const f of wipe) { try { if (existsSync(f)) unlinkSync(f); } catch {} }
+  return true;
+}
+
+/* ---------- 生成主流程 ---------- */
+async function generate(cfg, userPrompt) {
+  const jobId = randomUUID().slice(0, 8);
+  const specPath = join(OUT, jobId + '.json');
+  const system = readFileSync(PROMPT_PATH, 'utf8');
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: userPrompt },
+  ];
+
+  let lastError = '';
+  for (let attempt = 0; attempt <= cfg.maxRetry; attempt++) {
+    let spec;
+    let raw;
+    try {
+      raw = await callAI(cfg, messages);
+    } catch (e) {
+      if (e.truncated) {
+        lastError = e.message;
+        messages.push({ role: 'assistant', content: e.partial || '' });
+        messages.push({
+          role: 'user',
+          content: '你上次的输出太长了，被接口截断。请压缩内容：合并重复区块、减少示例数据条目（每列表不超过 4 条）、去掉不必要的文案，保持结构完整后重新输出完整 JSON。',
+        });
+        continue;
+      }
+      throw e;
+    }
+    try {
+      spec = extractJson(raw);
+    } catch (e) {
+      lastError = 'AI 输出不是合法 JSON：' + e.message;
+      messages.push({ role: 'assistant', content: raw });
+      messages.push({ role: 'user', content: `你上次输出的不是合法 JSON。请只输出一个 JSON 对象，不要任何解释文字。\n错误：${e.message}` });
+      continue;
+    }
+    writeFileSync(specPath, JSON.stringify(spec, null, 2), 'utf8');
+
+    const chk = await checkSpec(cfg, specPath);
+    if (!chk.ok) {
+      lastError = 'RP/1 语法校验失败：' + chk.detail;
+      messages.push({ role: 'assistant', content: raw });
+      messages.push({
+        role: 'user',
+        content: `这份 RP/1 没通过语法校验。请修正后重新输出完整 JSON。\n错误信息：\n${chk.detail.slice(0, 1500)}`,
+      });
+      continue;
+    }
+
+    const built = await compileAndBuild(cfg, specPath, jobId);
+    return { jobId, specPath, ...built, attempts: attempt + 1 };
+  }
+  throw new Error(lastError || '这次没生成出来。');
+}
+
+/* ---------- 先生成 HTML，再由 HTML 转 Axure ---------- */
+const HTML_PROMPT = join(HERE, 'prompt', 'html.md');
+
+async function generateHtml(cfg, userPrompt) {
+  const jobId = randomUUID().slice(0, 8);
+  const system = readFileSync(HTML_PROMPT, 'utf8');
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: userPrompt },
+  ];
+  let lastError = '';
+  for (let attempt = 0; attempt <= cfg.maxRetry; attempt++) {
+    let raw;
+    try {
+      raw = await callAI(cfg, messages, { noJson: true, maxTokens: 8192, temperature: 0.4 });
+    } catch (e) {
+      if (e.truncated) {
+        lastError = e.message;
+        messages.push({ role: 'assistant', content: e.partial || '' });
+        const tips = [
+          '你的输出被截断了。请压缩到 250 行以内：表格最多 4 行、列表最多 4 条、去掉所有动画和多余装饰，只保留用户明确要求的区块，重新输出完整 HTML。',
+          '还是太长。请只保留最核心的两个区块（用户点名的主区块 + 顶部标题栏），其余全部删掉，控制在 150 行以内，重新输出完整 HTML。',
+          '最后一次：只输出一个最小可用的完整页面（标题 + 一个表格或卡片），80 行以内。'
+        ];
+        messages.push({ role: 'user', content: tips[Math.min(attempt, tips.length - 1)] });
+        continue;
+      }
+      throw e;
+    }
+    let html = String(raw || '').trim();
+    html = html.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/i, '').trim();
+    const i = html.search(/<!doctype\s+html|<html[\s>]/i);
+    if (i > 0) html = html.slice(i);
+    if (!/<html[\s>]/i.test(html) || html.length < 300) {
+      lastError = '输出里没找到完整的 HTML 页面';
+      messages.push({ role: 'assistant', content: raw });
+      messages.push({ role: 'user', content: '你输出的不是完整 HTML。请只输出从 <!doctype html> 开始的完整页面源码，不要解释、不要代码块围栏。' });
+      continue;
+    }
+    const htmlPath = join(OUT, `page-${jobId}.html`);
+    writeFileSync(htmlPath, html, 'utf8');
+    return { jobId, htmlPath, html, attempts: attempt + 1 };
+  }
+  throw new Error(lastError || '这次没生成出来。');
+}
+
+/* 用内部 HTTP 复用 /api/import-html 的整条流水线，避免逻辑重复 */
+async function buildRpFromHtmlPage(html, titleHint, jobId) {
+  const r = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ html, name: titleHint || 'page.html', jobId: jobId || undefined }),
+  });
+  const data = await r.json().catch(() => ({ ok: false, error: '转换服务返回了无法解析的内容' }));
+  if (!r.ok || !data.ok) throw new Error(data.error || ('转换失败 HTTP ' + r.status));
+  return data;
+}
+
+/* ---------- 路由 ---------- */
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  const path = url.pathname;
+
+  try {
+    if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return send(res, 200, readFileSync(join(HERE, 'public', 'index.html')), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'GET' && path.startsWith('/static/')) {
+      const f = join(HERE, 'public', path.slice(8));
+      if (!existsSync(f)) return send(res, 404, { error: 'not found' });
+      const ext = f.split('.').pop();
+      const type = ext === 'css' ? 'text/css' : ext === 'js' ? 'text/javascript' : 'application/octet-stream';
+      res.setHeader('Cache-Control', 'no-store');
+      return send(res, 200, readFileSync(f), type + '; charset=utf-8');
+    }
+    if (req.method === 'GET' && path === '/api/check') {
+    const _u = new URL(req.url, 'http://x');
+    const name = String(_u.searchParams.get('name') || '').replace(/[\/\\]/g, '');
+    const out = { ok: true, html: false, spec: false, rp: false, preview: false, name };
+    if (name) {
+      // 产物目录 html-<hash>：name 可能已经是目录名，也可能是 import-xxx.html / page-xxx.html
+      const dirs = [];
+      if (/^html-/.test(name)) dirs.push(join(OUT, name));
+      const m = name.match(/^(?:import-|page-|deepseek_html_[\d_]+)?([a-z0-9]+)\.html?$/i);
+      if (m) dirs.push(join(OUT, 'html-' + m[1]));
+      for (const d of dirs) {
+        if (existsSync(join(d, 'page_1.spec.json'))) { out.spec = true; out.dir = d; break; }
+      }
+      if (out.dir) {
+        try {
+          const files = readdirSync(out.dir);
+          out.preview = files.some(f => /-preview\.png$/.test(f));
+          out.html = files.length > 0;
+        } catch (e) { /* ignore */ }
+      }
+      const base = (out.dir ? basename(out.dir) : '') || name.replace(/\.html?$/i, '');
+      try {
+        out.rp = readdirSync(OUT).some(f => f.endsWith('.rp') && f.includes(base.replace(/^html-/, '')));
+      } catch (e) { /* ignore */ }
+      if (!out.spec && !out.preview && !out.rp) out.ok = false;
+    }
+    return send(res, 200, JSON.stringify(out), 'application/json; charset=utf-8');
+  }
+
+  if (req.method === 'GET' && path === '/api/tree') {
+      const name = url.searchParams.get('name') || '';
+      if (!name) return send(res, 400, { error: '缺少 name' });
+      let safe = name.replace(/[\\/:*?"<>|]/g, '_');
+      // 产物目录名可能是：
+      //   html-xxxx            （预览目录名，前端直接在传）
+      //   html-xxxx.html       （带后缀）
+      //   import-xxxx.html / page-xxxx.html / deepseek_html_xxx.html
+      // 统一折成 html-xxxx 去试
+      const base = safe.replace(/\.html?$/i, '');
+      let dirCand = null;
+      if (/^html-[a-z0-9_]+$/i.test(base)) dirCand = base;
+      else {
+        const mDir = base.match(/^(?:[a-z_]+-)?([a-z0-9]{4,})$/i);
+        if (mDir) dirCand = 'html-' + mDir[1].toLowerCase();
+      }
+      // 候选清单（都试一遍，别只试一个）
+      const dirList = [];
+      if (dirCand) dirList.push(dirCand);
+      if (base) dirList.push(base);
+      // 1) 直接找 <safe>.spec.json / page_1.spec.json
+      let specFile = null;
+      for (const d of dirList) {
+        const p1 = join(OUT, d, 'page_1.spec.json');
+        if (existsSync(p1)) { specFile = p1; break; }
+      }
+      if (!specFile) {
+        const direct = [join(OUT, `${safe}.spec.json`)];
+        for (const d of direct) if (existsSync(d)) { specFile = d; break; }
+      }
+      // 2) 找同名产物目录
+      if (!specFile) {
+        try {
+          for (const dir of [...dirList, ...readdirSync(OUT)]) {
+            const p1 = join(OUT, dir, 'page_1.spec.json');
+            if (existsSync(p1) && readFileSync(join(OUT, dir, 'compile-plan.json'), 'utf8').includes(safe)) { specFile = p1; break; }
+          }
+        } catch (e) { /* 忽略 */ }
+      }
+      if (!specFile) return send(res, 404, { error: '找不到这个页面的结构文件' });
+      try {
+        const spec = JSON.parse(readFileSync(specFile, 'utf8'));
+        const frames = (spec.frames || []).map(f => ({
+          name: f.name, w: f.w, h: f.h, bg: f.bg,
+          els: (f.children || []).map(el => ({
+            kind: el.kind, name: el.name,
+            x: el.x, y: el.y, w: el.w, h: el.h,
+            fill: el.fill, stroke: el.stroke, radius: el.radius,
+            text: el.text || el.previewText || null,
+            size: el.size, weight: el.weight, color: el.color, align: el.align,
+            b64: el.kind === 'image' ? el.b64 : undefined
+          }))
+        }));
+        return send(res, 200, { ok: true, file: basename(specFile), frames });
+      } catch (e) {
+        return send(res, 500, { error: '解析结构失败：' + e.message });
+      }
+    }
+    if (req.method === 'GET' && path === '/api/preview') {
+      const u = new URL(req.url, 'http://x');
+      const nm = String(u.searchParams.get('name') || '').replace(/[\/\\]/g, '');
+      const f = join(OUT, nm + '.png');
+      if (!nm || !existsSync(f)) return send(res, 404, { error: 'no preview' });
+      return send(res, 200, readFileSync(f), 'image/png');
+    }
+    if (req.method === 'GET' && path === '/api/history') {
+      const u = new URL(req.url, 'http://x');
+      return send(res, 200, queryHistory({
+        page: u.searchParams.get('page'), size: u.searchParams.get('size'),
+        kind: u.searchParams.get('kind') || '', q: u.searchParams.get('q') || '',
+      }));
+    }
+    if (req.method === 'POST' && path === '/api/history/delete') {
+      const body = await readBody(req);
+      const ok = deleteHistory(String(body.id || ''));
+      return send(res, ok ? 200 : 404, ok ? { ok: true } : { ok: false, error: '这条记录已经不存在了' });
+    }
+    if (req.method === 'POST' && path === '/api/reveal') {
+      const body = await readBody(req);
+      const f = join(OUT, basename(body.file || ''));
+      if (!existsSync(f)) return send(res, 404, { error: '文件不存在' });
+      const { exec } = await import('node:child_process');
+      exec(`open -R ${JSON.stringify(f)}`);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/open-rp') {
+      const body = await readBody(req);
+      const f = join(OUT, basename(body.file || ''));
+      if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个文件已经不在了，可能被移动或删除' });
+      const { exec } = await import('node:child_process');
+      exec(`open ${JSON.stringify(f)}`);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'GET' && path === '/api/config') {
+      const c = loadConfig();
+      return send(res, 200, {
+        ...c,
+        base: c.apiBase || c.base || '',
+        apiKey: c.apiKey ? '••••' + c.apiKey.slice(-4) : '',
+        hasKey: !!c.apiKey,
+        outDir: OUT,
+      });
+    }
+    if (req.method === 'POST' && path === '/api/config') {
+      const body = await readBody(req);
+      if (body.apiKey && body.apiKey.startsWith('••••')) delete body.apiKey;
+      const c = saveConfig(body);
+      return send(res, 200, { ok: true, model: c.model, apiBase: c.apiBase, hasKey: !!c.apiKey, rpVersion: c.rpVersion || 9 });
+    }
+    if (req.method === 'GET' && path === '/api/progress') {
+      const id = String(url.searchParams.get('id') || '');
+      const j = JOBS.get(id);
+      if (!j) return send(res, 404, { ok: false, error: '这个任务没有进度可报' });
+      return send(res, 200, {
+        ok: true, step: j.step, label: j.label, total: j.total,
+        elapsedMs: Date.now() - j.startedAt, canceled: j.canceled,
+      });
+    }
+    if (req.method === 'POST' && path === '/api/cancel') {
+      const body = await readBody(req);
+      const id = String(body.id || '');
+      const j = JOBS.get(id);
+      if (!j) return send(res, 404, { ok: false, error: '这个任务已经结束了' });
+      if (j.canceled) return send(res, 200, { ok: true, already: true, killed: 0 });
+      j.canceled = true;
+      // 立刻杀掉它拉起的浏览器/解释器，不等下一次打点
+      const killed = killJobChildren(j);
+      return send(res, 200, { ok: true, killed });
+    }
+    if (req.method === 'POST' && path === '/api/import-html') {
+      const body = await readBody(req);
+      const html = (body.html || '').trim();
+      if (!html) return send(res, 400, { ok: false, error: '没有收到 HTML 内容' });
+      // 前端把自己的任务 id 传上来，就能在 /api/progress 里查到真进度、也能被取消
+      const jobId = String(body.jobId || url.searchParams.get('id') || '').slice(0, 64);
+      const job = jobId ? beginJob(jobId) : null;
+      const stage = k => { if (jobId) stageOf(jobId, k); };
+      const guard = () => { if (jobId) throwIfCanceled(jobId); };
+      const t0 = Date.now();
+      try {
+        const { writeFileSync, mkdirSync } = await import('node:fs');
+        const stamp = Date.now().toString(36);
+        const htmlPath = join(OUT, `import-${stamp}.html`);
+        writeFileSync(htmlPath, html, 'utf8');
+        stage('read');
+        guard();
+
+        const { importHtmlToRp1Spec } = await import(join(VENDOR, 'scripts', 'html-import.mjs'));
+        const assetsDir = join(OUT, 'assets');
+        mkdirSync(assetsDir, { recursive: true });
+
+        const baseOpts = {
+          viewport: { width: 1440, height: 900, dpr: 1 },
+          runScript: true,
+          settleMs: 1200,
+          assetsDir,
+          timeoutMs: 90000,
+        };
+
+        // 先把所有 [data-view] 按钮的标签抓出来，决定要采几个视图
+        const first = await importHtmlToRp1Spec(htmlPath, baseOpts);
+        guard();
+        stage('extract');
+        const views = await detectViews(htmlPath, baseOpts);
+        guard();
+
+        const pages = [];
+        if (views.length <= 1) {
+          pages.push({ name: first.summary?.title || '页面', rp1: first.rp1Text, spec: first.spec });
+        } else {
+          for (let i = 0; i < views.length; i++) {
+            const v = views[i];
+            const opts = { ...baseOpts };
+            if (i > 0) {
+              const vpath = String(v.path || '').replace(/'/g, "\\'");
+              opts.beforeExtract = `(() => {
+                let el = null;
+                try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
+                if (!el) {
+                  // 路径失效时退化为按文案找可点击元素
+                  const t = ${JSON.stringify(String(v.name || ''))};
+                  const cands = [...document.querySelectorAll('button,a,[role=tab],li,div')]
+                    .filter(x => (x.innerText || '').trim() === t && x.children.length === 0);
+                  el = cands[0] || null;
+                }
+                if (el) { el.setAttribute('data-zi-nav', '${v.key}'); el.click(); }
+                return new Promise(r => setTimeout(r, 900));
+              })()`;
+            }
+            if (i === 0) {
+              const vpath = String(v.path || '').replace(/'/g, "\\'");
+              opts.beforeExtract = `(() => {
+                let el = null;
+                try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
+                if (el) { el.setAttribute('data-zi-nav', 'v0'); el.click(); }
+                return new Promise(r => setTimeout(r, 700));
+              })()`;
+            }
+            const r = await importHtmlToRp1Spec(htmlPath, opts);
+            pages.push({ name: v.name || `第 ${i + 1} 页`, rp1: r.rp1Text, spec: r.spec });
+            guard();
+          }
+        }
+
+        // 收集每个视图里的导航标记 → 页面映射
+        const navById = new Map();
+        pages.forEach((p, i) => {
+          if (!p.spec) return;
+          collectNav(p.spec, i + 1).forEach(x => { if (x.id) navById.set(x.id, x.nav); });
+        });
+        const navToPage = new Map(views.map((v, i) => [v.key, 'page_' + (i + 1)]));
+        if (process.env.PROTO_DEBUG) {
+          console.error(`[import] views=${views.length} navById=${navById.size} navToPage=${JSON.stringify([...navToPage])}`);
+        }
+
+        let rp1 = mergePages(pages, { navById, navToPage });
+        guard();
+        if (!rp1) return send(res, 422, { ok: false, error: '这个 HTML 里没提取到可见内容' });
+        rp1 = sanitizeRp1(rp1).text;
+
+        const specPath = join(OUT, `import-${stamp}.rp1`);
+        writeFileSync(specPath, rp1, 'utf8');
+        const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage);
+        // 可读名只发布一次：以前这里算了两遍，同一次转换会落「名字.rp」和「名字-2.rp」两份
+        const sm = first.summary || {};
+        const readableName = built.rpPath
+          ? (publishReadable(built.rpPath, sm.title || 'HTML 导入') || basename(built.rpPath))
+          : null;
+        const previewB64 = built.previewPath && existsSync(built.previewPath)
+          ? 'data:image/png;base64,' + readFileSync(built.previewPath).toString('base64')
+          : null;
+        pushHistory({
+          id: stamp,
+          kind: 'html',
+          title: sm.title || 'HTML 导入',
+          source: sm.title || 'HTML 导入',
+          rpName: readableName,
+          htmlName: basename(htmlPath),
+          preview: built.rpPath
+            ? ('/api/preview?name=' + encodeURIComponent(String(sm.title || 'HTML 导入').slice(0, 16)))
+            : null,
+          rpBytes: built.rpBytes || 0,
+          pages: pages.length,
+          nodes: sm.nodeCount || 0,
+          images: sm.imageCount || 0,
+          seconds: Math.round((Date.now() - t0) / 100) / 10,
+          time: new Date().toISOString(),
+        });
+        send(res, 200, {
+          ok: true,
+          auditOk: built.ok,
+          ...built,
+          rpName: readableName,
+          htmlName: basename(htmlPath),
+          preview: previewB64,
+          source: {
+            name: sm.title || 'HTML 导入',
+            nodes: sm.nodeCount || 0,
+            forms: sm.formControlCount || 0,
+            w: sm.pageW, h: sm.pageH,
+            pages: pages.length,
+            images: sm.imageCount || 0,
+          },
+          elapsedMs: Date.now() - t0,
+        });
+        // 留几秒让前端把「已完成」读走，再清掉这条进度记录
+        if (jobId) setTimeout(() => JOBS.delete(jobId), 5000);
+      } catch (e) {
+        if ((e && e.canceled) || (job && job.canceled)) {
+          // 用户主动取消：不是错误，也不要写进历史
+          try { if (job) killJobChildren(job); } catch { /* 已经清干净了 */ }
+          if (jobId) JOBS.delete(jobId);
+          return send(res, 200, { ok: false, canceled: true, error: '已取消' });
+        }
+        send(res, 500, { ok: false, error: 'HTML 转换失败：' + (e && e.message || String(e)) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && path === '/api/build-rp') {
+      const body = await readBody(req);
+      const nm = String(body.file || '').replace(/[\/\\]/g, '');
+      if (!nm) return send(res, 400, { ok: false, error: '没有指定 HTML 文件' });
+      const f = join(OUT, nm);
+      if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个 HTML 已经不在了' });
+      const t0 = Date.now();
+      try {
+        const html = readFileSync(f, 'utf8');
+        const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), String(body.jobId || ''));
+        return send(res, 200, { ...data, fromHtml: nm, elapsedMs: Date.now() - t0 });
+      } catch (e) {
+        return send(res, 500, { ok: false, error: e.message });
+      }
+    }
+    if (req.method === 'GET' && path === '/api/html') {
+      const u = new URL(req.url, 'http://x');
+      const raw = String(u.searchParams.get('name') || '').replace(/[\/\\]/g, '');
+      if (!raw) return send(res, 404, { error: '没有这个页面' });
+      // 源 HTML 可能落在 OUT 根，也可能被收进 html-<hash>/ 目录里，两处都要找
+      const cands = [join(OUT, raw)];
+      const dirName = /^(?:import-|page-)?([a-z0-9]+)\.html?$/i.exec(raw);
+      if (dirName) cands.push(join(OUT, `html-${dirName[1]}`, raw));
+      const base = raw.replace(/\.html?$/i, '');
+      if (/^html-[a-z0-9]+$/i.test(base)) cands.push(join(OUT, base, raw));
+      let f = cands.find(x => existsSync(x));
+      if (!f) {
+        // 最后兜底：在 html-<hash>/ 里找任意 .html
+        const key = dirName ? dirName[1] : (/^html-([a-z0-9]+)$/i.exec(base) || [])[1];
+        const dirs = key ? [`html-${key}`] : [];
+        for (const d of dirs) {
+          const full = join(OUT, d);
+          if (!existsSync(full)) continue;
+          const hit = readdirSync(full).find(x => /\.html?$/i.test(x));
+          if (hit) { f = join(full, hit); break; }
+        }
+      }
+      if (!f) return send(res, 404, { error: '没有这个页面' });
+      return send(res, 200, readFileSync(f), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'POST' && path === '/api/open-html') {
+      const body = await readBody(req);
+      const f = join(OUT, basename(body.file || ''));
+      if (!existsSync(f)) return send(res, 404, { error: '文件不在了' });
+      const { exec } = await import('node:child_process');
+      exec(`open ${JSON.stringify(f)}`);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/generate') {
+      const body = await readBody(req);
+      if (!body.prompt || !body.prompt.trim()) return send(res, 400, { error: '请先写需求' });
+      const cfg = loadConfig();
+      const t0 = Date.now();
+
+      /* 只出 HTML（第一步） */
+      if (body.stage === 'html') {
+        const h = await generateHtml(cfg, body.prompt.trim());
+        const title = (h.html.match(/<title[^>]*>([^<]{1,40})<\/title>/i) || [])[1] || body.prompt.trim().slice(0, 20);
+        const relName = basename(h.htmlPath);
+        pushHistory({
+          id: h.jobId, kind: 'prompt', stage: 'html',
+          title: title.trim(), source: body.prompt.trim(),
+          htmlName: relName,
+          seconds: Math.round((Date.now() - t0) / 100) / 10,
+          time: new Date().toISOString(),
+        });
+        return send(res, 200, { ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, title: title.trim(), elapsedMs: Date.now() - t0 });
+      }
+
+      let result;
+      if (body.useHtml) {
+        /* 从已有 HTML 继续转 */
+        const f = join(OUT, String(body.useHtml).replace(/[\/\\]/g, ''));
+        if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个 HTML 已经不在了' });
+        const data = await buildRpFromHtmlPage(readFileSync(f, 'utf8'), String(body.useHtml).replace(/\.html?$/i, ''), String(body.jobId || ''));
+        return send(res, 200, data);
+      }
+
+      /* 先生成 HTML，再转 Axure（第二步，用户能看到中间产物） */
+      const h = await generateHtml(cfg, body.prompt.trim());
+      const relName = basename(h.htmlPath);
+      if (body.htmlOnly) {
+        return send(res, 200, { ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, elapsedMs: Date.now() - t0 });
+      }
+      const built = await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''));
+      const pretty = built.rpName || '';
+      pushHistory({
+        id: built.jobId || h.jobId, kind: 'prompt', stage: 'axure',
+        title: (built.source && built.source.name) || h.jobId, source: body.prompt.trim(),
+        rpName: pretty, htmlName: relName,
+        preview: pretty ? '/api/preview?name=' + encodeURIComponent(pretty.replace(/\.rp$/i, '')) : null,
+        rpBytes: built.rpBytes || 0, pages: (built.source && built.source.pages) || 1,
+        nodes: (built.source && built.source.nodes) || 0,
+        seconds: Math.round((Date.now() - t0) / 100) / 10,
+        time: new Date().toISOString(),
+      });
+      return send(res, 200, { ...built, htmlName: relName, elapsedMs: Date.now() - t0 });
+    }
+    if (req.method === 'GET' && path.startsWith('/download/')) {
+      const name = basename(path.slice(10));
+      const f = join(OUT, name);
+      if (!existsSync(f)) return send(res, 404, { error: '文件不存在' });
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${name}"`,
+        'Content-Length': statSync(f).size,
+      });
+      return createReadStream(f).pipe(res);
+    }
+    // 更改产物目录：把旧目录里属于本应用的东西搬过去
+    if (req.method === 'POST' && path === '/api/outdir') {
+      try {
+        const body = await readBody(req);
+        const next = String(body.dir || '').trim();
+        if (!next || !next.startsWith('/')) return send(res, 400, { ok: false, error: '要一个绝对路径' });
+        if (next === OUT) return send(res, 200, { ok: true, moved: 0, skipped: 0, same: true });
+        mkdirSync(next, { recursive: true });
+        // 试写一个文件，确认有权限（~/Documents 下的新目录第一次会被 TCC 拦）
+        const probe = join(next, '.write-test');
+        try { writeFileSync(probe, 'ok'); unlinkSync(probe); }
+        catch (e) { return send(res, 403, { ok: false, error: '这个位置不能写：' + e.message }); }
+
+        const from = OUT;
+        let moved = 0, skipped = 0;
+        const moveOne = (name) => {
+          const src = join(from, name), dst = join(next, name);
+          if (!existsSync(src)) return;
+          if (existsSync(dst)) { skipped++; return; }
+          try { renameSync(src, dst); moved++; }
+          catch { try { copyFileSync(src, dst); unlinkSync(src); moved++; } catch { skipped++; } }
+        };
+        // 目录：html-<hash>
+        try {
+          for (const d of readdirSync(from)) {
+            if (!/^html-[a-z0-9]+$/i.test(d) || !statSync(join(from, d)).isDirectory()) continue;
+            moveOne(d);
+          }
+        } catch {}
+        // 文件：.rp / .html / .json
+        try {
+          for (const f of readdirSync(from)) {
+            if (statSync(join(from, f)).isDirectory()) continue;
+            if (!/\.(rp|html?|json)$/i.test(f)) continue;
+            moveOne(f);
+          }
+        } catch {}
+
+        OUT = next;
+        const cfg = loadConfig();
+        cfg.outDir = next;
+        saveConfig(cfg);
+        return send(res, 200, { ok: true, dir: next, moved, skipped });
+      } catch (e) {
+        return send(res, 500, { ok: false, error: e.message });
+      }
+    }
+    if (req.method === 'GET' && path === '/api/about') {
+      const h = queryHistory({ page: 1, size: 100000 });
+      const rows = h.items || [];
+      const done = rows.filter(r => r.state !== 'fail').length;
+      return send(res, 200, {
+        version: APP_VERSION,
+        electron: false,
+        outDir: OUT,
+        total: rows.length,
+        done,
+        failed: rows.length - done,
+        since: rows.length ? rows[rows.length - 1].time : null,
+      });
+    }
+    if (req.method === 'GET' && path === '/api/logs') {
+      const u = new URL(req.url, 'http://x');
+      const limit = Math.min(200, Number(u.searchParams.get('limit') || 80) || 80);
+      const h = queryHistory({ page: 1, size: 100000 });
+      const rows = (h.items || []).slice(0, limit).map(r => ({
+        time: r.time, kind: r.kind, title: r.title || r.rpName || '',
+        seconds: r.seconds, state: r.state || 'done',
+        pages: r.pages, rpBytes: r.rpBytes, error: r.error || null,
+      }));
+      return send(res, 200, { version: APP_VERSION, items: rows });
+    }
+    if (req.method === 'GET' && path === '/api/doctor') {
+      const cfg = loadConfig();
+      const r = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'doctor'], { env: pythonEnv(cfg) });
+      return send(res, 200, { ok: r.code === 0, out: (r.out + r.err).slice(0, 4000) });
+    }
+    return send(res, 404, { error: 'not found' });
+  } catch (e) {
+    return send(res, 500, { error: String(e.message || e) });
+  }
+});
+
+// html-import 等内部模块靠 ZEE_PYTHON 找解释器，这里统一注入
+try {
+  process.env.ZEE_PYTHON = effectivePython(loadConfig());
+  if (existsSync(BUNDLED_PY_SITE)) process.env.PYTHONPATH = BUNDLED_PY_SITE;
+} catch {}
+// 让线性渐变走 Axure 原生渐变填充（否则整块栅格化成位图，在 Axure 里改不了颜色）
+process.env.AXURE_VECTOR_GRADIENT = '1';
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
+});
+
+async function detectViews(htmlPath, baseOpts) {
+  // 通用探测：找同构可点击兄弟组 → 点它 → 看它自己是否变成「选中态」→ 内容是否跟着换。
+  // 选中态用 active/selected/aria-selected 等通用标记判断，不依赖任何具体属性名。
+  // 多个组都像导航时，取最靠上的那一个（主视图导航通常在页面顶部）。
+  const { launchChrome } = await import(join(VENDOR, 'studio', 'cdp.mjs'));
+  const { pathToFileURL } = await import('node:url');
+  const browser = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    const page = await browser.openPage('about:blank');
+    await page.navigate(pathToFileURL(htmlPath).href, 60000);
+    await sleep(1800);
+
+    const raw = await page.evaluate(`(() => {
+      const groups = [];
+      for (const el of document.querySelectorAll('*')) {
+        const kids = [...el.children];
+        if (kids.length < 2 || kids.length > 12) continue;
+        const clicky = kids.filter(k => {
+          const r = k.getBoundingClientRect();
+          if (r.width < 24 || r.height < 14) return false;
+          const cs = getComputedStyle(k);
+          return cs.cursor === 'pointer' || k.tagName === 'BUTTON' || k.tagName === 'A' || k.getAttribute('role') === 'tab';
+        });
+        // 允许组里有标题之类的非点击元素，只要可点击的占多数且至少 2 个
+        if (clicky.length >= 2 && clicky.length >= Math.ceil(kids.length * 0.6)) {
+          el.__ziClicky = clicky;
+          groups.push(el);
+        }
+      }
+      const inner = groups.filter(el => !groups.some(o => o !== el && el.contains(o)));
+      return JSON.stringify(inner.slice(0, 10).map((el, gi) => {
+        const r = el.getBoundingClientRect();
+        const ks = el.__ziClicky || [...el.children];
+        ks.forEach((k, i) => { k.setAttribute('data-zi-g', String(gi)); k.setAttribute('data-zi-k', String(i)); });
+        return { g: gi, n: ks.length, y: Math.round(r.top), cls: String(el.className || '').slice(0, 40) };
+      }));
+    })()`, { timeoutMs: 30000 });
+
+    const ACTIVE = `(sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      const cls = ((el.className || '') + ' ' + ((el.parentElement && el.parentElement.className) || '')).toLowerCase();
+      if (/(^|\\s)(active|selected|current|is-active|is-selected|chosen|on)(\\s|$)/.test(cls)) return true;
+      if (el.getAttribute('aria-selected') === 'true') return true;
+      if (el.getAttribute('aria-current') != null) return true;
+      return false;
+    }`;
+    const clickSel = sel => page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (el) { el.click(); return true; } return false; })()`, { timeoutMs: 8000 });
+    const isActive = sel => page.evaluate(`(${ACTIVE})(${JSON.stringify(sel)})`, { timeoutMs: 6000 }).catch(() => false);
+
+    let best = null;
+    for (const grp of JSON.parse(raw || '[]')) {
+      const hits = [];
+      for (let i = 0; i < grp.n; i++) {
+        const sel = `[data-zi-g="${grp.g}"][data-zi-k="${i}"]`;
+        await clickSel(sel).catch(() => {});
+        await sleep(330);
+        const active = await isActive(sel);
+        const info = await page.evaluate(`(() => {
+          const el = document.querySelector(${JSON.stringify(sel)});
+          if (!el) return { name: '', path: '' };
+          const name = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 24);
+          const parts = [];
+          let cur = el;
+          while (cur && cur !== document.body && parts.length < 8) {
+            if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
+            const parent = cur.parentElement;
+            if (!parent) break;
+            const idx = [...parent.children].indexOf(cur) + 1;
+            parts.unshift(cur.tagName.toLowerCase() + ':nth-child(' + idx + ')');
+            cur = parent;
+          }
+          return { name, path: parts.join(' > ') };
+        })()`, { timeoutMs: 6000 }).catch(() => ({ name: '', path: '' }));
+        hits.push({ i, active, name: info.name, path: info.path });
+      }
+      await clickSel(`[data-zi-g="${grp.g}"][data-zi-k="0"]`).catch(() => {});
+      const nActive = hits.filter(h => h.active).length;
+      if (nActive >= 2 && nActive >= Math.ceil(grp.n * 0.5)) {
+        // 越靠上的组越像主导航，同分时取 y 更小的
+        const cand = { ...grp, hits, nActive };
+        if (!best || cand.y < best.y) best = cand;
+      }
+    }
+    if (!best) return [];
+    const views = [];
+    for (const h of best.hits) {
+      const key = 'v' + views.length;
+      await page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(`[data-zi-g="${best.g}"][data-zi-k="${h.i}"]`)}); if (el) el.setAttribute('data-zi-nav', ${JSON.stringify(key)}); })()`, { timeoutMs: 6000 }).catch(() => {});
+      views.push({ key, name: h.name || ('视图 ' + (views.length + 1)), path: h.path || '' });
+    }
+    return views;
+  } catch { return []; }
+  finally { await browser.close().catch(() => {}); }
+}
+
+function collectNav(spec, pageNo) {
+  const out = [];
+  const walk = n => {
+    if (!n || typeof n !== 'object') return;
+    if (n.nav) out.push({ id: n.id, nav: String(n.nav), page: pageNo });
+    if (Array.isArray(n.children)) n.children.forEach(walk);
+  };
+  walk(spec?.pages?.[0]?.root);
+  return out;
+}
+
+function mergePages(pages, navs = {}) {
+  if (!pages.length) return '';
+  const first = pages[0].rp1 || '';
+  const hi = first.indexOf('\npage ');
+  if (hi < 0) return first;
+  const header = first.slice(0, hi);
+  let out = header + '\n';
+  pages.forEach((p, idx) => {
+    const src = p.rp1 || '';
+    const pos = src.indexOf('\npage ');
+    if (pos < 0) return;
+    let body = src.slice(pos + 1);
+    const safeName = String(p.name || '页面')
+      .replace(/[\\"]/g, '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .slice(0, 40) || '页面';
+    body = body.replace(/^page #page_\d+ (\[\d+x\d+\]) name="[^"]*"/m, `page #page_${idx + 1} $1 name="${safeName}"`);
+    // 导航绑定跳页：靠采集时打的 data-zi-nav 标记（通用），不靠文字匹配
+    const navToPage = navs.navToPage || new Map();
+    const navById = navs.navById || new Map();
+    if (process.env.PROTO_DEBUG) {
+      const ids = [...navById.keys()].slice(0, 6).join(',');
+      console.error(`[merge] page${idx + 1} navById=${navById.size} navToPage=${navToPage.size} ids=${ids}`);
+    }
+    if (navById.size) {
+      body = body.replace(/^(\s*)(button|badge|label|box|image) #([A-Za-z0-9_]+) (\[\d+x\d+\]) (.*)$/gm,
+        (m0, indent, kind, wid, dims, rest) => {
+          if (/\blink=/.test(rest)) return m0;
+          const nk = navById.get(wid);
+          if (!nk) return m0;
+          const target = navToPage.get(nk);
+          if (!target) return m0;
+          return `${indent}${kind} #${wid} ${dims} ${rest} link=${target}`;
+        });
+    }
+    // nav= 是我自己的采集标记，不是 rp1 合法属性，必须剥掉
+    body = body.replace(/\s+nav=v\d+/g, '');
+    if (idx > 0) {
+      body = body.replace(/#html_([A-Za-z0-9_]+)/g, `#p${idx + 1}_html_$1`);
+    }
+    out += body.trimEnd() + '\n';
+  });
+  return out;
+}

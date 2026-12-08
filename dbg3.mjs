@@ -1,0 +1,10 @@
+import { importHtmlToRp1Spec } from './vendor/zee-rp/scripts/html-import.mjs';
+import fs from 'node:fs';
+const r = await importHtmlToRp1Spec('/tmp/bgdiv.html', { assetsDir: '/tmp/bg-assets2' });
+const root = r.spec.pages[0].root;
+const all = [];
+(function w(n){ if(!n) return; all.push(n); (n.children||[]).forEach(w); })(root);
+console.log('total nodes', all.length);
+all.slice(0,6).forEach(n => console.log(JSON.stringify({kind:n.kind, id:n.id, alt:n.alt, w:n.w, h:n.h, hasData:!!n.dataUrl, src:(n.src||'').slice(0,40)})));
+const imgs = all.filter(n => n.dataUrl);
+console.log('with dataUrl:', imgs.length);
