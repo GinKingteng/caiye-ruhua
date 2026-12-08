@@ -256,7 +256,20 @@ function selectTask(id) {
     show('failed');
     return;
   }
-  renderDone(t);
+  // 兜底：任何一步出错都不许留一块白屏，必须给出能操作的东西
+  Promise.resolve()
+    .then(() => renderDone(t))
+    .catch(e => {
+      console.error('[renderDone]', e);
+      const _s = sel => $(sel) || document.createElement('div');
+      _s('#errTitle').textContent = '这条记录打不开了';
+      _s('#errMsg').textContent = (e && e.message ? e.message : '渲染时出了个错') + '。可以重转一次，或者换一个网页。';
+      _s('#errActs').innerHTML = '<button class="btn2 pri" data-act="rebuild">重转一次</button><button class="btn2" data-act="new">换一个网页</button>';
+      _s('#errActs').querySelectorAll('button').forEach(b => {
+        b.onclick = () => b.dataset.act === 'rebuild' ? buildNow(t) : openFilePicker();
+      });
+      show('failed');
+    });
 }
 
 function renderQueued(t) {
@@ -417,6 +430,7 @@ function renderVersions(t) {
 }
 
 function _renderDoneBody(t) {
+  try {
   renderVersions(t);
   stopClock();
   $('#pTitle').textContent = t.title || '未命名';
@@ -453,6 +467,16 @@ function _renderDoneBody(t) {
   if (!VIEW) VIEW = 'cmp';
   setView(VIEW);
   show('done');
+
+  } catch (e) {
+    console.error('[_renderDoneBody]', e);
+    const _s2 = sel => $(sel) || document.createElement('div');
+    _s2('#notes').className = 'warn';
+    _s2('#notes').innerHTML = '<b>这块内容渲染失败</b><br>· ' + (e && e.message ? e.message : '未知错误')
+      + '<br>· 产物文件本身可能没问题，点「重转一次」即可重新生成。';
+    _s2('#cmpBar').hidden = true;
+    _s2('#cmpBox').hidden = true;
+  }
 }
 
 function setView(v) {
@@ -1408,6 +1432,17 @@ function bind() {
   else show('empty');
   await refreshLive();
   try { initCompareEvents(); } catch (e) { /* 忽略 */ }
+  // 窗口被切走再切回来时，WKWebView 可能把页面恢复成了半截状态：
+  // 任务列表还在、右边一片白。每次可见就重画一次当前任务。
+  const repaint = () => {
+    try {
+      if (!TASKS.length) { show('empty'); return; }
+      const id = (CUR && TASKS.some(t => t.id === CUR)) ? CUR : TASKS[0].id;
+      if (!document.hidden) selectTask(id);
+    } catch (e) { console.warn('[repaint]', e); }
+  };
+  window.addEventListener('focus', repaint);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) repaint(); });
   // 打开界面就跟服务器对一次账，历史以服务器为准
   syncHistory().catch(() => {});
   runQueue();
