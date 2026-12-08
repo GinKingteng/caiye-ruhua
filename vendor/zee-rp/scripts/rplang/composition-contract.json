@@ -1,0 +1,105 @@
+{
+  "roles": {
+    "lead": {
+      "text": "nonempty",
+      "name": "optional-name"
+    },
+    "fact": {
+      "label": "nonempty",
+      "text": "nonempty"
+    },
+    "section": {
+      "label": "nonempty",
+      "text": "nonempty"
+    },
+    "note": {
+      "text": "nonempty",
+      "name": "optional-name"
+    },
+    "input": {
+      "label": "nonempty",
+      "value": "optional-text",
+      "hint": "optional-name",
+      "multiline": "optional-boolean"
+    },
+    "feedback": {
+      "text": "text",
+      "name": "optional-name"
+    },
+    "action": {
+      "label": "nonempty",
+      "style": "optional-style",
+      "description": "optional-name",
+      "goto": "optional-id",
+      "cases": "optional-cases"
+    },
+    "native": {
+      "node": "node"
+    },
+    "collection": {
+      "items": "items",
+      "labels": "optional-collection-labels"
+    },
+    "status": {
+      "text": "nonempty"
+    },
+    "decisionQueue": {
+      "items": "decision-items",
+      "labels": "optional-decision-labels",
+      "handoff": "optional-name",
+      "presentation": "optional-decision-presentation"
+    },
+    "decisionContext": {
+      "page": "id",
+      "queue": "id",
+      "item": "id"
+    },
+    "decisionHandoff": {
+      "page": "id",
+      "queue": "id",
+      "text": "nonempty"
+    },
+    "decisionOutcomes": {
+      "options": "decision-options"
+    },
+    "summary": {
+      "label": "nonempty",
+      "items": "summary-items",
+      "size": "optional-summary-size"
+    }
+  },
+  "description": "From blank: title and semantic blocks, no coordinates. Layout, typography and native widgets are generated. Use stable block IDs. Every action goes somewhere or has Chinese/natural-language named conditions and outcomes.",
+  "styles": [
+    "primary",
+    "secondary",
+    "quiet"
+  ],
+  "lookDescriptions": {
+    "paper": "Warm white with dark olive",
+    "night": "Night-friendly dark blue-grey and vivid lime",
+    "clear": "Neutral light blue"
+  },
+  "layouts": [
+    "default",
+    "catalog",
+    "task",
+    "decision",
+    "receipt",
+    "handoff"
+  ],
+  "collectionLabelDefaults": {
+    "group": "可预约器材",
+    "item": "名称",
+    "location": "领取点",
+    "time": "可领取时段",
+    "action": "操作",
+    "verb": "预约",
+    "compactAction": "预约此项"
+  },
+  "decisionLabelDefaults": {
+    "ready": "待处理",
+    "blocked": "暂不能处理",
+    "done": "已处理",
+    "empty": "没有待处理的事项"
+  }
+}

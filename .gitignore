@@ -1,0 +1,22 @@
+# 打包产物（含 220MB 运行时，不进仓库）
+build/
+out/
+runtime/
+dist/
+*.dmg
+*.app
+
+# 依赖与缓存
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 本地配置与凭据
+config.json
+.secrets/
+*.log
+
+# macOS
+.DS_Store
