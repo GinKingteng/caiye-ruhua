@@ -102,3 +102,26 @@
 **⚠️ `compare-rounds.mjs` 报了「负优化」，那是误报**：它比较的两次（15-22 与 15-24）是**同一份代码**的连续两跑，唯一差异是 powergrid 耗时 34.3s vs 38.0s 的测量噪声。真要判定必须跨代码版本比，这个工具的口径需要改成「按 git commit 或手动标记的里程碑配对」，不然每次都会被自己的抖动刷成负优化。
 
 **判定：提升。** 折线/网格/面积图形从「整块位图」变成 Axure 原生自定义形状（`Shape=300` + `ControlPoints`），可在 Axure 里点选锚点改形状。多色饼图仍走贴图（一个节点一种填充的物理限制），视觉正确。
+
+## 发布 · 1.1.6（2026-12-08 23:26）
+
+- DMG：`~/Documents/青藤原型/裁页入画-1.1.6.dmg`（210,549,032 B，sha256 `afe8062ed9ad4d6a194ad075eb314eeb1ebad0dd3f94b3ff4f99c37640dc85bc`）
+- 网站：`http://www.jianqingteng.com/qingtengfang/download/caiye/1.1.6` → 302 → `downloads/caiye/caiye-1.1.6-macos-arm64.dmg`（HTTP 200）
+- GitHub：提交 `db5a46c` 已推 `main`；Release `v1.1.6`（id 473936086）已建，附件上传 200MB 极慢、未完成——**网站是主分发渠道**
+- 回归：`scripts/check.mjs` 29/29 通过
+
+## R2d · 2026-12-08 23:38 · 白屏兜底 + 图标重做（1.1.7）
+
+**用户报的 P0：从别的窗口切回来，右边一片空白。**
+- 根因不在某一个函数，而在「没有人兜底」：`renderDone` 是 async，`selectTask` 调它不接错误，`boot` 用 try 吞掉异常 → 任何一步抛错，右边就停在空白，既没有内容也没有空态。
+- 三处修复：
+  1. `selectTask` 末尾改成 `Promise.resolve().then(() => renderDone(t)).catch(...)`，失败时渲染「这条记录打不开了」+ 重转/换网页两个按钮。
+  2. `_renderDoneBody` 整体 try/catch，坏掉只毁内容区，标题栏和底部按钮还在，并给出「重转一次」。
+  3. **`focus` + `visibilitychange` 时重画当前任务**（`repaint()`，`CUR` 失效就退回 `TASKS[0]`）。这才是彻底解法——WKWebView 恢复页面时 JS 不重跑，列表在、右边是空的。
+- 实测三种任务（失败 / 完成有原型 / 完成无原型）逐个点开都不再白屏。
+
+**图标第 9 版**（用户说上一版「像备忘录」）：深蓝渐变 squircle + 白色页面（内含一块浅灰卡片，是 UI 不是文档）+ **右下角被斜切掉一块、金色卷角浮在外面** + 四角金色裁剪标记。32px 下能辨「白块 + 金角」。
+- 顶栏 logo 同步改成同一语义：白纸 + 切口 + 金色块 + 两道角标。
+- 界面 emoji 复查：`grep '📈\|🔍\|🌙\|🔔\|⚡\|🔋\|☰\|🖼\|📊'` 在 `public/index.html` 与 `public/app.js` 里零命中。
+
+**发布**：`裁页入画-1.1.7.dmg` 209,827,202 B，sha256 `6f72870af141b8ae225c19616c439c53ab8d6c3283c08998cfda0a780e29ff3a`；站点 `/download/caiye/1.1.7` → 302 → 200；`assets/icons/caiye.png` 已换成新图标。

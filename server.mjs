@@ -133,7 +133,7 @@ function killJobChildren(job) {
 const CONFIG_PATH = join(HERE, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.1.6';
+const APP_VERSION = '1.1.7';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(HERE, 'history.json');
