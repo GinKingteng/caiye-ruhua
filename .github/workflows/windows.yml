@@ -4,6 +4,9 @@ name: Windows
 # runner 上能验的：服务能起、本地转换能出 .rp、中文字体找得到、产物文件头正确。
 # 验不到的（必须真机）：WebView2 壳、Chrome 是否闪控制台窗、装到 Program Files 后的写权限、
 # SmartScreen 拦截、字体回退后的实际观感。
+#
+# 注意：GitHub Actions 每个 step 是独立进程，Start-Process 起的服务在 step 结束时会被回收，
+# 所以「起服务 + 调接口」必须写在同一个 step 里。
 
 on:
   push:
@@ -34,21 +37,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pillow numpy jsonschema
 
-      - name: Show Chrome
-        shell: pwsh
-        run: |
-          $candidates = @(
-            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
-          )
-          $found = $false
-          foreach ($c in $candidates) {
-            if (Test-Path $c) { Write-Host "found: $c"; $found = $true }
-          }
-          if (-not $found) { Write-Warning '没有找到 Chrome / Edge' }
-
-      - name: Start server
+      - name: Smoke test
         shell: pwsh
         env:
           ZEE_PYTHON: python
@@ -56,46 +45,54 @@ jobs:
           PROTO_OUT: ${{ runner.temp }}\out
         run: |
           New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
-          Start-Process -FilePath node -ArgumentList 'server.mjs' `
-            -RedirectStandardOutput server.log -RedirectStandardError server.err -NoNewWindow
-          $ok = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            Start-Sleep -Seconds 1
-            try {
-              $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/about' -TimeoutSec 2 -UseBasicParsing
-              if ($r.StatusCode -eq 200) { Write-Host $r.Content; $ok = $true; break }
-            } catch { }
-          }
-          if (-not $ok) {
-            Write-Host '--- server.log ---'
-            Get-Content server.log -ErrorAction SilentlyContinue
-            Write-Host '--- server.err ---'
-            Get-Content server.err -ErrorAction SilentlyContinue
-            throw '服务没起来'
-          }
+          $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
+            -RedirectStandardOutput server.log -RedirectStandardError server.err `
+            -NoNewWindow -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/about' -TimeoutSec 2 -UseBasicParsing
+                if ($r.StatusCode -eq 200) { Write-Host "about: $($r.Content)"; $ok = $true; break }
+              } catch { }
+            }
+            if (-not $ok) {
+              Write-Host '--- server.log ---'; Get-Content server.log -ErrorAction SilentlyContinue
+              Write-Host '--- server.err ---'; Get-Content server.err -ErrorAction SilentlyContinue
+              throw '服务没起来'
+            }
 
-      - name: Convert a sample HTML
-        shell: pwsh
-        run: |
-          $html = Get-Content scripts/ci-sample.html -Raw
-          $body = @{ html = $html; name = 'ci-sample.html' } | ConvertTo-Json -Depth 4
-          $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post `
-            -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
-          Write-Host $r.Content
-          $j = $r.Content | ConvertFrom-Json
-          if (-not $j.ok) { throw '转换失败' }
-          if (-not (Test-Path $j.rpPath)) { throw "rp 文件不存在: $($j.rpPath)" }
-          $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
-          $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
-          Write-Host "rp 文件头: $head"
-          if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
-          if ($j.source.nodes -lt 3) { throw "元件太少: $($j.source.nodes)" }
-          Write-Host "元件数: $($j.source.nodes) / 页数: $($j.source.pages) / 耗时: $($j.elapsedMs)ms"
+            # --- 转换一份样本 ---
+            $html = Get-Content scripts/ci-sample.html -Raw
+            $body = @{ html = $html; name = 'ci-sample.html' } | ConvertTo-Json -Depth 4
+            $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post `
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
+            Write-Host "import: $($resp.Content)"
+            $j = $resp.Content | ConvertFrom-Json
+            if (-not $j.ok) { throw '转换失败' }
+            if (-not (Test-Path $j.rpPath)) { throw "rp 文件不存在: $($j.rpPath)" }
+            $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
+            $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
+            Write-Host "rp 文件头: $head"
+            if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
+            if ($j.source.nodes -lt 3) { throw "元件太少: $($j.source.nodes)" }
+            Write-Host "元件数 $($j.source.nodes) / 页数 $($j.source.pages) / 耗时 $($j.elapsedMs)ms"
 
-      - name: Check CJK font
-        env:
-          ZEE_PYTHON: python
-        run: python scripts/ci-font-check.py
+            # --- 结构重绘接口 ---
+            $tree = Invoke-WebRequest -Uri "http://127.0.0.1:7788/api/tree?name=$($j.htmlName)" -TimeoutSec 60 -UseBasicParsing
+            $t = $tree.Content | ConvertFrom-Json
+            Write-Host "tree: frames=$($t.frames.Count)"
+            if (-not $t.ok) { throw '结构重绘接口失败' }
+            if ($t.frames.Count -lt 1) { throw '结构重绘没有帧' }
+
+            # --- 中文字体 ---
+            $py = python scripts/ci-font-check.py
+            Write-Host $py
+            if ($LASTEXITCODE -ne 0) { throw '字体检查失败' }
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Upload logs
         if: always()
