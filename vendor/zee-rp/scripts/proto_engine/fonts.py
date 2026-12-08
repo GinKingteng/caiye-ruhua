@@ -10,7 +10,12 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # scripts/
 
-FONT_PATHS = (
+# 字体候选按平台分组：macOS 走 PingFang，Windows 走微软雅黑/黑体，
+# 两边的中文字重映射不同，所以索引放在 _FONT_INDEX 里单独维护。
+_WIN_FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+_IS_WIN = os.name == "nt"
+
+MAC_FONT_PATHS = (
     ["/System/Library/Fonts/PingFang.ttc"]
     + sorted(glob.glob("/System/Library/AssetsV2/com_apple_MobileAsset_Font*/**/PingFang.ttc", recursive=True))
     + [
@@ -19,8 +24,31 @@ FONT_PATHS = (
         "/System/Library/Fonts/Helvetica.ttc",
     ]
 )
+WIN_FONT_PATHS = [
+    os.path.join(_WIN_FONT_DIR, "msyh.ttc"),      # 微软雅黑
+    os.path.join(_WIN_FONT_DIR, "msyhbd.ttc"),    # 微软雅黑 Bold
+    os.path.join(_WIN_FONT_DIR, "simhei.ttf"),    # 黑体
+    os.path.join(_WIN_FONT_DIR, "simsun.ttc"),    # 宋体
+    os.path.join(_WIN_FONT_DIR, "segoeui.ttf"),   # 西文
+]
+FONT_PATHS = WIN_FONT_PATHS + list(MAC_FONT_PATHS) if _IS_WIN else list(MAC_FONT_PATHS)
+
+# ttc 里的第几个 face 才是想要的字重（mac PingFang 有 11 个 face，Windows 只有 Regular/Bold）
+_FONT_INDEX = {
+    "PingFang.ttc": lambda w: 11 if w >= 600 else (7 if w >= 500 else 3),
+    "msyh.ttc": lambda w: 0,
+    "msyhbd.ttc": lambda w: 0,
+    "simsun.ttc": lambda w: 0,
+}
 _FONT_CACHE = {}
-FALLBACK_FONT_PATHS = [
+WIN_FALLBACK_FONT_PATHS = [
+    os.path.join(_WIN_FONT_DIR, "seguisym.ttf"),   # 符号
+    os.path.join(_WIN_FONT_DIR, "segoeui.ttf"),
+    os.path.join(_WIN_FONT_DIR, "msyh.ttc"),
+    os.path.join(_WIN_FONT_DIR, "simsun.ttc"),
+    os.path.join(_WIN_FONT_DIR, "arialuni.ttf"),
+]
+FALLBACK_FONT_PATHS = WIN_FALLBACK_FONT_PATHS + [
     "/System/Library/Fonts/Menlo.ttc",
     "/System/Library/Fonts/Apple Symbols.ttf",
     "/System/Library/Fonts/LucidaGrande.ttc",
@@ -51,10 +79,8 @@ def load_font(size_px, weight=400):
     for fp in FONT_PATHS:
         if os.path.exists(fp):
             try:
-                if fp.endswith("PingFang.ttc"):
-                    idx = 11 if w_int >= 600 else (7 if w_int >= 500 else 3)
-                else:
-                    idx = 0
+                _base = os.path.basename(fp)
+                idx = _FONT_INDEX[_base](w_int) if _base in _FONT_INDEX else 0
                 f = ImageFont.truetype(fp, size_px, index=idx)
                 _FONT_CACHE[key] = f
                 return f

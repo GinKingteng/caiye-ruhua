@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -54,7 +55,7 @@ function publishReadable(srcPath, title) {
     const name = humanRpName(specName(srcPath) || title);
     copyFileSync(srcPath, join(OUT, name));
     // 预览图也复制一份同名，历史里点开才有图
-    const idDir = join(OUT, String(srcPath).replace(/\.rp$/i, '').split('/').pop());
+    const idDir = join(OUT, baseName(String(srcPath).replace(/\.rp$/i, '')));
     const pv = join(idDir, '01-preview.png');
     if (existsSync(pv)) {
       try { copyFileSync(pv, join(OUT, name.replace(/\.rp$/i, '') + '.png')); } catch {}
@@ -74,30 +75,7 @@ const STAGES = [
   { key: 'pack', label: '打包 .rp', step: 3 },
 ];
 
-// 当前 node 进程的所有后代 pid（取消时用来找到这次转换拉起的 Chrome / Python）
-function descendantPids() {
-  try {
-    const raw = execFileSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 4000 });
-    const byParent = new Map();
-    for (const line of raw.split('\n')) {
-      const p = line.trim().split(/\s+/).map(Number);
-      if (p.length < 2 || !p[0] || !p[1]) continue;
-      if (!byParent.has(p[1])) byParent.set(p[1], []);
-      byParent.get(p[1]).push(p[0]);
-    }
-    const seen = new Set();
-    const stack = [process.pid];
-    while (stack.length) {
-      const cur = stack.pop();
-      for (const c of byParent.get(cur) || []) {
-        if (seen.has(c)) continue;
-        seen.add(c);
-        stack.push(c);
-      }
-    }
-    return seen;
-  } catch { return new Set(); }
-}
+// 当前 node 进程的所有后代 pid（实现见 platform.mjs，Windows 走 CIM）
 
 function beginJob(id) {
   const job = {
@@ -131,30 +109,20 @@ function throwIfCanceled(id) {
 function killJobChildren(job) {
   const now = descendantPids();
   const fresh = [...now].filter(p => !job.children.has(p));
-  for (const p of fresh) { try { process.kill(-p, 'SIGKILL'); } catch { /* 不是组长 */ } }
-  for (const p of fresh) { try { process.kill(p, 'SIGKILL'); } catch { /* 已经退了 */ } }
+  for (const p of fresh) killTree(p);
 
   // Chrome 的真身会从 detached 启动器里 fork 出来、被 launchd 收养（ppid=1），
   // 之后就查不到在 node 的进程树里了。按「本次任务开始之后启动的 zee-studio 临时
   // profile」把它补收一遍，否则取消完用户机器上会留一堆后台 Chrome。
   let stray = 0;
   try {
-    const raw = execFileSync('/bin/ps', ['-axo', 'pid=,lstart=,command='], {
-      encoding: 'utf8', timeout: 4000, maxBuffer: 32 * 1024 * 1024,
-    });
-    const re = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
-    for (const line of raw.split('\n')) {
+    for (const p of listProcesses()) {
       // 只认「Chrome 的临时 profile 目录」这一条，不要只匹配目录名前缀：
       // 命令行里恰好提到这个字符串的进程（日志、grep、编辑器）不是我们要动的对象。
-      if (!/--user-data-dir=\S*zee-studio-chrome-/.test(line)) continue;
-      const m = line.match(re);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      if (!pid || pid === process.pid || job.children.has(pid)) continue;
-      const started = Date.parse(m[2]);
-      if (Number.isFinite(started) && started + 2000 < job.startedAt) continue; // 早于本次任务，不动
-      try { process.kill(-pid, 'SIGKILL'); } catch { /* 不是组长 */ }
-      try { process.kill(pid, 'SIGKILL'); stray++; } catch { /* 已经退了 */ }
+      if (!/--user-data-dir=\S*zee-studio-chrome-/.test(p.command)) continue;
+      if (!p.pid || p.pid === process.pid || job.children.has(p.pid)) continue;
+      if (Number.isFinite(p.started) && p.started + 2000 < job.startedAt) continue; // 早于本次任务，不动
+      if (killTree(p.pid)) stray++;
     }
   } catch { /* 拿不到进程表就算了 */ }
 
@@ -166,7 +134,7 @@ const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
 try {
   const _c = loadConfig();
-  if (_c && typeof _c.outDir === 'string' && _c.outDir.startsWith('/')) OUT = _c.outDir;
+  if (_c && typeof _c.outDir === 'string' && isAbsPath(_c.outDir)) OUT = _c.outDir;
 } catch { /* 首次运行没有配置文件 */ }
 const APP_VERSION = '1.1.3';
 
@@ -723,7 +691,13 @@ const server = http.createServer(async (req, res) => {
             fill: el.fill, stroke: el.stroke, radius: el.radius,
             text: el.text || el.previewText || null,
             size: el.size, weight: el.weight, color: el.color, align: el.align,
-            b64: el.kind === 'image' ? el.b64 : undefined
+            rotation: el.rotation || 0,
+            b64: el.kind === 'image' ? el.b64 : undefined,
+            // 图片常常只有 imageKey（实体文件在 OUT/assets 下），走 /api/asset 取
+            imageKey: (el.kind === 'image' && !el.b64) ? (el.imageKey || null) : undefined,
+            // 渐变：右栏结构重绘要能画出来
+            gradient: (el.gradient && Array.isArray(el.gradient.colors) && el.gradient.colors.length >= 2) ? el.gradient : undefined,
+            inModal: !!el.inModal
           }))
         }));
         return send(res, 200, { ok: true, file: basename(specFile), frames });
@@ -731,7 +705,26 @@ const server = http.createServer(async (req, res) => {
         return send(res, 500, { error: '解析结构失败：' + e.message });
       }
     }
-    if (req.method === 'GET' && path === '/api/preview') {
+    if (req.method === 'GET' && path === '/api/asset') {
+    const key = String(url.searchParams.get('k') || '').replace(/[^a-f0-9]/gi, '');
+    if (!key) return send(res, 400, { error: '缺少 k' });
+    // 文件名叫 html-img-<key 前 12 位>.png（pngPath 就是这么生成的）
+    const cands = [join(OUT, 'assets', `html-img-${key.slice(0, 12)}.png`), join(OUT, 'assets', `html-img-${key}.png`)];
+    let p = null;
+    for (const c of cands) if (existsSync(c)) { p = c; break; }
+    if (!p) {
+      try {
+        const hit = readdirSync(join(OUT, 'assets')).find(f => f.startsWith(`html-img-${key.slice(0, 12)}`));
+        if (hit) p = join(OUT, 'assets', hit);
+      } catch (e) { /* 目录不存在 */ }
+    }
+    if (!p) return send(res, 404, { error: '图片不在' });
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+    res.end(readFileSync(p));
+    return;
+  }
+
+  if (req.method === 'GET' && path === '/api/preview') {
       const u = new URL(req.url, 'http://x');
       const nm = String(u.searchParams.get('name') || '').replace(/[\/\\]/g, '');
       const f = join(OUT, nm + '.png');
@@ -754,16 +747,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { error: '文件不存在' });
-      const { exec } = await import('node:child_process');
-      exec(`open -R ${JSON.stringify(f)}`);
+      revealPath(f);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/open-rp') {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个文件已经不在了，可能被移动或删除' });
-      const { exec } = await import('node:child_process');
-      exec(`open ${JSON.stringify(f)}`);
+      openPath(f);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'GET' && path === '/api/config') {
@@ -996,8 +987,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { error: '文件不在了' });
-      const { exec } = await import('node:child_process');
-      exec(`open ${JSON.stringify(f)}`);
+      openPath(f);
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/generate') {
@@ -1066,7 +1056,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readBody(req);
         const next = String(body.dir || '').trim();
-        if (!next || !next.startsWith('/')) return send(res, 400, { ok: false, error: '要一个绝对路径' });
+        if (!next || !isAbsPath(next)) return send(res, 400, { ok: false, error: '要一个绝对路径' });
         if (next === OUT) return send(res, 200, { ok: true, moved: 0, skipped: 0, same: true });
         mkdirSync(next, { recursive: true });
         // 试写一个文件，确认有权限（~/Documents 下的新目录第一次会被 TCC 拦）
