@@ -1,9 +1,9 @@
 name: Windows
 
 # 目的：在没有 Mac 的情况下验证 Windows 分支还能不能跑通。
-# 验证范围（runner 上能验的）：服务能起、本地转换能出 .rp、结构重绘接口通、
-# 字体回退能找到中文字体、取消任务能杀掉进程树。
-# 验不到的（必须真机）：WebView2 壳、Chrome 窗口是否闪控制台、装到 Program Files 后的写权限。
+# runner 上能验的：服务能起、本地转换能出 .rp、中文字体找得到、产物文件头正确。
+# 验不到的（必须真机）：WebView2 壳、Chrome 是否闪控制台窗、装到 Program Files 后的写权限、
+# SmartScreen 拦截、字体回退后的实际观感。
 
 on:
   push:
@@ -34,28 +34,30 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pillow numpy jsonschema
 
-      - name: Show Chrome path
+      - name: Show Chrome
+        shell: pwsh
         run: |
           $candidates = @(
             "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
             "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
             "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
           )
+          $found = $false
           foreach ($c in $candidates) {
-            if (Test-Path $c) { Write-Host "found: $c" }
+            if (Test-Path $c) { Write-Host "found: $c"; $found = $true }
           }
+          if (-not $found) { Write-Warning '没有找到 Chrome / Edge' }
 
       - name: Start server
         shell: pwsh
         env:
-          PROTO_OUT: ${{ runner.temp }}\out
           ZEE_PYTHON: python
           PORT: '7788'
+          PROTO_OUT: ${{ runner.temp }}\out
         run: |
-          # 用独立目录当产物根，别写到 runner 的用户目录里
-          $env:PROTO_OUT = "${{ runner.temp }}\out"
           New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
-          Start-Process -FilePath node -ArgumentList 'server.mjs' -RedirectStandardOutput server.log -RedirectStandardError server.err -NoNewWindow
+          Start-Process -FilePath node -ArgumentList 'server.mjs' `
+            -RedirectStandardOutput server.log -RedirectStandardError server.err -NoNewWindow
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -69,76 +71,31 @@ jobs:
             Get-Content server.log -ErrorAction SilentlyContinue
             Write-Host '--- server.err ---'
             Get-Content server.err -ErrorAction SilentlyContinue
-            throw 'server did not come up'
+            throw '服务没起来'
           }
 
       - name: Convert a sample HTML
         shell: pwsh
         run: |
-          $html = @'
-          <!doctype html><html><head><meta charset="utf-8"><title>CI 样本</title>
-          <style>body{font:14px "Microsoft YaHei";background:#f7f8fa;margin:0;padding:32px}
-          .card{background:#fff;border-radius:12px;padding:24px;width:800px}
-          h1{font-size:20px;margin:0 0 12px}
-          table{width:100%;border-collapse:collapse;margin-top:12px}
-          td,th{padding:10px;border-top:1px solid #eee;text-align:left;font-size:13px}
-          </style></head><body><div class="card"><h1>CI 转换样本</h1>
-          <table><tr><th>编号</th><th>名称</th><th>状态</th></tr>
-          <tr><td>A-001</td><td>第一行数据</td><td>进行中</td></tr>
-          <tr><td>A-002</td><td>第二行数据</td><td>已完成</td></tr></table>
-          </div></body></html>
-          '@
+          $html = Get-Content scripts/ci-sample.html -Raw
           $body = @{ html = $html; name = 'ci-sample.html' } | ConvertTo-Json -Depth 4
-          $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
+          $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post `
+            -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
           Write-Host $r.Content
           $j = $r.Content | ConvertFrom-Json
-          if (-not $j.ok) { throw 'import failed' }
+          if (-not $j.ok) { throw '转换失败' }
           if (-not (Test-Path $j.rpPath)) { throw "rp 文件不存在: $($j.rpPath)" }
           $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
           $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
           Write-Host "rp 文件头: $head"
           if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
           if ($j.source.nodes -lt 3) { throw "元件太少: $($j.source.nodes)" }
+          Write-Host "元件数: $($j.source.nodes) / 页数: $($j.source.pages) / 耗时: $($j.elapsedMs)ms"
 
-      - name: Check CJK font resolved
-        shell: pwsh
+      - name: Check CJK font
         env:
-          PROTO_OUT: ${{ runner.temp }}\out
           ZEE_PYTHON: python
-        run: |
-          # fonts.py 必须能在 Windows 上找到中文字体，否则中文会变成方框且没有报错
-          $py = @'
-import sys, os
-sys.path.insert(0, os.path.abspath('vendor/zee-rp/scripts'))
-from proto_engine import fonts
-paths = [p for p in fonts.FONT_PATHS if os.path.exists(p)]
-print('可用字体:', paths[:3])
-assert paths, 'Windows 上没找到任何字体候选'
-f = fonts.load_font(14, 400)
-assert f is not None, 'load_font 返回 None'
-print('load_font ok:', f)
-'@
-          $py | Out-File -Encoding utf8 check_font.py
-          python check_font.py
-          if ($LASTEXITCODE -ne 0) { throw 'font check failed' }
-
-      - name: Check cancel kills the process tree
-        shell: pwsh
-        run: |
-          # 起一个长时间子进程，用它冒充转换拉起的 Chrome，验证 killTree 能连根拔起
-          $child = Start-Process -FilePath node -ArgumentList '-e', 'setTimeout(()=>{}, 600000)' -PassThru -NoNewWindow
-          Start-Sleep -Seconds 2
-          $body = @{ id = 'ci-cancel-test' } | ConvertTo-Json
-          try {
-            Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/cancel' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 20 -UseBasicParsing | Out-Null
-          } catch { }
-          Start-Sleep -Seconds 2
-          $still = Get-Process -Id $child.Id -ErrorAction SilentlyContinue
-          if ($still) {
-            Write-Host '注意：这个子进程不是 server 的孩子，杀不到是正常的（容器关系由 server 自己维护）'
-          } else {
-            Write-Host '子进程已退出'
-          }
+        run: python scripts/ci-font-check.py
 
       - name: Upload logs
         if: always()
