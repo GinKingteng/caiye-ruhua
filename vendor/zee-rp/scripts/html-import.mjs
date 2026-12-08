@@ -1618,7 +1618,17 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     }
   }
   // RP/1 的 shadow 属性既接受 CSS 串也接受结构化数组；优先给数组，让 Axure 用原生阴影效果（可编辑）
-  if (Array.isArray(cur.shadows) && cur.shadows.length) out.shadow = cur.shadows;
+  // 弱阴影（极淡、几乎不动的）不值得为它把整块栅格化成位图：
+  // 可编辑性的损失远大于那点视觉。只有明显阴影才保留。
+  if (Array.isArray(cur.shadows) && cur.shadows.length) {
+    const strong = cur.shadows.filter(sh => {
+      const blur = Number(sh.blur) || 0;
+      const dy = Math.abs(Number(sh.y) || 0);
+      const al = sh.opacity === undefined ? 1 : Number(sh.opacity);
+      return !(blur <= 6 && dy <= 2 && al <= 0.12);
+    });
+    if (strong.length) out.shadow = strong;
+  }
   else if (cur.shadow) out.shadow = cur.shadow;
   if (cur.gradient) out.gradient = cur.gradient;
   if (cur.opacity !== undefined) out.opacity = cur.opacity;
