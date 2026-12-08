@@ -1456,22 +1456,25 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             native_inputs.append(config)
             if cur_modal:
                 modal_targets.append(name)
-            if not include_dynamic_panel_placeholders:
-                slot_name = unique_emit_name(f"__native-slot-{name}")
-                config["slotName"] = slot_name
-                return make_axvg_vector_shape(next_id(), slot_name, nx, ny, nw, nh,
-                                              fill_hex=None, stroke_hex=None, radius=0)
+            # 原生表单控件也要进 spec：否则度量看不见它、预览图也不画它，
+            # 用户会在「结构预览」里发现输入框里的字整段消失。
             preview_text = str(node.get("text", node.get("value", node.get("placeholder", ""))))
             if kind in ("radio", "checkbox"):
                 preview_text = (("● " if node.get("checked") else "○ ") if kind == "radio" else ("☑ " if node.get("checked") else "□ ")) + preview_text
             elif kind in ("combobox", "listbox"):
                 options = node.get("options", [])
                 indices = node.get("selectedIndices", [node.get("selectedIndex", 0)]) if kind == "listbox" else [node.get("selectedIndex", 0)]
-                preview_text = (" / ".join(options[i] for i in indices) if indices else "") + (" ▾" if kind == "combobox" else "")
+                sel_txt = " / ".join(str(options[i]) for i in indices if isinstance(i, int) and 0 <= i < len(options))
+                preview_text = (sel_txt or (str(options[0]) if options else "")) + (" ▾" if kind == "combobox" else "")
             flat_spec_children.append({"kind": "rect", "name": name, "x": nx, "y": ny, "w": nw, "h": nh,
                                        "fill": style.get("fill"), "stroke": style.get("stroke"), "radius": style.get("radius", 0),
                                        "text": preview_text, "size": style["fontSize"], "weight": style["fontWeight"],
                                        "color": style["color"], "align": style["align"], "inModal": cur_modal})
+            if not include_dynamic_panel_placeholders:
+                slot_name = unique_emit_name(f"__native-slot-{name}")
+                config["slotName"] = slot_name
+                return make_axvg_vector_shape(next_id(), slot_name, nx, ny, nw, nh,
+                                              fill_hex=None, stroke_hex=None, radius=0)
             return make_axvg_vector_shape(next_id(), name, nx, ny, nw, nh, fill_hex=style.get("fill"), stroke_hex=style.get("stroke"),
                                           radius=style.get("radius", 0), text=preview_text, font_size=style["fontSize"], font_weight=style["fontWeight"],
                                           text_color_hex=style["color"], align=style["align"], rotation=node.get("rotation"),
