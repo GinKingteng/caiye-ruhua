@@ -11,7 +11,7 @@ import http from 'node:http';
 import { homedir } from 'node:os';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
@@ -167,6 +167,12 @@ function saveConfig(patch) {
   writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
   return next;
 }
+
+
+// Node 的 ESM 动态 import 只吃 file:// URL。mac/Linux 传绝对路径能过，
+// Windows 传 "d:\a\..." 会报 "Only URLs with a scheme in: file, data, and node are supported"。
+// 统一走 pathToFileURL，别在调用处各写各的。
+const importPath = p => import(pathToFileURL(p).href);
 
 /* ---------- 工具 ---------- */
 function send(res, code, body, type = 'application/json; charset=utf-8') {
@@ -410,7 +416,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage) {
   flattenRootGroups(outDir);
 
   if (onStage) onStage('pack');
-  const { buildInteractiveRp } = await import(join(VENDOR, 'scripts', 'proto.mjs'));
+  const { buildInteractiveRp } = await importPath(join(VENDOR, 'scripts', 'proto.mjs'));
   const rpPath = join(OUT, jobId + '.rp');
   const rpVersion = Number(cfg.rpVersion) === 11 ? 11 : 9;
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
@@ -811,7 +817,7 @@ const server = http.createServer(async (req, res) => {
         stage('read');
         guard();
 
-        const { importHtmlToRp1Spec } = await import(join(VENDOR, 'scripts', 'html-import.mjs'));
+        const { importHtmlToRp1Spec } = await importPath(join(VENDOR, 'scripts', 'html-import.mjs'));
         const assetsDir = join(OUT, 'assets');
         mkdirSync(assetsDir, { recursive: true });
 
@@ -1149,7 +1155,7 @@ async function detectViews(htmlPath, baseOpts) {
   // 通用探测：找同构可点击兄弟组 → 点它 → 看它自己是否变成「选中态」→ 内容是否跟着换。
   // 选中态用 active/selected/aria-selected 等通用标记判断，不依赖任何具体属性名。
   // 多个组都像导航时，取最靠上的那一个（主视图导航通常在页面顶部）。
-  const { launchChrome } = await import(join(VENDOR, 'studio', 'cdp.mjs'));
+  const { launchChrome } = await importPath(join(VENDOR, 'studio', 'cdp.mjs'));
   const { pathToFileURL } = await import('node:url');
   const browser = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
