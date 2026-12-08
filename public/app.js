@@ -554,13 +554,30 @@ function paintTree(fr) {
       'left:' + el.x + 'px', 'top:' + el.y + 'px',
       'width:' + el.w + 'px', 'height:' + el.h + 'px'
     ];
-    if (el.fill) st.push('background:' + el.fill);
+    // 渐变优先于纯色（spec 里渐变节点的 fill 一般是 null）
+    const g = el.gradient;
+    if (g && Array.isArray(g.colors) && g.colors.length >= 2) {
+      const ang = (g.angle == null ? 180 : Number(g.angle));
+      const stops = g.colors.map((c, i) => {
+        const off = Array.isArray(g.offsets) && g.offsets.length === g.colors.length ? g.offsets[i] : i / (g.colors.length - 1);
+        return c + ' ' + Math.round(off * 100) + '%';
+      }).join(',');
+      st.push('background:linear-gradient(' + ang + 'deg,' + stops + ')');
+    } else if (el.fill) st.push('background:' + el.fill);
     if (el.stroke) st.push('border:1px solid ' + el.stroke);
     if (el.radius) st.push('border-radius:' + el.radius + 'px');
-    if (el.kind === 'image' && el.b64) {
-      st.push('background-image:url(data:image/png;base64,' + el.b64 + ')');
-      st.push('background-size:100% 100%');
+    if (el.kind === 'image') {
+      // b64 内嵌优先；否则用 imageKey 走 /api/asset（大多数图片是这种）
+      if (el.b64) {
+        st.push('background-image:url(data:image/png;base64,' + el.b64 + ')');
+        st.push('background-size:100% 100%');
+      } else if (el.imageKey) {
+        st.push('background-image:url(/api/asset?k=' + el.imageKey + ')');
+        st.push('background-size:100% 100%');
+        st.push('background-repeat:no-repeat');
+      }
     }
+    if (el.rotation) st.push('transform:rotate(' + el.rotation + 'deg)');
     if (el.kind === 'text' && el.text) {
       st.push('color:' + (el.color || '#101915'));
       st.push('font-size:' + (el.size || 13) + 'px');
