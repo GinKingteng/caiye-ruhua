@@ -1,0 +1,6 @@
+{
+  "pages": 6,
+  "navItems": 6,
+  "views": ["电网概览", "负荷分析", "设备列表", "告警中心", "工单管理", "系统设置"],
+  "note": "单页应用，6 个视图靠左侧菜单切换：6 个 <a class=\"menu-item\" data-page=...> 对应 6 个 <section class=\"page\" id=\"page-...\">，CSS 里 .page{display:none}、.page.active{display:flex}，所以同一时刻只渲染一个。pages=6 是人工数这些 section 得到的真值，不是产物页数。"
+}

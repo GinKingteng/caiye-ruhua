@@ -257,6 +257,29 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
     stroke_h = ch.get("stroke")
     if isinstance(stroke_h, str) and stroke_h.strip().lower() in ("transparent", "none"):
         stroke_h = None
+    # 矢量路径（SVG 图表直通）：有 paths 就按路径填色，不再画矩形底
+    _paths = ch.get("paths") if isinstance(ch.get("paths"), list) else None
+    if _paths:
+        _fill = fill_h or "transparent"
+        _outline = stroke_h
+        for _sp in _paths:
+            _pts = _sp.get("points") or []
+            if len(_pts) < 2:
+                continue
+            _xy = [(int(round(x + float(_pt["x"]) * cw)), int(round(y + float(_pt["y"]) * ch_val))) for _pt in _pts]
+            if _sp.get("closed") is not False and len(_xy) >= 3:
+                try:
+                    draw.polygon(_xy, fill=_fill if _fill != "transparent" else None,
+                                 outline=_outline, width=max(1, s))
+                except Exception:
+                    pass
+            else:
+                try:
+                    draw.line(_xy, fill=(_outline or _fill if _fill != "transparent" else _outline), width=max(1, 2 * s))
+                except Exception:
+                    pass
+        return
+
     rad = max(0, min(int(round((ch.get("radius", 0) or 0) * s)), min(cw, ch_val) // 2))
     _grad = ch.get("gradient") if isinstance(ch.get("gradient"), dict) else None
     if _grad and (_grad.get("colors") or _grad.get("stops")):

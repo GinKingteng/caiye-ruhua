@@ -1,0 +1,95 @@
+{
+  "stamp": "2026-12-08T14-48-05",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.8696,
+    "avgContentRasterRatio": 0.0561,
+    "avgPlateRasterRatio": 0,
+    "avgImageAreaRatio": 0.0561,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/1=100.0%",
+    "totalLinks": 0,
+    "totalPages": 1,
+    "textBasis": "dom",
+    "maxElapsedMs": 3541
+  },
+  "warnings": [],
+  "results": [
+    {
+      "file": "visual-gradient.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": 1,
+      "multiPageRate": 1,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 23,
+      "textEls": 10,
+      "rotatedEls": 0,
+      "imageEls": 2,
+      "bgShotEls": 1,
+      "nativeRatio": 0.8696,
+      "contentRasterRatio": 0.0561,
+      "plateRasterRatio": 0,
+      "rasterUnionRatio": 0.0561,
+      "imageAreaRatio": 0.0561,
+      "bgAreaRatio": 1,
+      "pageAreaPx": 296100,
+      "contentAreaPx": 16600,
+      "plateAreaPx": 0,
+      "textCoverage": 1,
+      "textBasis": "dom",
+      "textUnits": 10,
+      "textUnitsHit": 10,
+      "textMisses": [],
+      "sourceTextCount": 10,
+      "matchedTextCount": 10,
+      "links": 0,
+      "navMarkers": 0,
+      "elapsedMs": 3541,
+      "wallMs": 3550,
+      "rpBytes": 89442,
+      "dir": "html-mxetd9h8",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 564,
+          "h": 525,
+          "els": 23,
+          "contentPx": 16600,
+          "platePx": 0,
+          "contentRatio": 0.0561,
+          "plateRatio": 0
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "img-html_image_7",
+          "w": 120,
+          "h": 80,
+          "kind": "content",
+          "purity": 0.0001,
+          "colors": 37217,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-html_image_10",
+          "w": 100,
+          "h": 70,
+          "kind": "content",
+          "purity": 0.0146,
+          "colors": 6829,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "rates": {
+        "pages": "1/1=100.0%"
+      }
+    }
+  ]
+}

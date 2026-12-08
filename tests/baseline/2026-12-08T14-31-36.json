@@ -1,0 +1,142 @@
+{
+  "stamp": "2026-12-08T14-31-36",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.8806,
+    "avgContentRasterRatio": 0,
+    "avgPlateRasterRatio": 0.5565,
+    "avgImageAreaRatio": 0,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/1=100.0%",
+    "totalLinks": 0,
+    "totalPages": 1,
+    "textBasis": "static",
+    "maxElapsedMs": 3639
+  },
+  "warnings": [],
+  "results": [
+    {
+      "file": "cards.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": 1,
+      "multiPageRate": 1,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 67,
+      "textEls": 33,
+      "rotatedEls": 0,
+      "imageEls": 8,
+      "bgShotEls": 0,
+      "nativeRatio": 0.8806,
+      "contentRasterRatio": 0,
+      "plateRasterRatio": 0.5565,
+      "rasterUnionRatio": 0.5565,
+      "imageAreaRatio": 0,
+      "bgAreaRatio": 0,
+      "pageAreaPx": 593280,
+      "contentAreaPx": 0,
+      "plateAreaPx": 330176,
+      "textCoverage": 1,
+      "textBasis": "static",
+      "textUnits": 42,
+      "textUnitsHit": 42,
+      "textMisses": [],
+      "sourceTextCount": 42,
+      "matchedTextCount": 42,
+      "links": 0,
+      "navMarkers": 0,
+      "elapsedMs": 3639,
+      "wallMs": 3649,
+      "rpBytes": 20852,
+      "dir": "html-mxess2lm",
+      "imageBreakdown": [
+        {
+          "name": "bg-grp-html_box_6",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_13",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_20",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_27",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_34",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_41",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_48",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-grp-html_box_55",
+          "w": 268,
+          "h": 154,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "rates": {
+        "pages": "1/1=100.0%"
+      }
+    }
+  ]
+}

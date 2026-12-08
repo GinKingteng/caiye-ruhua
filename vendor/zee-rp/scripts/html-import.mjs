@@ -267,6 +267,70 @@ async function extractInBrowserDom() {
       }
     };
 
+    // 图表级 SVG → 矢量路径（真可编辑）。图标走 svgToDataUrl 贴图，不走这里。
+    const svgToPaths = svgEl => {
+      // 实验开关：SVG 矢量直通的 DSL/axvg 链路已通，但 Python 编译层会把节点重新 group 化、
+      // 丢掉 paths，产物暂时变成空框（比贴图更糟）。默认关闭，等编译层支持后再打开。
+      if (!window.__SVG_VECTOR__) return null;
+      try {
+        const r = svgEl.getBoundingClientRect();
+        const w = Math.max(2, Math.round(r.width));
+        const h = Math.max(2, Math.round(r.height));
+        const vb = svgEl.viewBox && svgEl.viewBox.baseVal;
+        const vbW = vb && vb.width > 0 ? vb.width : w;
+        const vbH = vb && vb.height > 0 ? vb.height : h;
+        if (w < 120 || h < 80) return null;              // 太小是图标
+        const shapes = svgEl.querySelectorAll('path, polyline, polygon, line, circle, ellipse, rect');
+        if (!shapes.length) return null;
+        const out = [];
+        for (const k of shapes) {
+          const cs = window.getComputedStyle(k);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+          const tn = k.tagName.toLowerCase();
+          let d = k.getAttribute('d');
+          if (!d) {
+            if (tn === 'polyline' || tn === 'polygon') {
+              const raw = (k.getAttribute('points') || '').trim();
+              if (raw) {
+                const nums = raw.split(/[\s,]+/).map(Number).filter(Number.isFinite);
+                if (nums.length >= 4) {
+                  let dd = '';
+                  for (let q = 0; q + 1 < nums.length; q += 2) dd += (q === 0 ? 'M' : 'L') + nums[q] + ',' + nums[q + 1] + ' ';
+                  d = dd + (tn === 'polygon' ? 'Z' : '');
+                }
+              }
+            } else if (tn === 'line') {
+              d = `M${k.getAttribute('x1')},${k.getAttribute('y1')}L${k.getAttribute('x2')},${k.getAttribute('y2')}`;
+            } else if (tn === 'circle') {
+              const cx = Number(k.getAttribute('cx')), cy = Number(k.getAttribute('cy')), rr = Number(k.getAttribute('r'));
+              if (rr > 0) d = `M${cx - rr},${cy}A${rr},${rr} 0 1,0 ${cx + rr},${cy}A${rr},${rr} 0 1,0 ${cx - rr},${cy}Z`;
+            } else if (tn === 'ellipse') {
+              const cx = Number(k.getAttribute('cx')), cy = Number(k.getAttribute('cy'));
+              const rx = Number(k.getAttribute('rx')), ry = Number(k.getAttribute('ry'));
+              if (rx > 0 && ry > 0) d = `M${cx - rx},${cy}A${rx},${ry} 0 1,0 ${cx + rx},${cy}A${rx},${ry} 0 1,0 ${cx - rx},${cy}Z`;
+            } else if (tn === 'rect') {
+              const rx0 = Number(k.getAttribute('x')) || 0, ry0 = Number(k.getAttribute('y')) || 0;
+              const rw = Number(k.getAttribute('width')), rh = Number(k.getAttribute('height'));
+              if (rw > 0 && rh > 0) d = `M${rx0},${ry0}H${rx0 + rw}V${ry0 + rh}H${rx0}Z`;
+            }
+          }
+          if (!d || d.length < 12) continue;
+          const fill = cs.fill && cs.fill !== 'none' ? toHex6(cs.fill) : null;
+          const stroke = cs.stroke && cs.stroke !== 'none' ? toHex6(cs.stroke) : null;
+          const sw = stroke ? Math.max(0.5, parseFloat(cs.strokeWidth) || 1) : 0;
+          if (!fill && !stroke) continue;
+          out.push({ d, fill, stroke, sw });
+          if (out.length >= 60) break;                   // 再多就不是图表了
+        }
+        if (!out.length) return null;
+        // 多色实心图形（饼图/环形图/多色柱）一个节点只能承载一种填充，硬合会变成单色块。
+        // 这种情况退回整块贴图，视觉优先；单色/纯描边图形（折线、网格、面积）走矢量。
+        const solidFills = new Set(out.filter(o => o.fill).map(o => o.fill));
+        if (solidFills.size >= 2) return null;
+        return { w, h, vbW, vbH, paths: out };
+      } catch { return null; }
+    };
+
     let count = 0;
     const MAX_NODES = 6000;
     const labelTextForControl = el => {
@@ -641,6 +705,8 @@ async function extractInBrowserDom() {
         return { ...base, kind: 'image', dataUrl, alt: el.alt || '' };
       }
       if (tag === 'SVG') {
+        const vec = svgToPaths(el);
+        if (vec) return { ...base, kind: 'vector', ...vec };
         const dataUrl = await svgToDataUrl(el);
         return { ...base, kind: 'image', dataUrl, isSvg: true };
       }
@@ -1152,7 +1218,7 @@ async function extractInBrowserDom() {
           if (lum > bestLum) { bestLum = lum; br = d[i]; bg = d[i + 1]; bb = d[i + 2]; }
         }
         const diff = (i) => Math.max(Math.abs(d[i] - br), Math.abs(d[i + 1] - bg), Math.abs(d[i + 2] - bb));
-        const isInk = (i) => diff(i) > 26;
+        const isInk = (i) => diff(i) > 16;
 
         // 逐列墨迹数
         const colCount = new Int32Array(W);
@@ -1163,7 +1229,7 @@ async function extractInBrowserDom() {
           colCount[x] = c; inkTotal += c;
         }
         // 整片都在画东西 → 连续图形（折线/面积/散点），不是柱子
-        if (inkTotal > W * H * 0.55) return;
+        if (inkTotal > W * H * 0.78) return;   // 网格线/轴标签也算墨迹，放宽
 
         const thr = Math.max(6, H * 0.08);
         const segsX = [];
@@ -1174,27 +1240,37 @@ async function extractInBrowserDom() {
           if ((!on || x === W) && x0 >= 0) { segsX.push([x0, x]); x0 = -1; }
         }
         // 柱子少于 2 根、或者多到像噪点，都不认
-        if (segsX.length < 2 || segsX.length > 40) return;
+        if (segsX.length < 2 || segsX.length > 80) return;
 
         const bars = [];
         for (const [sx, ex] of segsX) {
           const w = ex - sx;
-          if (w < 4 || w > 90) return;          // 宽度不像柱子，整体放弃
-          let top = H, bot = -1;
+          if (w < 12 || w > 140) continue;      // 太窄（轴标签文字）或过宽，跳过
+          // 逐行判断这一列区间里有没有墨迹
+          const rowInk = new Uint8Array(H);
           for (let y = 0; y < H; y++) {
-            for (let x = sx; x < ex; x++) {
-              if (isInk((y * W + x) * 4)) { if (y < top) top = y; if (y > bot) bot = y; break; }
-            }
+            let c = 0;
+            for (let x = sx; x < ex; x++) if (isInk((y * W + x) * 4)) c++;
+            rowInk[y] = c > (ex - sx) * 0.5 ? 1 : 0;   // 过半算实心行，排除细网格线
+          }
+          let bot = -1;
+          for (let y = H - 1; y >= 0; y--) if (rowInk[y]) { bot = y; break; }
+          if (bot < 0) continue;
+          let top = bot;
+          let gap = 0;
+          for (let y = bot; y >= 0; y--) {
+            if (rowInk[y]) { top = y; gap = 0; }
+            else if (++gap > 3) break;                  // 连续 4 行空 → 柱顶
           }
           const h = bot - top;
-          if (h < 8) return;
+          if (h < 18) continue;                 // 太矮（刻度文字/圆点）
           // 柱子应该是实心的：框内墨迹占比够高
           let ink = 0;
           for (let y = top; y <= bot; y++) {
             for (let x = sx; x < ex; x++) { if (isInk((y * W + x) * 4)) ink++; }
           }
           const fillRatio = ink / Math.max(1, w * (h + 1));
-          if (fillRatio < 0.5) return;          // 太稀，是线条不是柱体
+          if (fillRatio < 0.35) continue;       // 太稀，是线条不是柱体
           // 颜色取框内众数（量化到每通道 16 级），比取中点稳
           const bucket = new Map();
           for (let y = top; y <= bot; y += 2) {
@@ -1209,12 +1285,24 @@ async function extractInBrowserDom() {
           }
           let top1 = null;
           for (const b of bucket.values()) if (!top1 || b.n > top1.n) top1 = b;
-          if (!top1) return;
+          if (!top1) continue;
+          const mr = top1.r / top1.n, mg = top1.g / top1.n, mb = top1.b / top1.n;
+          // 接近白/接近页面底色的块不是图表柱体（按钮、卡片、底板）
+          const isNearWhite = mr > 244 && mg > 244 && mb > 244;
+          const isNearBg = Math.max(Math.abs(mr - br), Math.abs(mg - bg), Math.abs(mb - bb)) < 24;
+          if (isNearWhite || isNearBg) continue;
           const hex = '#' + [top1.r / top1.n, top1.g / top1.n, top1.b / top1.n]
             .map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
           bars.push({ x: rc.left + sx / k, y: rc.top + top / k, w: w / k, h: h / k, fill: hex });
         }
-        res.bars = bars;
+        // 护栏：漏掉太多就不认（宁可整块贴图保视觉，也不交一张缺柱子的图）
+        const covered = bars.reduce((a, b) => a + b.w, 0);
+        const span = bars.length ? (Math.max(...bars.map(b => b.x + b.w)) - Math.min(...bars.map(b => b.x))) : 0;
+        // 严格护栏：柱数够多、柱间有空隙、覆盖够宽。宁可整块贴图保视觉，也不交一张缺柱子的图。
+        const okCoverage = bars.length >= 4 && covered / Math.max(1, span) > 0.18 && covered / rc.width > 0.12;
+        if (okCoverage) res.bars = bars;
+
+        // 折线像素拟合已撤：指标零变化、判据不可靠，改走 SVG 直通（见 svgToPaths）
       };
 
       [...document.querySelectorAll('canvas')].forEach((cv, idx) => {
@@ -1402,6 +1490,69 @@ function sanitizeColor(v) {
   return undefined;
 }
 
+// 在页面里跑：找出「切换视图」的那一组导航项，并逐个点一遍验证它真的换了内容。
+// 只认三种明确信号，不猜：data-page / data-view / data-tab / data-nav，或 role=tab。
+// 返回 [{ i, label, ok }]，ok 表示点下去内容区确实变了。
+function detectNavViews() {
+  const SELS = ['data-page', 'data-view', 'data-tab', 'data-nav'];
+  const groups = new Map();
+  for (const attr of SELS) {
+    document.querySelectorAll('[' + attr + ']').forEach(el => {
+      const p = el.parentElement;
+      if (!p) return;
+      const key = attr + '#' + (p.className || p.tagName);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(el);
+    });
+  }
+  document.querySelectorAll('[role="tab"]').forEach(el => {
+    const p = el.parentElement;
+    if (!p) return;
+    const key = 'role#' + (p.className || p.tagName);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(el);
+  });
+
+  let best = null;
+  groups.forEach((arr, key) => {
+    if (arr.length < 2 || arr.length > 12) return;
+    const live = arr.filter(el => {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 16 && r.height >= 10;
+    });
+    if (live.length < 2) return;
+    const labels = live.map(el => String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+    const uniq = new Set(labels.filter(Boolean));
+    if (uniq.size < live.length * 0.6) return; // 文字大量重复 → 不是导航
+    if (!best || live.length > best.items.length) best = { key, items: live, labels };
+  });
+  if (!best) return [];
+
+  // 点一遍，看主内容区的文字有没有变
+  const sig = () => {
+    const host = document.querySelector('.content, [class*="content"], main, #content') || document.body;
+    return (host.innerText || '').replace(/\s+/g, '').slice(0, 400);
+  };
+  const out = [];
+  const first = best.items.findIndex(el => /(^|\s)(active|is-active|selected|current|on)(\s|$)/.test(el.className || ''));
+  for (let i = 0; i < best.items.length; i++) {
+    const el = best.items[i];
+    try {
+      el.click();
+      out.push({ i, label: best.labels[i], sig: sig() });
+    } catch (e) {
+      out.push({ i, label: best.labels[i], sig: '' });
+    }
+  }
+  // 恢复初始状态
+  try { best.items[first >= 0 ? first : 0].click(); } catch (e) {}
+
+  const base = out[0] ? out[0].sig : '';
+  return out.map(v => ({ i: v.i, label: v.label, distinct: v.sig !== base || v.i === 0 }));
+}
+
 function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   if (!node) return null;
   // Collapsing pure wrapper containers with 1 child prevents deep empty nesting in RP/1 & Studio.
@@ -1472,6 +1623,49 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   if (cur.gradient) out.gradient = cur.gradient;
   if (cur.opacity !== undefined) out.opacity = cur.opacity;
 
+  // 图表级 SVG：把精确路径挂到 out.paths，交给 native-scene 写成 Axure 自定义形状
+  // （Shape:300 + ControlPoints），不 return，位置/尺寸/颜色继续走正常 box 流程
+  if (cur.kind === 'vector' && Array.isArray(cur.paths) && cur.paths.length && state.vectorImporter) {
+    const vbW = cur.vbW || cur.w || 1, vbH = cur.vbH || cur.h || 1;
+    const subpaths = [];
+    let vFill = null, vStroke = null, vSw = 0;
+    for (const pth of cur.paths.slice(0, 40)) {
+      let sp = [];
+      try { sp = state.vectorImporter(pth.d) || []; } catch { sp = []; }
+      // 弧线/贝塞尔先展平成折线点，否则圆环会退化成一个六边形
+      if (state.vectorFlattener) {
+        sp = sp.map(one => {
+          try {
+            const ring = state.vectorFlattener(one, 14) || [];
+            if (ring.length >= 2) return { closed: one.closed, hole: one.hole, points: ring };
+          } catch {}
+          return one;
+        });
+      }
+      for (const one of sp) {
+        const pts = (one.points || []).map(pt => {
+          const o = { x: Math.round((pt.x / vbW) * 10000) / 10000, y: Math.round((pt.y / vbH) * 10000) / 10000 };
+          if (pt.in) o.in = { x: pt.in.x / vbW, y: pt.in.y / vbH };
+          if (pt.out) o.out = { x: pt.out.x / vbW, y: pt.out.y / vbH };
+          return o;
+        }).filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+        if (pts.length < 2) continue;
+        subpaths.push({ closed: Boolean(one.closed), hole: Boolean(one.hole), points: pts });
+        if (!vFill && pth.fill) vFill = pth.fill;
+        if (!vStroke && pth.stroke) { vStroke = pth.stroke; vSw = pth.sw || 1; }
+      }
+      if (subpaths.length >= 80) break;
+    }
+    if (process.env.PROTO_DEBUG) console.error('[vector] built', subpaths.length, 'subpaths for', cur.name || '?');
+    if (subpaths.length) {
+      out.type = 'box';            // 浏览器侧给的是 kind:'vector'，这里必须落回合法组件类型
+      out.layout = 'stack';
+      out.paths = subpaths;
+      delete out.children;          // 路径已经代表整张图，子孙节点不再单独出（否则会被 group 化吞掉 paths）
+      if (vFill) { out.fill = vFill; delete out.stroke; }
+      else if (vStroke) { out.stroke = vStroke; out.strokeWidth = vSw; delete out.fill; }
+    }
+  }
   if (cur.kind === 'image') {
     if (cur.dataUrl && state.assetsDir) {
       const m = cur.dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
@@ -1544,12 +1738,14 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 
   if (cur.rotation !== undefined && cur.rotation !== null) out.rotation = cur.rotation;
 
-  if (Array.isArray(cur.children) && cur.children.length > 0 && out.type === 'box') {
+  // 带矢量路径的节点不能再收子节点：paths 已经代表整张图，收了子节点会被容器分支吞掉
+  if (Array.isArray(cur.children) && cur.children.length > 0 && out.type === 'box' && !out.paths) {
     out.children = cur.children
       .map(ch => normalizeImportedTree(ch, cur.absX, cur.absY, state))
       .filter(Boolean);
   }
   state.nodeCount++;
+  if (process.env.PROTO_DEBUG && out.paths) console.error('[out.paths]', out.id, out.type, 'n=', out.paths.length);
   return out;
 }
 
@@ -1697,6 +1893,10 @@ export async function importHtmlToRp1Spec(input, {
       try { await page.evaluate(beforeExtract, timeoutMs); } catch (e) { /* 预处理失败不阻断 */ }
       await new Promise(r => setTimeout(r, settleMs));
     }
+    // 实验开关从 Node 环境透到页面（浏览器里没有 process）
+    if (process.env.SVG_VECTOR !== '0') {
+      await page.evaluate('window.__SVG_VECTOR__ = true').catch(() => {});
+    }
     const extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
     if (!extracted || !extracted.root) {
@@ -1753,6 +1953,8 @@ export async function importHtmlToRp1Spec(input, {
     const state = {
       rootRef: extracted.root,
       seq: 0,
+      vectorImporter: (await import('../studio/vector-paths.mjs')).parseSvgPathD,
+      vectorFlattener: (await import('../studio/vector-paths.mjs')).flattenSubpath,
       usedIds: new Set(['root']),
       assetsDir,
       savedAssets: [],

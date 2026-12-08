@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>SVG 图表</title>
+<style>
+body{font:14px -apple-system,"PingFang SC",sans-serif;background:#F7F8FA;margin:0;padding:32px;width:1440px;height:900px;box-sizing:border-box}
+.card{background:#fff;border-radius:12px;padding:20px;width:600px;float:left;margin-right:24px}
+h2{font-size:16px;margin:0 0 14px;color:#1F2937}
+</style></head><body>
+<div class="card">
+  <h2>负荷曲线</h2>
+  <svg width="560" height="240" viewBox="0 0 560 240" id="chart1">
+    <line x1="40" y1="200" x2="540" y2="200" stroke="#E5E7EB" stroke-width="1"/>
+    <line x1="40" y1="140" x2="540" y2="140" stroke="#F3F4F6" stroke-width="1"/>
+    <line x1="40" y1="80"  x2="540" y2="80"  stroke="#F3F4F6" stroke-width="1"/>
+    <polyline points="40,170 120,150 200,110 280,90 360,120 440,70 520,100" fill="none" stroke="#2563EB" stroke-width="2.5"/>
+    <polyline points="40,180 120,165 200,130 280,110 360,135 440,90 520,115" fill="none" stroke="#F59E0B" stroke-width="2.5" stroke-dasharray="6 4"/>
+    <text x="40" y="220" font-size="12" fill="#6B7280">0:00</text>
+    <text x="500" y="220" font-size="12" fill="#6B7280">23:00</text>
+  </svg>
+</div>
+<div class="card">
+  <h2>能源结构</h2>
+  <svg width="360" height="240" viewBox="0 0 360 240" id="chart2">
+    <path d="M180,120 L180,40 A80,80 0 0,1 249,160 Z" fill="#2563EB"/>
+    <path d="M180,120 L249,160 A80,80 0 0,1 111,160 Z" fill="#10B981"/>
+    <path d="M180,120 L111,160 A80,80 0 0,1 180,40 Z" fill="#F59E0B"/>
+    <circle cx="180" cy="120" r="40" fill="#FFFFFF"/>
+  </svg>
+</div>
+</body></html>

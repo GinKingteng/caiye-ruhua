@@ -743,7 +743,7 @@ def _grad_vec(gradient):
             "to": {"x": round(0.5 + dx * 0.5, 4), "y": round(0.5 + dy * 0.5, 4)}}
 
 
-def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None):
+def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None, paths=None):
     w = max(1, int(round(w)))
     h = max(1, int(round(h)))
     x = int(round(x))
@@ -853,6 +853,9 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
         align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
         inlines = [_make_run(str(eff_text), font_size, font_weight, text_color_hex, italic, underline, strikethrough, letter_spacing)]
         item["text"] = {"paragraphs": [{"horizontalAlignment": align_code, "lineSpacing": 0, "inlines": inlines}]}
+    # 矢量路径（图表直通）：交给 native-scene 写成 Axure 自定义形状（Shape:300 + ControlPoints）
+    if isinstance(paths, list) and paths:
+        item["paths"] = paths
     return item
 
 
@@ -1403,6 +1406,26 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 "inModal": cur_modal,
             })
             return make_axvg_image_shape(next_id(), name, nx, ny, nw, nh, image_key, rotation=node.get("rotation"))
+        # 带矢量路径的节点：直接产出自定义形状（Shape:300 + ControlPoints），
+        # 不当容器、不收子节点——paths 已经代表整张图。
+        if node.get("paths"):
+            v_fill = resolve_color(node.get("fill"), theme_dict)
+            v_stroke = resolve_color(node.get("stroke"), theme_dict)
+            v_item = make_axvg_vector_shape(
+                next_id(), name, nx, ny, nw, nh,
+                fill_hex=v_fill, stroke_hex=v_stroke,
+                stroke_width=float(node.get("strokeWidth", 1)) if v_stroke else 0,
+                rotation=node.get("rotation"), paths=node["paths"],
+            )
+            flat_spec_children.append({
+                "kind": "rect", "name": name, "x": nx, "y": ny, "w": nw, "h": nh,
+                "fill": v_fill, "stroke": v_stroke,
+                "paths": node["paths"],
+                "inModal": cur_modal,
+            })
+            if cur_modal:
+                modal_targets.append(name)
+            return v_item
         if ntype == "native-form":
             kind = node["kind"]
             style = {
@@ -1451,7 +1474,8 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                                        "color": style["color"], "align": style["align"], "inModal": cur_modal})
             return make_axvg_vector_shape(next_id(), name, nx, ny, nw, nh, fill_hex=style.get("fill"), stroke_hex=style.get("stroke"),
                                           radius=style.get("radius", 0), text=preview_text, font_size=style["fontSize"], font_weight=style["fontWeight"],
-                                          text_color_hex=style["color"], align=style["align"], rotation=node.get("rotation"))
+                                          text_color_hex=style["color"], align=style["align"], rotation=node.get("rotation"),
+                                          paths=node.get("paths"))
         if ntype == "native-input":
             fill_h = resolve_color(node.get("fill", "$surface-2"), theme_dict)
             stroke_h = resolve_color(node.get("stroke", "$line-strong"), theme_dict)
@@ -1855,6 +1879,24 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             ]
         },
     }
+    # spec 的 children 是重建出来的（13 处 append，不含 paths）。
+    # 把 axvg 里已经生成的矢量路径按元件名回填，供 /api/tree 与预览使用。
+    _path_by_name = {}
+
+    def _collect_paths(items):
+        for it in items:
+            if isinstance(it, dict) and it.get("paths"):
+                _path_by_name[str(it.get("name"))] = it["paths"]
+            if isinstance(it, dict):
+                _collect_paths(it.get("children") or [])
+
+    _collect_paths(items_list)
+    if _path_by_name:
+        for _ch in ordered_spec_children:
+            _nm = str(_ch.get("name"))
+            if _nm in _path_by_name:
+                _ch["paths"] = _path_by_name[_nm]
+
     spec_doc = {
         "frames": [
             {
