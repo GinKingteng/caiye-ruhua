@@ -826,7 +826,7 @@ KNOWN_NODE_PROPS = {
     "backdropBlur", "innerGlow", "noise", "gradient", "shadow", "aurora",
     "wrap", "colSpan", "rowSpan", "right", "bottom", "anchor", "z", "after", "afterGap", "alignX", "pin", "pinGap",
     "spans", "italic", "underline", "strikethrough", "letterSpacing",
-    "icon", "points", "smooth", "direction", "visible", "hidden", "adaptive",
+    "icon", "points", "paths", "smooth", "direction", "visible", "hidden", "adaptive",
     "styles", "selected", "disabled", "selectionGroup", "checked", "group", "selectedIndex", "selectedIndices", "multiple", "kind",
     "centerAction", "_expanded", "_mw", "_mh", "_x", "_y", "_w", "_h",
 }
@@ -2409,12 +2409,16 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
             p_prev_path = os.path.join(out_dir, f"{p_slug}@2x.png")
             img_2x.save(p_prev_path)
             img_1x = render_flat_children_png(out_w, out_h, bg_hex, preview_flat, include_modal=False, scale=1)
+            # 1 倍图单独存一份：度量和对比要用「和原网页同一把尺子」的尺寸，
+            # 而 01-preview.png 是 2 倍图（给人看更清楚），两者不能混用
+            p_prev_1x = os.path.join(out_dir, f"{p_slug}.png")
+            img_1x.save(p_prev_1x)
             dx = em_main["device"]["screenX"] if em_main.get("device") else 0
             dy = em_main["device"]["screenY"] if em_main.get("device") else 0
             img_struct = render_structure_overlay_png(img_1x, root_prev, em_main["dynamicPanels"], dx=dx, dy=dy)
             p_struct_path = os.path.join(out_dir, f"{p_slug}-structure.png")
             img_struct.save(p_struct_path)
-            all_previews[p_slug] = {"preview2x": p_prev_path, "structure": p_struct_path}
+            all_previews[p_slug] = {"preview2x": p_prev_path, "preview1x": p_prev_1x, "structure": p_struct_path}
         p_interactions = [] if page_static else [ix for ix in p_spec.get("interactions", []) if ix["trigger"] not in master_node_names]
 
         p_plan = {
@@ -2440,7 +2444,7 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
             "knownPageNames": known_page_names,
             "schemaWarnings": p_schema_warnings,
             "sourceSymbols": source_symbols,
-            "previews": {"preview2x": p_prev_path, "structure": p_struct_path},
+            "previews": {"preview2x": p_prev_path, "preview1x": p_prev_1x, "structure": p_struct_path},
         }
         page_scene["audit"] = audit_prototype(root_prev, em_prev, p_plan, strict_audit=is_strict)
         page_scene.update({"axvgPath": p_axvg_path, "specPath": p_spec_path, "pngPath": p_prev_path})
@@ -2465,6 +2469,7 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
         if cache_key:
             files = {os.path.relpath(scene[key], out_dir) for scene in page_scenes
                      for key in ("axvgPath", "specPath", "pngPath") if scene.get(key)}
+            files.add(os.path.relpath(os.path.join(out_dir, f"{scene.get('slug') or 'page_1'}.png"), out_dir))
             if p_struct_path:
                 files.add(os.path.relpath(p_struct_path, out_dir))
             page_cache.store(page_cache_dir, cache_key, out_dir, files, [

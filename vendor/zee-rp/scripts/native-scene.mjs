@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { readRecords, encodeRecord, replaceRecord } from './rp-records.mjs';
 import { parsePayload, encodePayload, field, walkNodes, clonePayloadNode } from './parse-payload.mjs';
 import { detectFileVersion } from './version.mjs';
+import { buildRp9ControlPointsForSubpaths } from '../studio/vector-paths.mjs';
 
 export function writeNativeScene(file, scene, { pageRecord, append = false, stagePrefix, onSceneWritten } = {}) {
   if (detectFileVersion(file) !== 9) throw new Error('Native scene backend requires RP 9');
@@ -185,7 +186,7 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
   function emit(item) {
     const fail = detail => { throw new Error(`Native scene ${item.name ?? item.id}: ${detail}`); };
     if (![0, 1, 2].includes(item.itemType)) fail(`unsupported itemType ${item.itemType}`);
-    if (item.textRotation || item.effects?.length || item.textShadows?.length || item.paths?.length || item.isMask || item.flippedHorizontal || item.flippedVertical)
+    if (item.textRotation || item.effects?.length || item.textShadows?.length || item.isMask || item.flippedHorizontal || item.flippedVertical)
       fail('unsupported transform, effect or path'); // 2D rotation 已支持：DOA 50 (0xC0000000+50=3221225522，官方库 Menu Carat 180°/探针 15° 实证)
     const r = item.rect;
     if (!r || ![r.location?.x, r.location?.y, r.size?.width, r.size?.height].every(Number.isFinite)) fail('invalid rectangle');
@@ -200,8 +201,38 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
     const kind = group ? 'Layer' : item.backgroundFills?.[0]?.type === 3 ? 'ImageBox' : 'VectorShape';
     const id = newId(), styleId = newId();
     emittedWidgets++;
+    // 有矢量路径就写原生可编辑形状（Shape: 300 + ControlPoints），没有则退回空形状
+    const pathSubpaths = (item.paths ?? []).map(pth => {
+      const closed = pth.closed !== false;
+      const pts = (pth.points ?? []).map(pt => {
+        const o = { x: Number(pt.x) * r.size.width, y: Number(pt.y) * r.size.height };
+        if (pt.in) o.in = { x: Number(pt.in.x) * r.size.width, y: Number(pt.in.y) * r.size.height };
+        if (pt.out) o.out = { x: Number(pt.out.x) * r.size.width, y: Number(pt.out.y) * r.size.height };
+        return o;
+      });
+      if (pth.data && typeof pth.data === 'string') pts.push({ x: 0, y: 0, __raw: pth.data });
+      return pts.length >= 2 && !pts.some(pt => pt.__raw) ? { closed, hole: Boolean(pth.hole), points: pts } : null;
+    }).filter(Boolean);
+    let cpEncoded = null;
+    if (kind === 'VectorShape' && pathSubpaths.length) {
+      try {
+        const cps = buildRp9ControlPointsForSubpaths(pathSubpaths, r.size.width, r.size.height);
+        const xy = (x, y) => map({ X: f64(x), Y: f64(y) });
+        cpEncoded = list(cps.map(sp => list(sp.map(cp => map({
+          Path: xy(cp.Path.X, cp.Path.Y),
+          LowerHandle: xy(cp.LowerHandle.X, cp.LowerHandle.Y),
+          HigherHandle: xy(cp.HigherHandle.X, cp.HigherHandle.Y),
+          HigherSegmentExists: bool(cp.HigherSegmentExists),
+        })))));
+      } catch (e) { cpEncoded = null; }
+    }
+    if (process.env.PROTO_DEBUG && (item.paths || cpEncoded)) {
+      console.error('[native]', item.name, 'kind', kind, 'rawPaths', (item.paths ?? []).length, 'subpaths', pathSubpaths.length, 'cp', Boolean(cpEncoded));
+    }
     const body = {
-      ...(kind === 'VectorShape' ? { ControlPoints: list([]), Shape: int(0), 'reference-page-package-id': { tag: 19, values: [1, nullId] } } : {}),
+      ...(kind === 'VectorShape'
+        ? { ControlPoints: cpEncoded ?? list([]), Shape: int(cpEncoded ? 300 : 0), 'reference-page-package-id': { tag: 19, values: [1, nullId] } }
+        : {}),
       'name-block': map({ '*type': str('text-block'), text: str(stageName(item.name)),
         'property-dictionary': map({ type: str('label'), 'diagram-object-id': guid(id), 'parent-diagram-id': guid(diagram.id) }) }),
       tooltip: str(''), IsContained: bool(false), IsLocked: bool(item.isLocked ?? false), SelectedStyleGroup: str(''),

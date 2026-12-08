@@ -1,0 +1,74 @@
+{
+  "stamp": "2026-12-08T14-48-09",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.973,
+    "avgContentRasterRatio": 0,
+    "avgPlateRasterRatio": 0,
+    "avgImageAreaRatio": 0,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/1=100.0%",
+    "totalLinks": 0,
+    "totalPages": 1,
+    "textBasis": "static",
+    "maxElapsedMs": 3497
+  },
+  "warnings": [],
+  "results": [
+    {
+      "file": "table-basic.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": 1,
+      "multiPageRate": 1,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 37,
+      "textEls": 18,
+      "rotatedEls": 0,
+      "imageEls": 0,
+      "bgShotEls": 1,
+      "nativeRatio": 0.973,
+      "contentRasterRatio": 0,
+      "plateRasterRatio": 0,
+      "rasterUnionRatio": 0,
+      "imageAreaRatio": 0,
+      "bgAreaRatio": 1,
+      "pageAreaPx": 289168,
+      "contentAreaPx": 0,
+      "plateAreaPx": 0,
+      "textCoverage": 1,
+      "textBasis": "static",
+      "textUnits": 19,
+      "textUnitsHit": 19,
+      "textMisses": [],
+      "sourceTextCount": 19,
+      "matchedTextCount": 19,
+      "links": 0,
+      "navMarkers": 0,
+      "elapsedMs": 3497,
+      "wallMs": 3506,
+      "rpBytes": 17329,
+      "dir": "html-mxetdct3",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 848,
+          "h": 341,
+          "els": 37,
+          "contentPx": 0,
+          "platePx": 0,
+          "contentRatio": 0,
+          "plateRatio": 0
+        }
+      ],
+      "imageBreakdown": [],
+      "rates": {
+        "pages": "1/1=100.0%"
+      }
+    }
+  ]
+}

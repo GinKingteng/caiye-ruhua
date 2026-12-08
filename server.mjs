@@ -9,8 +9,9 @@
  */
 import http from 'node:http';
 import { homedir } from 'node:os';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync, renameSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
@@ -132,11 +133,7 @@ function killJobChildren(job) {
 const CONFIG_PATH = join(HERE, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-try {
-  const _c = loadConfig();
-  if (_c && typeof _c.outDir === 'string' && isAbsPath(_c.outDir)) OUT = _c.outDir;
-} catch { /* 首次运行没有配置文件 */ }
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '1.1.6';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(HERE, 'history.json');
@@ -154,6 +151,12 @@ function loadConfig() {
   try { return { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) }; }
   catch { return { ...DEFAULT_CONFIG }; }
 }
+
+// 产物目录：配置文件里的 outDir 生效（必须在 loadConfig 定义之后调用）
+try {
+  const _cfg = loadConfig();
+  if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir)) OUT = _cfg.outDir;
+} catch { /* 首次运行没有配置文件 */ }
 /* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
    有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */
 const BUNDLED_PY_BIN = join(dirname(HERE), 'pyenv', 'python', 'bin', 'python3.12');
@@ -182,7 +185,7 @@ function send(res, code, body, type = 'application/json; charset=utf-8') {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let buf = '';
-    req.on('data', c => { buf += c; if (buf.length > 8 * 1024 * 1024) reject(new Error('body too large')); });
+    req.on('data', c => { buf += c; if (buf.length > 8 * 1024 * 1024) { const e = new Error('请求太大（上限 8 MB）'); e.status = 413; reject(e); } });
     req.on('end', () => { try { resolve(buf ? JSON.parse(buf) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -703,12 +706,14 @@ const server = http.createServer(async (req, res) => {
             imageKey: (el.kind === 'image' && !el.b64) ? (el.imageKey || null) : undefined,
             // 渐变：右栏结构重绘要能画出来
             gradient: (el.gradient && Array.isArray(el.gradient.colors) && el.gradient.colors.length >= 2) ? el.gradient : undefined,
+            // 跳转：多页时导航项会带上 link=page_N，度量与右栏都要能看见
+            link: el.link || el.href || el.target || undefined,
             inModal: !!el.inModal
           }))
         }));
         return send(res, 200, { ok: true, file: basename(specFile), frames });
       } catch (e) {
-        return send(res, 500, { error: '解析结构失败：' + e.message });
+        return send(res, e.status || 500, { error: '解析结构失败：' + e.message });
       }
     }
     if (req.method === 'GET' && path === '/api/asset') {
@@ -944,7 +949,7 @@ const server = http.createServer(async (req, res) => {
           if (jobId) JOBS.delete(jobId);
           return send(res, 200, { ok: false, canceled: true, error: '已取消' });
         }
-        send(res, 500, { ok: false, error: 'HTML 转换失败：' + (e && e.message || String(e)) });
+        send(res, e && e.status || 500, { ok: false, error: 'HTML 转换失败：' + (e && e.message || String(e)) });
       }
       return;
     }
@@ -961,7 +966,7 @@ const server = http.createServer(async (req, res) => {
         const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), String(body.jobId || ''));
         return send(res, 200, { ...data, fromHtml: nm, elapsedMs: Date.now() - t0 });
       } catch (e) {
-        return send(res, 500, { ok: false, error: e.message });
+        return send(res, e.status || 500, { ok: false, error: e.message });
       }
     }
     if (req.method === 'GET' && path === '/api/html') {
@@ -1079,21 +1084,18 @@ const server = http.createServer(async (req, res) => {
           try { renameSync(src, dst); moved++; }
           catch { try { copyFileSync(src, dst); unlinkSync(src); moved++; } catch { skipped++; } }
         };
-        // 目录：html-<hash>
-        try {
-          for (const d of readdirSync(from)) {
-            if (!/^html-[a-z0-9]+$/i.test(d) || !statSync(join(from, d)).isDirectory()) continue;
-            moveOne(d);
-          }
-        } catch {}
-        // 文件：.rp / .html / .json
-        try {
-          for (const f of readdirSync(from)) {
-            if (statSync(join(from, f)).isDirectory()) continue;
-            if (!/\.(rp|html?|json)$/i.test(f)) continue;
-            moveOne(f);
-          }
-        } catch {}
+        // 全异步 + 分批让出事件循环：产物目录攒到上千项、几个 G 时，
+        // 同步 readdir/stat 会把主线程钉死，所有接口一起超时（实测 1237 项时卡死）。
+        const entries = await readdir(from, { withFileTypes: true }).catch(() => []);
+        const dirs = [], files = [];
+        for (const e of entries) {
+          if (e.isDirectory()) { if (/^html-[a-z0-9]+$/i.test(e.name)) dirs.push(e.name); }
+          else if (e.isFile() && /\.(rp|html?|json)$/i.test(e.name)) files.push(e.name);
+        }
+        for (const name of [...dirs, ...files]) {
+          moveOne(name);
+          if ((moved + skipped) % 40 === 0) await new Promise(r => setImmediate(r));
+        }
 
         OUT = next;
         const cfg = loadConfig();
@@ -1101,7 +1103,7 @@ const server = http.createServer(async (req, res) => {
         saveConfig(cfg);
         return send(res, 200, { ok: true, dir: next, moved, skipped });
       } catch (e) {
-        return send(res, 500, { ok: false, error: e.message });
+        return send(res, e.status || 500, { ok: false, error: e.message });
       }
     }
     if (req.method === 'GET' && path === '/api/about') {
@@ -1136,7 +1138,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { error: 'not found' });
   } catch (e) {
-    return send(res, 500, { error: String(e.message || e) });
+    return send(res, e && e.status || 500, { error: String(e.message || e) });
   }
 });
 
@@ -1286,15 +1288,22 @@ function mergePages(pages, navs = {}) {
       console.error(`[merge] page${idx + 1} navById=${navById.size} navToPage=${navToPage.size} ids=${ids}`);
     }
     if (navById.size) {
-      body = body.replace(/^(\s*)(button|badge|label|box|image) #([A-Za-z0-9_]+) (\[\d+x\d+\]) (.*)$/gm,
+      // DSL 里的元件类型不止 button/badge/label/box/image —— 侧边栏菜单项多数是 text，
+      // 只匹配前五种会让「页与页之间的跳转」全部丢失（实测跳转数 0）。
+      body = body.replace(/^(\s*)(?!page\b)([a-z]+) #([A-Za-z0-9_-]+) (\[\d+x\d+\]) (.*)$/gm,
         (m0, indent, kind, wid, dims, rest) => {
           if (/\blink=/.test(rest)) return m0;
           const nk = navById.get(wid);
           if (!nk) return m0;
           const target = navToPage.get(nk);
           if (!target) return m0;
-          return `${indent}${kind} #${wid} ${dims} ${rest} link=${target}`;
+          // DSL 里事件要带 + 前缀（+click=...），link= 不是合法属性，会被忽略
+          return `${indent}${kind} #${wid} ${dims} ${rest} +click="goto ${target}"`;
         });
+    }
+    if (process.env.PROTO_DEBUG) {
+      const withLink = (body.match(/\+click="goto page_\d+"/g) || []).length;
+      console.error(`[merge] page${idx + 1} 注入后 link 数=${withLink}`);
     }
     // nav= 是我自己的采集标记，不是 rp1 合法属性，必须剥掉
     body = body.replace(/\s+nav=v\d+/g, '');

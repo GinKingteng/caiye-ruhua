@@ -567,7 +567,7 @@ STYLE_EXTRAS = {"rotation", "opacity", "strokeWidth", "borderSides", "borderTop"
                 "backdropBlur", "shadow", "gradient", "aurora", "noise", "innerGlow"}
 TEXT = {"text", "fontFamily", "fontSize", "size", "fontWeight", "weight", "color", "align", "letterSpacing", "italic", "underline", "strikethrough", "spans"}
 BOX = {"layout", "padding", "gap", "align", "justify", "wrap", "equalHeight", "columns",
-       "columnGap", "rowGap", "children", "fill", "stroke", "radius"} | STYLE_EXTRAS
+       "columnGap", "rowGap", "children", "fill", "stroke", "radius", "paths"} | STYLE_EXTRAS
 NODE_PROPS = {
     "box": BOX,
     "card": BOX | {"variant"},
