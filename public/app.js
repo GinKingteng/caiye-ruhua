@@ -452,11 +452,12 @@ function showRunPreview(t) {
   }
   box.removeAttribute('src');
   box.srcdoc = '<!doctype html><meta charset="utf-8"><body style="font:14px -apple-system;color:#8A939B;display:grid;place-items:center;height:100%;margin:0;background:#fff">' +
-    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '正在从本地找这个页面的源文件…') + '</body>';
+    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这个任务没有留存源网页，这里无法预览。重新上传 HTML 或点下方「重新选文件转换」即可。') + '</body>';
   // 历史任务 / 续跑任务可能没带 htmlName：按任务 id 探测服务端是否还有源网页，
   // 有就直接渲染——「进到转换页就该看见 HTML」，不能等转完（用户 2026-12-09 明确要求）
   if (t.id) {
-    const tryNames = ['import-' + t.id + '.html', 'page-' + t.id + '.html'];
+    // 先用任务记录的 htmlName（服务端就按这个名字存），再按 id 试两种常见命名
+    const tryNames = [...new Set([t.htmlName, 'import-' + t.id + '.html', 'page-' + t.id + '.html'].filter(Boolean))];
     (async () => {
       for (const nm of tryNames) {
         try {

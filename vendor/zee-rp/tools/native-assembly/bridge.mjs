@@ -582,7 +582,7 @@ function compareModels(input, rows) {
   };
 }
 
-const operations = { probe: 0, catalog: 0, inventory: 0, members: 1, inspect: 1, compare: 1, export: 2, create: [1, 2], pair: 3 };
+const operations = { probe: 0, catalog: 0, inventory: 0, members: 1, inspect: 1, compare: 1, export: 2, create: [1, 2], pair: 3, resave: 2, upgrade: 2 };
 const maxLength = value => {
   if (!/^(?:0|[1-9][0-9]*)$/.test(value) || Number(value) > 2147483647) {
     throw code('E_ASSEMBLY_ARGUMENT', `Expected an integer maxLength from 0 to 2147483647, got ${value}`);
@@ -624,6 +624,28 @@ export function runAssemblyBridge({ version, app, command, args = [] }) {
       const fields = changedFields(textBoxFields(a), textBoxFields(b));
       publishDirectory(staged, target);
       return { ...result, output: target, counts, fields };
+    }
+    if (command === 'upgrade') {
+      assertNotProtected(args[0]);
+      const input = realpathSync(args[0]);
+      const staged = join(temp, 'upgraded.rp');
+      const result = worker(installation, profile, temp, 'upgrade', [input, staged]);
+      const counts = checkRp(staged, version);
+      copyFileSync(staged, targetPath(args[1], installation));
+      return { ...result, counts };
+    }
+    if (command === 'resave') {
+      assertNotProtected(args[0]);
+      const input = realpathSync(args[0]);
+      const inputVersion = detectFileVersion(readFileSync(input));
+      if (inputVersion !== version) {
+        throw code('E_ASSEMBLY_INPUT_VERSION', `Use RP${inputVersion} for this input, selected RP${version}.`);
+      }
+      const staged = join(temp, 'resaved.rp');
+      const result = worker(installation, profile, temp, 'resave', [input, staged]);
+      const counts = checkRp(staged, version);
+      copyFileSync(staged, targetPath(args[1], installation));
+      return { ...result, counts };
     }
     if (['export', 'inspect', 'compare'].includes(command)) {
       assertNotProtected(args[0]);

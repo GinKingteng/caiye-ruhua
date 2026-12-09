@@ -99,8 +99,20 @@ function defaultProperties(file, e) {
   return props;
 }
 
-function writeWidget(e, widget, config, file) {
+// RP11 的控件对象比 RP9 多一个强制字段 Error（位于 Selected 与 VisibleFromSettings 之间）。
+// 缺它时 Axure 11 在反序列化 PlainTextObject/TextBox 时直接空引用（整页 deserialize 失败）。
+function insertError(e, widget) {
+  const entries = widget.body.entries;
+  const has = entries.find(([name]) => name.text === 'Error');
+  if (has) { has[1] = e.bool(false); return; }
+  const at = entries.findIndex(([name]) => name.text === 'Selected');
+  const entry = [e.str('Error'), e.bool(false)];
+  if (at >= 0) entries.splice(at + 1, 0, entry); else entries.push(entry);
+}
+
+function writeWidget(e, widget, config, file, version = 9) {
   if (config.selected !== undefined) e.put(widget.body, 'Selected', e.bool(config.selected));
+  if (version === 11) insertError(e, widget);
   if (config.disabled !== undefined) e.put(widget.body, 'Disabled', e.bool(config.disabled));
   if (config.selectionGroup !== undefined) e.put(widget.body, 'SelectedStyleGroup', e.str(config.selectionGroup));
   if (config.visible !== undefined) e.put(widget.body, 'VisibleFromSettings', e.bool(config.visible));
@@ -131,7 +143,8 @@ function writeWidget(e, widget, config, file) {
 
 export function applyNativeWidgetStyles(buffer, configs) {
   if (!configs.length) return buffer;
-  if (detectFileVersion(buffer) !== 9) throw new Error('Native form styles require RP 9');
+  const styleVersion = detectFileVersion(buffer);
+  if (styleVersion !== 9 && styleVersion !== 11) throw new Error('Native form styles require RP 9 or RP 11');
   const matches = configs.map(() => 0);
   let output = buffer;
   for (const index of readRecords(buffer).filter(r => ['Axure:Page', 'Axure:PanelState', 'Axure:Master'].includes(r.className)).map(r => r.index)) {
@@ -212,16 +225,17 @@ export function materializeNativeControl(sourceFile, outputFile, config) {
 }
 
 export function materializeNativeControlBuffer(source, config) {
-  if (detectFileVersion(source) !== 9) throw new Error('Native form controls require RP 9');
+  const version = detectFileVersion(source);
+  if (version !== 9 && version !== 11) throw new Error('Native form controls require RP 9 or RP 11');
   const targetPage = config.pageName ?? 'Page 1';
   const record = resolvePageRecord(source, targetPage);
   const graph = parsePayload(record), strings = [...record.strings];
-  const report = materializeNativeControlGraph(graph, strings, config, source);
+  const report = materializeNativeControlGraph(graph, strings, config, source, version);
   return { ...report, record: record.index, targetPage,
     file: replaceRecord(source, record, encodeRecord(record, strings, encodePayload(graph.roots))) };
 }
 
-export function materializeNativeControlGraph(graph, strings, config, styleDefaultsSource) {
+export function materializeNativeControlGraph(graph, strings, config, styleDefaultsSource, version = 9) {
   if (!LIBRARY_PAGES[config.kind]) throw new Error(`Unsupported native form kind: ${config.kind}`);
   const report = synthesizeNativeFormWidgetGraph(graph, strings, config);
   const e = editor(graph, strings);
@@ -240,7 +254,7 @@ export function materializeNativeControlGraph(graph, strings, config, styleDefau
     e.put(widget.body, 'multiple', e.bool(kind === 'listbox' && multiple));
     e.put(widget.body, 'list-options', e.list(options.map((label, index) => e.ref(e.object('Axure:SelectObject', { object: e.str(label), selected: e.bool(selected.has(index)) }).id))));
   }
-  writeWidget(e, widget, config, styleDefaultsSource);
+  writeWidget(e, widget, config, styleDefaultsSource, version);
   if (config.slotName) replaceNativeSlot(e, widget, config.slotName);
   return { ...report, kind, id: widget.id };
 }

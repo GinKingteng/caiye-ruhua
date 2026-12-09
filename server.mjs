@@ -149,7 +149,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.5';
+const APP_VERSION = '0.9.0-beta.6';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -1125,7 +1125,8 @@ const server = http.createServer(async (req, res) => {
         const baseOpts = {
           viewport: { width: 1440, height: 900, dpr: 1 },
           runScript: true,
-          settleMs: 1200,
+          // 1200ms 对多数页面是白等：首屏 DOM 就绪后 900ms 已足够，复杂页仍由 beforeExtract 的 900ms 兜底。
+          settleMs: 900,
           assetsDir,
           timeoutMs: 90000,
         };
@@ -1152,7 +1153,11 @@ const server = http.createServer(async (req, res) => {
         if (views.length <= 1) {
           pages.push({ name: safePageName(first.summary?.title || '页面'), rp1: first.rp1Text, spec: first.spec });
         } else {
-          for (let i = 0; i < views.length; i++) {
+          const _viewResults = [];
+          let _viewNext = 0;
+          const _importOneView = async () => {
+          while (_viewNext < views.length) {
+            const i = _viewNext++;
             const v = views[i];
             const opts = { ...baseOpts };
             if (i > 0) {
@@ -1181,9 +1186,12 @@ const server = http.createServer(async (req, res) => {
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
-            pages.push({ name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec });
+            _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec };
             guard();
-          }
+          }};
+          // 视图之间互不依赖，两路并发渲染能把 powergrid 这类多视图页的耗时再压一截
+          await Promise.all([_importOneView(), _importOneView(), _importOneView()]);
+          for (const it of _viewResults) if (it) pages.push(it);
         }
 
         // 收集每个视图里的导航标记 → 页面映射
@@ -1496,7 +1504,7 @@ async function detectViews(htmlPath, baseOpts) {
   try {
     const page = await browser.openPage('about:blank');
     await page.navigate(pathToFileURL(htmlPath).href, 60000);
-    await sleep(1800);
+    await sleep(1200);
 
     const raw = await page.evaluate(`(() => {
       const groups = [];
@@ -1542,7 +1550,7 @@ async function detectViews(htmlPath, baseOpts) {
       for (let i = 0; i < grp.n; i++) {
         const sel = `[data-zi-g="${grp.g}"][data-zi-k="${i}"]`;
         await clickSel(sel).catch(() => {});
-        await sleep(330);
+        await sleep(220);
         const active = await isActive(sel);
         const info = await page.evaluate(`(() => {
           const el = document.querySelector(${JSON.stringify(sel)});

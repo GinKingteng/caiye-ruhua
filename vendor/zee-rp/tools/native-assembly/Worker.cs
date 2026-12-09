@@ -109,6 +109,15 @@ internal static class Worker
             throw new InvalidDataException("Axure Load failed: " + args[1]);
     }
 
+    private static void LoadForSave(object file, string path)
+    {
+        object mode = Enum.Parse(TypeOf("Axure.IO.AccessMode"), "ReadWrite");
+        object[] args = rp11 ? new object[] { path, null, false, mode }
+            : new object[] { path, null, false, mode, false };
+        if (!(bool)Call(file, "Load", args))
+            throw new InvalidDataException("Axure Load(ReadWrite) failed: " + args[1]);
+    }
+
     private static void Save(object file, object page, string path)
     {
         Call(file, Pick("YOuN", "pIAO"), page, null);
@@ -145,6 +154,15 @@ internal static class Worker
                 Save(file, page, secondPath);
             }
         }
+    }
+
+    /// 打开→保存（不弹编辑器）。复现用户点“保存”时崩溃。
+    /// 注意：Load 出来的文档不能复用 Create 的 Save(file,page,path)（Page.Create 会空引用），
+    /// 必须走文档级提交+写出。
+    private static void Resave(object file, string path)
+    {
+        Call(file, Pick("UOux", "JIAU"));
+        Call(file, Pick("oOun", "oIAl"), path, false);
     }
 
     private static void Inspect(object file)
@@ -331,6 +349,15 @@ internal static class Worker
                     case "export":
                         Load(file, args[5]);
                         Export(file, args[6]);
+                        break;
+                    case "resave":
+                        LoadForSave(file, args[5]);
+                        Resave(file, args[6]);
+                        break;
+                    case "upgrade":
+                        // 9 稿用 11 程序集加载（模拟“用 11 打开 9 稿”），再保存成 11。
+                        LoadForSave(file, args[5]);
+                        Resave(file, args[6]);
                         break;
                     default:
                         throw new ArgumentException("Unsupported operation: " + command);
