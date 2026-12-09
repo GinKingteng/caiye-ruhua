@@ -240,7 +240,7 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
         'property-dictionary': map({ type: str('label'), 'diagram-object-id': guid(id), 'parent-diagram-id': guid(diagram.id) }) }),
       tooltip: str(''), IsContained: bool(false), IsLocked: bool(item.isLocked ?? false), SelectedStyleGroup: str(''),
       MyStyle: ref(styleId), AdaptiveStyles: list([]), SubmitButton: ref(nullId),
-      Disabled: bool(false), Selected: bool(false), VisibleFromSettings: bool(item.visible !== false),
+      Disabled: bool(false), Selected: bool(false), Error: bool(false), VisibleFromSettings: bool(item.visible !== false),
     };
     const widget = obj(id, `Axure:DiagramObject:${kind}`, body);
     style(styleId, item, kind);

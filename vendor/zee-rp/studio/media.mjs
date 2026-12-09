@@ -41,7 +41,7 @@ function runWorker(job) {
     const invocation = process.env.PYTHON && !process.env.ZEE_PYTHON
       ? { command: process.env.PYTHON, args: [worker] }
       : pythonInvocation([worker]);
-    const child = spawn(invocation.command, invocation.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(invocation.command, invocation.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let output = '', error = '';
     child.stdout.on('data', b => { output += b; }); child.stderr.on('data', b => { error += b; });
     child.on('error', reject);

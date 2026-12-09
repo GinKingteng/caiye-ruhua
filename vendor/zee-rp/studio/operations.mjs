@@ -118,7 +118,7 @@ export class StudioOperations{
       writeOperationFile(join(directory,'state.json'),state);writeOperationFile(key,{id,requestHash});
       const log=openSync(join(directory,'worker.log'),'a');let child;
       try{
-        child=spawn(process.execPath,[worker,directory,id],{detached:true,stdio:['ignore',log,log],env:{...process.env,TMPDIR:join(directory,'tmp'),ZEE_STUDIO_OPERATION_DIR:directory}});
+        child=spawn(process.execPath,[worker,directory,id],{detached:true,windowsHide:true,stdio:['ignore',log,log],env:{...process.env,TMPDIR:join(directory,'tmp'),ZEE_STUDIO_OPERATION_DIR:directory}});
         await withOperationLock(directory,()=>{const current=read(join(directory,'state.json'));writeOperationFile(join(directory,'state.json'),{...current,pid:child.pid||current.pid});});
         child.on('error',error=>{void this.update(id,current=>terminal.has(current.status)?current:{...current,status:'failed',phase:'spawn',diagnostic:{code:error.code||'E_OPERATION_SPAWN',message:error.message}}).catch(()=>{});});
         child.unref();
@@ -171,7 +171,7 @@ export class StudioOperations{
     });
     if(accepted){
       signalOwned(state,'SIGTERM');
-      const child=spawn(process.execPath,[worker,directory,id,'cancel-watch'],{detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();
+      const child=spawn(process.execPath,[worker,directory,id,'cancel-watch'],{detached:true,windowsHide:true,stdio:'ignore'});child.on('error',()=>{});child.unref();
     }
     return {...await this.get({id}),cancellation:{accepted,reason:accepted?'requested':state.phase==='publishing'?'completion_in_progress':`already_${state.status}`}};
   }

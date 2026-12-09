@@ -149,7 +149,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.4';
+const APP_VERSION = '0.9.0-beta.5';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -165,6 +165,9 @@ const DEFAULT_CONFIG = {
   activeModelId: '',
   python: process.platform === 'win32' ? 'python' : 'python3',
   maxRetry: 2,
+  // 生成哪个版本的 .rp：11 = Axure RP 11（当前主流），9 = Axure RP 9（老项目）。
+  // 默认 11——生成 9 的包在 Axure 11 里打开后一编辑就报错（用户实测）。
+  rpVersion: 11,
 };
 function loadConfig() {
   let c;
@@ -244,7 +247,8 @@ function readBody(req) {
 }
 function run(cmd, args, opts = {}) {
   return new Promise(resolve => {
-    const p = spawn(cmd, args, { cwd: opts.cwd || HERE, env: { ...process.env, ...opts.env } });
+    // windowsHide：Windows 上不加这个，每调一次 python 都闪一个黑色控制台
+    const p = spawn(cmd, args, { cwd: opts.cwd || HERE, env: { ...process.env, ...opts.env }, windowsHide: true });
     let out = '', err = '';
     p.stdout.on('data', d => out += d);
     p.stderr.on('data', d => err += d);
@@ -556,7 +560,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
   // 重新转换（再转一次 / 重新选文件 / 重试）会落到同一任务目录：先清掉旧 .rp，
   // 否则 proto.mjs 会以 "Output .rp already exists" 拒绝覆盖（用户 2026-12-09 实测发现）
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
-  const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 11 ? 11 : 9);
+  const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 9 ? 9 : 11);
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
   let r, rpVersionUsed = rpVersion, rpWarning = '';
   try {
