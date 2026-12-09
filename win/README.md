@@ -43,16 +43,23 @@
 .\裁页入画.exe --selftest
 ```
 
-结果写在 `%APPDATA%\裁页入画\selftest.json`，同时会在同目录留一张 `selftest.png` 截图。
+结果写在 `%LOCALAPPDATA%\裁页入画\selftest.json`，同时会在同目录留一张 `selftest.png` 截图。
 
 ## 从源码构建
 
 Windows 包在 GitHub Actions 的 `Windows / package` job 里产出：
 
-1. 准备一份 CPython 3.12（已装 `pillow numpy jsonschema`）；
-2. 下载 `chrome-headless-shell-win64`；
-3. `node scripts/pack-win.mjs --python <python目录> --chrome <chrome目录>` 组装运行资源；
-4. `cd win && npm install && npx electron-builder --win zip --x64`。
+1. 准备一份 CPython 3.12（只装 `pillow jsonschema`，转换链不用 numpy）；
+2. `node scripts/pack-win.mjs --python <python目录>` 组装运行资源；
+3. `cd win && npm install && npx electron-builder --win zip --x64`。
 
 壳代码在 `win/`（Electron），运行资源布局与 macOS 版一致：
-`<安装目录>/resources/{server,chrome,pyenv}`。
+`<安装目录>/resources/{server,pyenv}`。
+
+**转换用的浏览器就是外壳自带的 Chromium**，包里不再放第二份 `chrome-headless-shell`。
+server 启动时读 `CAIYE_CDP_ENDPOINT` 连外壳那个隐藏窗口（`main.js` 起一个 worker 窗口，
+把它的 DevTools 端口传给 server）；没有这个环境变量时仍然退回原来的「自己拉一个
+chrome-headless-shell」路径，macOS 版就是这么跑的。
+
+代价：外壳的 Chromium 是「有头」内核，行高比 headless 版本高 0.5px（16px 字号下 22.5 vs 22.0），
+整页高度会差 3–4px。宽度与字形完全一致（同一套系统字体）。这一差异无法用 Chromium 开关消除。
