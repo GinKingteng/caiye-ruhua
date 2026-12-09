@@ -292,8 +292,12 @@ function selectTask(id) {
       b.onclick = () => {
         const v = Number(b.dataset.rp) === 11 ? 11 : 9;
         if (String(v) === _curV) return;
+        if (!t.htmlName) { toast('这条记录没有源网页，不能重转'); return; }
+        const nt0 = $s('#notes');
+        if (nt0) { nt0.className = ''; nt0.hidden = false; nt0.textContent = '正在按 Axure ' + v + ' 重新生成，大约 30 秒…'; }
+        [..._ds0.children].forEach(x => { x.disabled = true; });
         toast('正在按 Axure ' + v + ' 重新生成…');
-        buildNow(t, v);
+        Promise.resolve(buildNow(t, v)).finally(() => { [..._ds0.children].forEach(x => { x.disabled = false; }); });
       };
     });
   }
@@ -312,6 +316,12 @@ function selectTask(id) {
     $('#errActs').querySelectorAll('button').forEach(b => { b.onclick = () => openFilePicker(); });
     show('failed');
     return;
+  }
+  if (t.status === 'done' && t.rpWarning) {
+    try {
+      const nt = $s('#notes');
+      if (nt) { nt.className = 'warn'; nt.textContent = t.rpWarning; nt.hidden = false; }
+    } catch (e) {}
   }
   if (t.status === 'failed') {
     // AI 任务：网页已经生成、只是转原型失败时，不把用户踢回输入框——
@@ -897,12 +907,14 @@ async function buildNow(t, rpVersion) {
     t.seconds = r.elapsedMs ? Math.round(r.elapsedMs / 100) / 10 : t.seconds;
     t.status = 'done';
     if (r.rpVersionUsed) t.rpVersionUsed = r.rpVersionUsed;
-    if (r.rpWarning) toast(r.rpWarning);
+    if (r.rpWarning) { t.rpWarning = r.rpWarning; toast(r.rpWarning); }
     VIEW = 'cmp';
     saveTasks(); renderTasks();
     renderDone(t);
   } catch (e) {
     if (box) box.innerHTML = '<div style="padding:40px;text-align:center;color:var(--danger);font-size:12.5px">没转成：' + esc(friendly(e.message)) + '</div>';
+    try { toast('没转成：' + friendly(e.message)); } catch (e2) {}
+    try { const nt = $s('#notes'); if (nt) { nt.className = 'warn'; nt.hidden = false; nt.textContent = '重转失败：' + friendly(e.message); } } catch (e3) {}
   }
 }
 
@@ -1251,8 +1263,9 @@ async function uploadFile(t, signal) {
     html: t._html,
     name: t.title || 'page.html',
     jobId: t.id,
-    // 版本必须显式带上：不带就回落到设置里的默认值，容易造成「设置选了 11 还是出 9」
-    rpVersion: (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on ? (Number(on.dataset.rp) === 11 ? 11 : 9) : undefined; })()
+    // 上传路径用「设置里的默认版本」实时值（CFG），不看 AI 面板的临时选择，
+    // 否则设置改成 11 之后上传仍可能带着旧面板的 9
+    rpVersion: (() => { try { return Number(CFG && CFG.rpVersion) === 11 ? 11 : 9; } catch (e) { return undefined; } })()
   }, signal ? { signal } : undefined);
   LOG.push('posted rp=' + (r && r.rpName));
   return r;
