@@ -282,6 +282,21 @@ function selectTask(id) {
   if (!t) { show('empty'); return; }
   // 记住当前打开的任务：刷新/切回窗口后回到同一个，而不是跳回最新一条
   try { localStorage.setItem('cyrh.cur.v1', id); } catch (e) {}
+  // 结果页：当前任务的 Axure 格式（9/11），点另一个就直接按那个格式重转
+  const _ds0 = $s('#doneSeg');
+  if (_ds0) {
+    _ds0.hidden = false;
+    const _curV = String(Number(t.rpVersionUsed) === 11 ? 11 : 9);
+    [..._ds0.children].forEach(b => {
+      b.classList.toggle('on', b.dataset.rp === _curV);
+      b.onclick = () => {
+        const v = Number(b.dataset.rp) === 11 ? 11 : 9;
+        if (String(v) === _curV) return;
+        toast('正在按 Axure ' + v + ' 重新生成…');
+        buildNow(t, v);
+      };
+    });
+  }
   // 按钮入口按任务类型同步：AI 任务才有「改文案重新生成」，本地转换没有这个入口
   const _rg0 = $s('#btnRegen');
   if (_rg0) {
@@ -860,12 +875,12 @@ async function rebuildAiFromPrompt(t) {
   }
 }
 
-async function buildNow(t) {
+async function buildNow(t, rpVersion) {
   if (!t || !t.htmlName) { toast('没有网页源文件'); return; }
   const box = $('#cmpRCanvas');
   if (box) box.innerHTML = '<div style="padding:40px;text-align:center;color:var(--muted);font-size:12px">正在转成 Axure 原件，大约半分钟…</div>';
   try {
-    const r = await post('/api/build-rp', { file: t.htmlName });
+    const r = await post('/api/build-rp', { file: t.htmlName, rpVersion: rpVersion || undefined });
     t.rpName = r.rpName || t.rpName;
     if (r.rpName) {
       t.versions = (t.versions || []).concat([{
@@ -881,6 +896,8 @@ async function buildNow(t) {
     t.pages = (r.source && r.source.pages) || t.pages;
     t.seconds = r.elapsedMs ? Math.round(r.elapsedMs / 100) / 10 : t.seconds;
     t.status = 'done';
+    if (r.rpVersionUsed) t.rpVersionUsed = r.rpVersionUsed;
+    if (r.rpWarning) toast(r.rpWarning);
     VIEW = 'cmp';
     saveTasks(); renderTasks();
     renderDone(t);

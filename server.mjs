@@ -558,7 +558,19 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
   const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 11 ? 11 : 9);
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
-  const r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
+  let r, rpVersionUsed = rpVersion, rpWarning = '';
+  try {
+    r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
+  } catch (e) {
+    // Axure 11 格式不支持原生表单控件（input/select/textarea）；遇到就自动降级到 9，
+    // 并把原因带回前端提示，别让用户对着一个失败的任务猜
+    if (rpVersion === 11 && /Native form controls/.test(String(e && e.message || e))) {
+      console.log('[build] native form controls need RP9, fallback 9');
+      r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion: 9 });
+      rpVersionUsed = 9;
+      rpWarning = '这个页面含原生表单控件（输入框/下拉/多行文本），Axure 11 格式不支持，已自动按 Axure 9 格式生成。';
+    } else throw e;
+  }
 
   const previewPath = join(outDir, '01-preview.png');
   return {
@@ -567,6 +579,8 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
     auditPath: existsSync(join(outDir, 'audit-report.json')) ? join(outDir, 'audit-report.json') : null,
     rpBytes: existsSync(rpPath) ? statSync(rpPath).size : 0,
     sha: r?.rpSha256 || '',
+    rpVersionUsed,
+    rpWarning,
   };
 }
 
