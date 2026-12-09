@@ -162,6 +162,9 @@ function show(name) {
   ['empty', 'queued', 'running', 'done', 'failed'].forEach(id => {
     const el = $('#' + id);
     if (!el) return;
+    // hidden 属性优先于 style.display（CSS 里有 [hidden]{display:none!important}），
+    // 从 AI 面板切回来时若不清掉它，#empty 永远不显示 —— 这就是「tab 切回没反应」。
+    el.hidden = false;
     if (id === 'queued') el.style.display = name === 'queued' ? 'flex' : 'none';
     else if (id === 'running') el.classList.toggle('on', name === 'running');
     else if (id === 'done') el.classList.toggle('on', name === 'done');
@@ -196,6 +199,15 @@ function syncRunningToShell() {
   } catch (e) {}
 }
 
+function fmtTaskTime(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
 function renderTasks() {
   syncRunningToShell();
   const box = $('#taskList');
@@ -217,7 +229,7 @@ function renderTasks() {
     const live = t.status === 'running' || t.status === 'queued';
     return `<div class="task${t.id === CUR ? ' on' : ''}" data-id="${esc(t.id)}">
       <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span>${esc(t.title || '未命名')}</div>
-      <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(meta)}</span>${live
+      <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(meta)}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${live
         ? `<button class="t-x" data-cancel="${esc(t.id)}" title="停掉这个任务">取消</button>` : ''}</div>
     </div>`;
   }).join('');
@@ -233,6 +245,14 @@ function selectTask(id) {
   renderTasks();
   const t = TASKS.find(x => x.id === id);
   if (!t) { show('empty'); return; }
+  // 记住当前打开的任务：刷新/切回窗口后回到同一个，而不是跳回最新一条
+  try { localStorage.setItem('cyrh.cur.v1', id); } catch (e) {}
+  // 按钮入口按任务类型同步：AI 任务才有「改文案重新生成」，本地转换没有这个入口
+  const _rg0 = $s('#btnRegen');
+  if (_rg0) {
+    _rg0.style.display = t.kind === 'prompt' ? '' : 'none';
+    _rg0.textContent = '改文案重新生成';
+  }
   if (t.status === 'queued') { show('queued'); renderQueued(t); return; }
   if (t.status === 'running') { show('running'); renderRun(t); return; }
   if (t.status === 'canceled') {
@@ -244,6 +264,43 @@ function selectTask(id) {
     return;
   }
   if (t.status === 'failed') {
+    // AI 任务：网页已经生成、只是转原型失败时，不把用户踢回输入框——
+    // 留在右侧结果区，告诉能做什么（重试 / 先看网页 / 改文案重来）
+    if (t.kind === 'prompt' && t.htmlName) {
+      const ex = explain(t.err);
+      $('#errTitle').textContent = '网页已生成，转原型没成功';
+      $('#errMsg').textContent = (ex.text || '转换时出了个错') + '。网页可以直接打开看，也可以重试转原型，不用重写需求。';
+      $('#errActs').innerHTML = '<button class="btn2 pri" data-act="rebuild">重试转原型</button>'
+        + '<button class="btn2" data-act="seehtml">先看网页</button>'
+        + '<button class="btn2" data-act="regen">改文案重新生成</button>';
+      $('#errActs').querySelectorAll('button').forEach(b => {
+        b.onclick = () => {
+          const a = b.dataset.act;
+          if (a === 'rebuild') rebuildAiFromHtml(t);
+          else if (a === 'seehtml') post('/api/open-html', { file: t.htmlName }).catch(() => toast('打不开网页'));
+          else if (a === 'regen') { openAiPanel(); const ta = $('#ta'); if (ta && t.prompt) ta.value = t.prompt; }
+        };
+      });
+      show('failed');
+      return;
+    }
+    if (t.kind === 'prompt') {
+      // 网页都没生成出来：也留在右侧结果区，给「重试生成 / 改文案重新生成」，
+      // 不要把人直接甩回输入框（用户 2026-12-09 明确要求失败提示放右侧）
+      const ex = explain(t.err);
+      $('#errTitle').textContent = '这次没生成成功';
+      $('#errMsg').textContent = (ex.text || t.err || '原因不明') + '。可以重试，或者改一下文案重新生成。';
+      $('#errActs').innerHTML = '<button class="btn2 pri" data-act="rebuild">重试生成</button>'
+        + '<button class="btn2" data-act="regen">改文案重新生成</button>';
+      $('#errActs').querySelectorAll('button').forEach(b => {
+        b.onclick = () => {
+          if (b.dataset.act === 'rebuild') rebuildAiFromPrompt(t);
+          else { openAiPanel(); const ta = $('#ta'); if (ta && t.prompt) ta.value = t.prompt; }
+        };
+      });
+      show('failed');
+      return;
+    }
     const ex = explain(t.err);
     $('#errTitle').textContent = ex.title;
     $('#errMsg').textContent = ex.text;
@@ -285,7 +342,68 @@ const STEP_TEXT = {
   prompt: ['理解需求', '画成网页', '拆成元件', '打包 .rp'],
   file: ['读页面结构', '拆成元件', '写成 Axure', '打包 .rp'],
 };
+// 转换开始前就把「要转的那个网页」放进左栏 iframe —— 让用户这二三十秒能看东西，
+// 而不是对着空白等进度。用 blob URL 而不是 srcdoc：8 MB 的 HTML 塞进 srcdoc
+// 会被当成属性值反复转义，卡顿明显。
+let _runPrevUrl = null;
+function showRunPreview(t) {
+  const box = $('#runPrev');
+  if (!box) return;
+  if (!window.__runPrevResize) {
+    window.__runPrevResize = true;
+    window.addEventListener('resize', () => {
+      const f = $('#runPrev');
+      if (f && !$('#running')?.hidden) adaptRunPreview(f);
+    });
+  }
+  if (_runPrevUrl) { try { URL.revokeObjectURL(_runPrevUrl); } catch {} _runPrevUrl = null; }
+  const nameEl = $('#runPrevName');
+  if (nameEl) nameEl.textContent = t.title || '你拖进来的这个页面';
+
+  // AI 任务在生成网页之前没有 HTML 可预览；有 htmlName 的可以走后端取。
+  const html = t._html;
+  if (html) {
+    try {
+      _runPrevUrl = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+      box.removeAttribute('srcdoc');
+      box.onload = () => adaptRunPreview(box);
+      box.src = _runPrevUrl;
+      return;
+    } catch {}
+  }
+  if (t.htmlName) {
+    box.removeAttribute('srcdoc');
+    box.src = '/api/html?name=' + encodeURIComponent(t.htmlName) + '&r=' + Date.now();
+    return;
+  }
+  box.removeAttribute('src');
+  box.srcdoc = '<!doctype html><meta charset="utf-8"><body style="font:14px -apple-system;color:#8A939B;display:grid;place-items:center;height:100%;margin:0;background:#fff">' +
+    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这个页面没有留下副本，转换完就能看到原型') + '</body>';
+}
+
+// 把预览页缩到栏宽：页面本身是 1440 定宽的，直接塞进 600px 只看得见左半边。
+// blob URL 与主文档同源，可以进 contentDocument 改样式；跨域就放弃，让它自然出滚动条。
+function adaptRunPreview(box) {
+  try {
+    const doc = box.contentDocument;
+    if (!doc || !doc.documentElement) return;
+    const inner = doc.documentElement;
+    const vw = box.clientWidth || 1;
+    // 优先按 body 的实际宽度算；算不出来就按 1440 这个桌面常见宽度兜底
+    const realW = Math.max(inner.scrollWidth || 0, doc.body ? doc.body.scrollWidth : 0, 0);
+    const logical = realW > vw + 40 ? realW : (vw < 1200 ? 1440 : vw);
+    const k = Math.min(1, vw / logical);
+    if (k < 0.999) {
+      inner.style.zoom = String(k);
+      inner.style.transformOrigin = '0 0';
+    } else {
+      inner.style.zoom = '';
+    }
+  } catch {}
+}
+
 function renderRun(t) {
+  showRunPreview(t);
   const steps = STEP_TEXT[t.kind === 'prompt' ? 'prompt' : 'file'];
   $$('#steps .step').forEach((el, i) => {
     const lab = el.querySelector('.st');
@@ -368,7 +486,7 @@ function ensureCancelButton() {
   b.id = 'btnCancelRun';
   b.textContent = '取消这个任务';
   b.onclick = () => { const t = TASKS.find(x => x.id === CUR); if (t) cancelTask(t.id); };
-  run.appendChild(b);
+  (run.querySelector('.run-r') || run).appendChild(b);
 }
 
 /* ---------- 结果 ---------- */
@@ -383,8 +501,42 @@ async function checkFiles(t) {
 async function renderDone(t) {
   // 产物文件被人删了/挪了：明确说，别让人对着空白猜
   try {
-    const c = await api('/api/check?name=' + encodeURIComponent(t.previewName || t.htmlName || ''));
-    if (c && !c.spec && !c.preview && !c.rp) {
+    // 产物目录名可能是任务 id、htmlName 里的 hash、或 previewName；逐一探测，别把能打开的任务报成产物不在
+    const _cands = [];
+    const _b1 = String(t.id || '').replace(/^html-/, '');
+    if (_b1) _cands.push('html-' + _b1);
+    const _m = String(t.htmlName || '').match(/([a-z0-9]{6,})\.html?$/i);
+    if (_m) _cands.push('html-' + _m[1]);
+    if (t.previewName) _cands.push(t.previewName);
+    let c = null;
+    for (const _nm of _cands) {
+      try {
+        const _r = await api('/api/check?name=' + encodeURIComponent(_nm));
+        if (_r && _r.ok) {
+          c = _r;
+          if (/^html-/.test(_nm) && t.previewName !== _nm) {
+            t.previewName = _nm;
+            try { saveTasks(); } catch (e) { /* 存不下不影响打开 */ }
+          }
+          break;
+        }
+      } catch (e) { /* 试下一个 */ }
+    }
+    if (!c) c = await api('/api/check?name=' + encodeURIComponent(t.htmlName || ''));
+    // 兜底：老任务/推不出的目录名，按任务 id 找一次 html-<id>
+    let eff = c;
+    if (c && !c.spec && !c.preview && !c.rp && t.id) {
+      try {
+        const _idb2 = String(t.id || '').replace(/^html-/, '');
+        const c2 = await api('/api/check?name=' + encodeURIComponent('html-' + _idb2));
+        if (c2 && (c2.spec || c2.preview || c2.rp)) {
+          eff = c2;
+          t.previewName = 'html-' + _idb2;
+          try { saveTasks(); } catch (e) { /* 存不下也不影响打开 */ }
+        }
+      } catch (e) { /* 兜底失败就按原结果走 */ }
+    }
+    if (eff && !eff.spec && !eff.preview && !eff.rp) {
       const _s = sel => $(sel) || document.createElement('div');
       _s('#pTitle').textContent = t.title || '未命名';
       _s('#pMeta').textContent = '';
@@ -393,18 +545,25 @@ async function renderDone(t) {
       _s('#cmpBox').hidden = true;
       const notes = _s('#notes');
       notes.className = 'warn';
-      notes.innerHTML = '<b>产物文件不在了</b><br>· 可能是被删了，或者挪到了别的地方。'
-        + '<br>· 原始 HTML 还在的话，点下面「重转一次」就能重新生成。';
-      const ft = document.querySelector('#done .ft');
-      if (ft) ft.innerHTML = '<button class="btn2 pri" id="btnFix">重转一次</button><button class="btn2" id="btnFixNew">换一个网页</button>';
-      const fb = $('#btnFix');
-      if (fb) fb.onclick = () => buildNow(t);
-      const fbn = $('#btnFixNew');
-      if (fbn) fbn.onclick = () => { const x = $('#btnSwap'); if (x) x.click(); else buildNow(t); };
+      notes.innerHTML = '<b>这个任务的预览目录不在了</b><br>· 可能是被清理过，或产物挪到了别处。'
+        + '<br>· 原始网页还在的话，点下面「重转一次」几秒就能恢复完整预览。';
+      // 别覆盖底部按钮组：覆盖一次后，再打开正常任务按钮就没了。操作入口放进提示区
+      const acts = document.createElement('div');
+      acts.className = 'fa';
+      const b1 = document.createElement('button');
+      b1.className = 'btn2 pri'; b1.textContent = '重转一次';
+      b1.onclick = () => buildNow(t);
+      const b2 = document.createElement('button');
+      b2.className = 'btn2'; b2.textContent = '换一个网页';
+      b2.onclick = () => { const x = $('#btnSwap'); if (x) x.click(); else buildNow(t); };
+      acts.appendChild(b1); acts.appendChild(b2);
+      notes.appendChild(acts);
       show('done');
       return;
     }
   } catch (e) { /* 检查失败不阻断正常流程 */ }
+  // 异步检查期间用户可能已经点了别的任务：过期的渲染直接放弃，别盖掉当前选择
+  if (t.id !== CUR) return;
   _renderDoneBody(t);
 }
 
@@ -430,16 +589,47 @@ function renderVersions(t) {
 }
 
 function _renderDoneBody(t) {
+  // 结果页与失败页/运行页必须互斥：任何一条渲染路径进来都先把别人收干净
+  const _fail0 = $s('#failed'); if (_fail0) { _fail0.hidden = true; _fail0.style.display = 'none'; }
+  const _run0 = $s('#run'); if (_run0) _run0.classList.remove('on');
+  show('done');   // 结果页与失败页互斥：进入结果页前先收起失败面板
   try {
+  // 以当前选中的任务为准渲染，避免异步回调把上一个任务的字段画到这个任务上
+  t = TASKS.find(x => x.id === CUR) || t;
+  // 不同来源的按钮不一样：AI 任务给「改文案重新生成」，本地网页转换不给这个入口
+  const _isAi = t.kind === 'prompt';
+  const _rg = $s('#btnRegen');
+  if (_rg) { _rg.style.display = _isAi ? '' : 'none'; _rg.textContent = '改文案重新生成'; }
+  try {
+    for (const _b of document.querySelectorAll('#done button')) {
+      if ((_b.textContent || '').trim() === '改文案重新生成') _b.style.display = _isAi ? '' : 'none';
+    }
+  } catch (e) { /* 按钮缺失不影响渲染 */ }
   renderVersions(t);
   stopClock();
   $('#pTitle').textContent = t.title || '未命名';
   const bits = [];
   if (t.pages) bits.push(t.pages + ' 页');
   if (t.nodes) bits.push(t.nodes + ' 元件');
+  if (t.srcW && t.srcH) bits.push(t.srcW + '×' + t.srcH);
+  if (t.images) bits.push(t.images + ' 张图');
+  if (t.links) bits.push(t.links + ' 处跳转');
   if (t.seconds) bits.push(t.seconds + ' 秒');
+  if (t.time) bits.push(new Date(t.time).toLocaleString('zh-CN', { hour12: false }));
   $('#pMeta').textContent = bits.join(' · ');
-  $('#fMeta').textContent = (t.rpName || '') + (t.rpSize ? ' · ' + Math.round(t.rpSize / 1024) + ' KB' : '');
+  // 详情行：源文件叫什么、用的哪条路、产物落在哪
+  const det = $s('#pDetail');
+  if (det) {
+    const rows = [];
+    rows.push(['来源', t.kind === 'prompt' ? 'AI 起草' : '网页文件']);
+    if (t.htmlName) rows.push(['源文件', t.htmlName]);
+    if (t.rpName) rows.push(['产物', t.rpName + (t.rpSize ? '  ' + Math.round(t.rpSize / 1024) + ' KB' : '')]);
+    if (t.previewName) rows.push(['目录', t.previewName]);
+    if (t.versions && t.versions.length > 1) rows.push(['历史版本', t.versions.length + ' 个']);
+    det.innerHTML = rows.map(([k, v]) => `<span><i>${esc(k)}</i>${esc(String(v))}</span>`).join('');
+    det.hidden = rows.length === 0;
+  }
+  const _fm = $s('#fMeta'); if (_fm) _fm.textContent = (t.rpName || '') + (t.rpSize ? ' · ' + Math.round(t.rpSize / 1024) + ' KB' : '');
 
   // 提示
   const notes = $s('#notes');
@@ -453,8 +643,9 @@ function _renderDoneBody(t) {
     notes.innerHTML = '<b>值得看一下</b><br>' + tips.map(x => '· ' + esc(x)).join('<br>');
   } else notes.className = 'clean';
 
-  // 预览
-  const pvUrl = previewUrl(t.previewName || t.preview) || t.previewData || '';
+  // 预览（上传任务没有 preview 字段时按 id 回退，否则结果图是空白）
+  const _pvName = t.previewName || t.preview || (t.id ? 'html-' + String(t.id).replace(/^html-/, '') : '');
+  const pvUrl = previewUrl(_pvName) || t.previewData || '';
   const shot = $('#shot');
   if (pvUrl) {
     shot.src = pvUrl + (pvUrl.includes('?') ? '&' : '?') + 't=' + (t.time || '');
@@ -482,9 +673,18 @@ function _renderDoneBody(t) {
 function setView(v) {
   VIEW = v;
   $$('.vt3 button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $('#cmpBar').hidden = v === 'src';
+  // 切换器常驻：只隐藏「网页」模式下的说明文字，否则切到网页后回不去
+  const bar = $('#cmpBar');
+  if (bar) { bar.hidden = false; for (const c of bar.children) if (!c.classList.contains('vt3')) c.hidden = v === 'src'; }
   $('#shotWrap').hidden = v !== 'preview';
   $('#cmpBox').hidden = v !== 'cmp';
+  const hb = $('#htmlBox');
+  if (hb) hb.hidden = v !== 'src';
+  if (v === 'src') {
+    const t = TASKS.find(x => x.id === CUR);
+    const hf = $('#htmlFrame');
+    if (hf && t && t.htmlName) hf.src = '/api/html?name=' + encodeURIComponent(t.htmlName) + '&t=' + (t.time || '');
+  }
   if (v === 'cmp') loadCompare();
 }
 
@@ -512,9 +712,11 @@ async function loadCompare() {
     const r = await api('/api/tree?name=' + encodeURIComponent(key));
     if (!r.frames || !r.frames.length) throw new Error('没有结构数据');
     CMP.frames = r.frames;
+    CMP.groups = r.groups || null;
     paintTree(r.frames[0]);
-    $('#cmpRCnt').textContent = r.frames[0].els.length + ' 元件';
-    $('#cmpNote').textContent = '结构预览 · Axure 实机字体与阴影可能略有差异';
+    $('#cmpRCnt').textContent = r.frames[0].els.length + ' 元件' + (r.groups && r.groups.count ? ' · ' + r.groups.count + ' 组' : '');
+    $('#cmpNote').textContent = '结构预览 · Axure 实机字体与阴影可能略有差异'
+      + (r.groups && r.groups.top && r.groups.top.length ? ' · 顶层分组 ' + r.groups.top.length + ' 个' : '');
   } catch (e) {
     const hasRp = !!t.rpName;
     canvas.innerHTML = `<div style="padding:48px 24px;text-align:center;line-height:1.9">
@@ -530,6 +732,50 @@ async function loadCompare() {
     $('#cmpNote').textContent = hasRp ? '' : '还没转';
   }
   fitWidth();
+}
+
+// 转原型失败后重试：直接用已生成的网页，不再让模型重新生成
+async function rebuildAiFromHtml(t) {
+  if (!t || !t.htmlName) { toast('没有网页可以转，改文案重新生成吧'); return; }
+  t.status = 'queued'; t.stage = null; t.err = null; saveTasks(); renderTasks();
+  show('running'); renderRun(t);
+  try {
+    const r = await post('/api/generate', { prompt: t.prompt || t.title || '转原型', useHtml: t.htmlName, mode: 'axure', stage: 'axure', jobId: t.id });
+    const src = r.source || {};
+    Object.assign(t, {
+      status: 'done', stage: '完成', rpName: r.rpName || null, rpSize: r.rpBytes || null,
+      previewName: (r.rpPath ? String(r.rpPath).split(/[\\/]/).slice(-2, -1)[0] : null) || t.previewName,
+      seconds: r.elapsedMs ? Math.round(r.elapsedMs / 100) / 10 : t.seconds,
+      nodes: src.nodes || t.nodes, pages: src.pages || t.pages,
+      htmlName: r.htmlName || t.htmlName,
+    });
+    saveTasks(); renderTasks(); selectTask(t.id);
+  } catch (e) {
+    t.status = 'failed'; t.err = (e && e.message) || String(e);
+    saveTasks(); renderTasks(); selectTask(t.id);
+  }
+}
+
+// 生成失败重试：拿原文案重新生成（网页+转原型一条龙）
+async function rebuildAiFromPrompt(t) {
+  if (!t || !t.prompt) { toast('没有原需求可重试，请改文案重新生成'); return; }
+  t.status = 'queued'; t.stage = null; t.err = null; saveTasks(); renderTasks();
+  show('running'); renderRun(t);
+  try {
+    const r = await post('/api/generate', { prompt: t.prompt, mode: 'axure', jobId: t.id });
+    const src = r.source || {};
+    Object.assign(t, {
+      status: 'done', stage: '完成', rpName: r.rpName || null, rpSize: r.rpBytes || null,
+      previewName: (r.rpPath ? String(r.rpPath).split(/[\\/]/).slice(-2, -1)[0] : null) || t.previewName,
+      seconds: r.elapsedMs ? Math.round(r.elapsedMs / 100) / 10 : t.seconds,
+      nodes: src.nodes || t.nodes, pages: src.pages || t.pages,
+      htmlName: r.htmlName || t.htmlName,
+    });
+    saveTasks(); renderTasks(); selectTask(t.id);
+  } catch (e) {
+    t.status = 'failed'; t.err = (e && e.message) || String(e);
+    saveTasks(); renderTasks(); selectTask(t.id);
+  }
 }
 
 async function buildNow(t) {
@@ -566,6 +812,16 @@ function paintTree(fr) {
   CMP.vw = fr.w || 1440; CMP.rvh = fr.h || 900;
   canvas.style.width = CMP.vw + 'px';
   canvas.style.height = (fr.h || 900) + 'px';
+  // 左右两侧必须同一缩放比，改完才看得出「像不像」：
+  // 画布按容器宽度整体缩放（zoom 同时改布局尺寸），不再 1:1 塞进窄容器把右半边裁掉
+  const _fit = () => {
+    const box = canvas.parentElement;
+    if (!box || !box.clientWidth) return;
+    const k = Math.min(1, box.clientWidth / CMP.vw);
+    canvas.style.zoom = String(Math.round(k * 1000) / 1000);
+  };
+  _fit();
+  try { window.removeEventListener('resize', CMP._fit); CMP._fit = _fit; window.addEventListener('resize', _fit); } catch (e) {}
   canvas.style.background = fr.bg || '#fff';
   // 图层顺序：面积大的先画（背景在下），同面积保持原顺序。
   // spec 里背景块不一定排在最前，不排序会被压到最上层把内容盖住。
@@ -594,10 +850,12 @@ function paintTree(fr) {
       // b64 内嵌优先；否则用 imageKey 走 /api/asset（大多数图片是这种）
       if (el.b64) {
         st.push('background-image:url(data:image/png;base64,' + el.b64 + ')');
-        st.push('background-size:100% 100%');
+        st.push('background-size:contain');
+        st.push('background-position:center');
       } else if (el.imageKey) {
         st.push('background-image:url(/api/asset?k=' + el.imageKey + ')');
-        st.push('background-size:100% 100%');
+        st.push('background-size:contain');
+        st.push('background-position:center');
         st.push('background-repeat:no-repeat');
       }
     }
@@ -612,7 +870,7 @@ function paintTree(fr) {
     const cls = 'el ' + (el.kind === 'text' ? 'txt' : '') + ' ' + (el.kind === 'image' ? 'img' : '');
     const txt = el.kind === 'text' && el.text
       ? escapeHtml(String(el.text)).replace(/\n/g, '<br>') : '';
-    return `<div class="${cls}" data-el-id="${i}" data-kind="${el.kind}" data-name="${escapeHtml(el.name || '')}" style="${st.join(';')}">${txt}</div>`;
+    return `<div class="${cls}" data-el-id="${i}" data-kind="${el.kind}" data-name="${escapeHtml(el.name || '')}" data-group="${escapeHtml(el.group || '')}" style="${st.join(';')}">${txt}</div>`;
   }).join('');
   bindTreeHover();
 }
@@ -631,7 +889,8 @@ function bindTreeHover() {
     const kind = el.dataset.kind;
     const nm = el.dataset.name || '';
     const label = kind === 'text' ? '¶ 文本' : kind === 'image' ? '▣ 图片' : '▭ 矩形';
-    tipEl.textContent = label + (nm ? ' · ' + nm : '');
+    const grp = el.dataset.group || '';
+    tipEl.textContent = label + (nm ? ' · ' + nm : '') + (grp ? ' · 组 ' + grp : '');
     tipEl.style.display = 'block';
     tipEl.style.left = (e.clientX + 12) + 'px';
     tipEl.style.top = (e.clientY - 26) + 'px';
@@ -719,6 +978,16 @@ async function loadSrc() {
   }
 }
 
+// 产物目录名永远是 html-<hash>。htmlName 形如 import-mxey1cdr.html，
+// 可读名（客户档案-3）只是 rp 文件名，不是目录 —— 以前拿它当目录，右栏就找不到 spec，显示空白。
+function productDirOf(htmlName, rpName) {
+  const m = String(htmlName || '').match(/^(?:import-|page-|deepseek_html_[\d_]+)?([a-z0-9]+)\.html?$/i);
+  if (m) return 'html-' + m[1].toLowerCase();
+  const h = String(htmlName || '').match(/^(html-[a-z0-9]+)/i);
+  if (h) return h[1];
+  return String(rpName || '').replace(/\.rp$/i, '') || null;
+}
+
 function previewUrl(p) {
   if (!p) return '';
   if (/^\/api\//.test(p)) return p;
@@ -797,6 +1066,13 @@ async function runQueue() {
         stage: (next._mode || 'html') === 'html' ? 'html' : undefined
       }, { signal });
     } else {
+      // 再转一次/重转：页面刷新后 _html 已不在内存，从服务端取回上次保存的网页
+      if (!next._html && next.htmlName) {
+        try {
+          const _h = await fetch('/api/html?name=' + encodeURIComponent(next.htmlName));
+          if (_h.ok) next._html = await _h.text();
+        } catch (e) { LOG.push('refetch html fail ' + ((e && e.message) || e)); }
+      }
       r = await uploadFile(next, signal);
     }
     if (r && r.canceled) throw Object.assign(new Error('已取消'), { canceled: true });
@@ -809,10 +1085,21 @@ async function runQueue() {
       htmlName: r.htmlName || null,
       rpName: rp,
       rpSize: r.rpBytes || null,
-      previewName: rp ? String(rp).replace(/\.rp$/i, '') : (r.previewName || null),
+      // 产品目录名优先取服务端返回的 rpPath 父目录（AI 生成的 htmlName 是 deepseek_xxx，推不出来）
+      previewName: (r.rpPath ? String(r.rpPath).split(/[\\/]/).slice(-2, -1)[0] : null) || productDirOf(r.htmlName, rp),
       pages: src.pages || r.pages || null,
-      nodes: src.nodes || r.nodes || null
+      nodes: src.nodes || r.nodes || null,
+      srcW: src.w || null,
+      srcH: src.h || null,
+      images: src.images || null,
     });
+    try {
+      const plan = await api('/api/tree?name=' + encodeURIComponent(next.previewName || r.htmlName || ''));
+      // 只要一个数：这页有多少条跳转
+      if (plan && plan.frames && plan.frames[0] && Array.isArray(plan.frames[0].els)) {
+        next.links = plan.frames[0].els.filter(e => e.link).length || null;
+      }
+    } catch { /* 拿不到就不显示 */ }
     if (r.preview && /^data:/.test(r.preview)) next.previewData = r.preview;
     // 每次转换都留一版，换文件重转不会把上一版弄丢
     if (rp) {
@@ -905,6 +1192,50 @@ async function cancelTask(id) {
 // 前端 localStorage 只是缓存：服务器上有这条就认服务器的字段，
 // 服务器上没有（换了机器 / 清了盘）就在本地标一下，不再拿两套数据互相打架。
 let syncTimer = null;
+// 服务器上有、本机缓存里没有的任务（换机器 / 清了 localStorage / 窗口被删过）
+// 按服务器为准补进列表 —— 否则客户端的「历史任务」会凭空消失，点都点不到。
+let mergeTimer = null;
+function mergeServerHistory() {
+  if (mergeTimer) return mergeTimer;
+  mergeTimer = (async () => {
+    try {
+      const r = await api('/api/history?page=1&size=120');
+      const items = (r && r.items) || [];
+      let added = 0;
+      for (const it of items) {
+        const id = String(it.id || '').toLowerCase();
+        if (!id) continue;
+        if (TASKS.some(t => String(t.id).toLowerCase() === id)) continue;
+        const kind = it.kind === 'prompt' ? 'prompt' : 'html';
+        TASKS.push({
+          id,
+          kind,
+          title: it.title || (kind === 'prompt' ? 'AI 生成' : 'HTML 转原型'),
+          status: 'done',
+          htmlName: it.htmlName || null,
+          rpName: it.rpName || null,
+          prompt: it.prompt || it.source || null,
+          rpSize: it.rpBytes || null,
+          previewName: 'html-' + id,
+          pages: it.pages || null,
+          nodes: it.nodes || null,
+          seconds: it.seconds || null,
+          time: it.time ? (Date.parse(it.time) || Date.now()) : Date.now(),
+          onServer: true,
+        });
+        added++;
+      }
+      if (added) {
+        TASKS.sort((a, b) => (b.time || 0) - (a.time || 0));
+        if (TASKS.length > 120) TASKS.length = 120;
+        saveTasks();
+        renderTasks();
+      }
+      return r;
+    } finally { mergeTimer = null; }
+  })();
+  return mergeTimer;
+}
 function syncHistory() {
   if (syncTimer) return syncTimer;
   syncTimer = (async () => {
@@ -926,6 +1257,7 @@ function syncHistory() {
           if (hit.pages) t.pages = hit.pages;
           if (hit.nodes) t.nodes = hit.nodes;
           if (hit.seconds) t.seconds = hit.seconds;
+          if (t.kind === 'prompt' && !t.prompt && (hit.prompt || hit.source)) { t.prompt = hit.prompt || hit.source; touched++; }
           if (JSON.stringify([t.rpSize, t.pages, t.nodes, t.seconds]) !== before) touched++;
           t.onServer = true;
         } else {
@@ -1033,12 +1365,18 @@ async function refreshLive() {
   try {
     const c = await api('/api/config');
     CFG = c;
+    try { fillAiModels(); } catch (e) { /* 忽略 */ }
     const d = await api('/api/doctor').catch(() => null);
     const dot = $('#dot'), txt = $('#liveText');
     if (d && d.ok === false && d.error) { dot.className = 'bad'; txt.textContent = '引擎有问题'; }
     else if (!c.hasKey) { dot.className = 'warn'; txt.textContent = '能用（AI 未配置）'; }
     else { dot.className = 'ok'; txt.textContent = '就绪'; }
-    $('#footL').textContent = c.hasKey ? '就绪' : '可以用，AI 未配置';
+    try {
+      const _list = (c.models && c.models.length ? c.models : MODELS) || [];
+      const am = _list.find(m => m.id === (c.activeModelId || ACTIVE_MODEL)) || _list[0] || {};
+      const provName = am.provider === 'deepseek' ? 'DeepSeek' : (am.name || am.provider || '');
+      $('#footL').textContent = (c.hasKey ? '就绪' : '可以用，AI 未配置') + (am.model ? ' · ' + provName + ' · ' + am.model : '');
+    } catch { $('#footL').textContent = c.hasKey ? '就绪' : '可以用，AI 未配置'; }
     $('#footR').textContent = (c.outDir || '').replace(/^\/Users\/[^/]+/, '~');
     updateAiNote();
   } catch (e) {
@@ -1048,6 +1386,11 @@ async function refreshLive() {
 }
 
 /* ---------- 设置 / 关于 / 日志 ---------- */
+
+function markDirty() {
+  const d = $('#setDirty');
+  if (d) d.hidden = false;
+}
 
 // 常见服务商的默认配置。选一个就把地址和模型填好，用户只需要粘 Key。
 const PROVIDERS = [
@@ -1060,6 +1403,160 @@ const PROVIDERS = [
   { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o' },
   { id: 'custom', name: '自定义（自己填地址和模型）', base: '', model: '' },
 ];
+
+// 多套模型：用户想配几套配几套，AI 生成那边挑一个。
+// MODELS 里 key 来自后端时是打码串，保存时原样回传，后端会认出打码并沿用旧值。
+let MODELS = [];
+let ACTIVE_MODEL = '';
+
+function providerById(id) {
+  return PROVIDERS.find(p => p.id === id) || PROVIDERS[PROVIDERS.length - 1];
+}
+
+function renderModels() {
+  const box = $('#modelList');
+  if (!box) return;
+  // 重建前先把没保存的编辑收回：切换/删除模型时会重渲染，不能把正在填的字段丢掉
+  try {
+    box.querySelectorAll('.mcard').forEach(card => {
+      const m = MODELS[Number(card.dataset.mi)];
+      if (!m) return;
+      card.querySelectorAll('[data-f]').forEach(inp => { m[inp.dataset.f] = inp.value; });
+    });
+  } catch (e) {}
+  if (!MODELS.length) {
+    box.innerHTML = '<div class="mcard"><div class="mhd"><b>还没有模型</b></div>'
+      + '<div class="mbody" style="display:block">点下面「添加一个模型」，填上服务商和 Key 就能用。</div></div>';
+    return;
+  }
+  box.innerHTML = MODELS.map((m, i) => {
+    const pv = providerById(m.provider);
+    const on = m.id === ACTIVE_MODEL;
+    return `<div class="mcard${on ? ' on' : ''}" data-mi="${i}" data-mid="${m.id}">
+      <div class="mhd">
+        <b>${esc(m.name || pv.name)}</b>
+        <span class="mtag">${esc(m.model || '未填模型')}</span>
+        ${on ? '<span class="mon">正在用</span>' : ''}
+        <span class="msp">
+          <button class="btn2" data-act="exp" type="button">编辑</button>
+          ${MODELS.length > 1 ? '<button class="btn2" data-act="del" type="button">删除</button>' : ''}
+        </span>
+      </div>
+      <div class="mbody">
+        <div class="mrow"><label>名字</label><input data-f="name" value="${esc(m.name || '')}" placeholder="随便起，自己认得出就行"></div>
+        <div class="mrow"><label>服务商</label><select data-f="provider">${PROVIDERS.map(pp => `<option value="${pp.id}"${pp.id === m.provider ? ' selected' : ''}>${pp.name}</option>`).join('')}</select></div>
+        <div class="mrow"><label>接口地址</label><input data-f="base" value="${esc(m.base || '')}" placeholder="https://api.deepseek.com/v1"></div>
+        <div class="mrow"><label>API Key</label><input data-f="key" type="password" value="${esc(m.key || '')}" placeholder="粘贴 Key"></div>
+        <div class="mrow"><label>模型名</label><input data-f="model" value="${esc(m.model || '')}" placeholder="deepseek-chat"></div>
+        <div class="mrow" style="padding-top:2px;gap:8px">
+          <button class="btn2" data-act="test" type="button">测试这个模型</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  box.querySelectorAll('.mcard').forEach(card => {
+    const idx = Number(card.dataset.mi);
+    const m = MODELS[idx];
+    const hd = card.querySelector('.mhd');
+    if (hd) hd.onclick = () => {
+      if (card.classList.contains('exp')) return;
+      if (m.id === ACTIVE_MODEL) return;
+      ACTIVE_MODEL = m.id; markDirty(); renderModels();
+    };
+    card.querySelectorAll('[data-act]').forEach(btn => {
+      btn.onclick = () => {
+        const act = btn.dataset.act;
+        if (act === 'test') { testModel(m.id); }
+        else if (act === 'use') { ACTIVE_MODEL = m.id; markDirty(); renderModels(); }
+        else if (act === 'exp') { card.classList.toggle('exp'); }
+        else if (act === 'del') {
+          // 按卡片上的 data-mid 精确删，别用重渲染后可能错位的下标
+          const mid = card.dataset.mid || m.id;
+          const target = MODELS.find(x => x.id === mid);
+          if (!target) return;
+          if (!confirm('删除模型「' + (target.name || target.model || mid) + '」？')) return;
+          MODELS = MODELS.filter(x => x.id !== mid);
+          if (ACTIVE_MODEL === mid) ACTIVE_MODEL = MODELS[0]?.id || '';
+          markDirty(); renderModels();
+        }
+      };
+    });
+    card.querySelectorAll('[data-f]').forEach(inp => {
+      inp.oninput = () => {
+        const f = inp.dataset.f;
+        m[f] = inp.value;
+        if (f === 'provider') {
+          const pv = providerById(inp.value);
+          if (pv.base) {
+            m.base = pv.base;
+            if (!m.model || PROVIDERS.some(pp => pp.model === m.model)) m.model = pv.model;
+            const card2 = inp.closest('.mcard');
+            card2.querySelector('[data-f="base"]').value = m.base;
+            card2.querySelector('[data-f="model"]').value = m.model;
+          }
+        }
+        markDirty();
+        // 名字/模型名改了要更新标题，但别把焦点抢走
+        if (f === 'name' || f === 'model') {
+          const hd = card.querySelector('.mhd b');
+          if (hd && f === 'name') hd.textContent = inp.value || '未命名';
+          const tag = card.querySelector('.mtag');
+          if (tag && f === 'model') tag.textContent = inp.value || '未填模型';
+        }
+      };
+      inp.onchange = () => { if (inp.dataset.f === 'provider') renderModels(); };
+    });
+  });
+}
+
+function addModel() {
+  const id = 'm-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  MODELS.push({ id, name: '新模型', provider: 'deepseek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: '' });
+  if (!ACTIVE_MODEL) ACTIVE_MODEL = id;
+  markDirty();
+  renderModels();
+  const cards = $$('#modelList .mcard');
+  const last = cards[cards.length - 1];
+  if (last) { last.classList.add('exp'); last.scrollIntoView({ block: 'nearest' }); }
+}
+
+// AI 面板上那排模型：只列填了 Key 的，选谁就用谁
+function fillAiModels(pick) {
+  const sel = $('#aiModel');
+  if (!sel) return '';
+  const list = (CFG && CFG.models) || [];
+  const usable = list.filter(m => m.hasKey);
+  if (!usable.length) {
+    sel.innerHTML = '<option value="">还没配模型</option>';
+    sel.disabled = true;
+    sel.style.display = 'none';
+    return '';
+  }
+  sel.style.display = '';
+  sel.disabled = false;
+  const cur = pick || (CFG && CFG.activeModelId) || usable[0].id;
+  sel.innerHTML = usable.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${esc(m.name || m.model || m.id)}</option>`).join('');
+  return usable.some(m => m.id === cur) ? cur : usable[0].id;
+}
+
+async function testModel(id) {
+  const out = $('#modelTestOut');
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  if (out) { out.className = 'mtest'; out.textContent = `正在试「${m.name || m.model || id}」…`; }
+  if (!m.key) {
+    if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」还没填 API Key —— 展开这张卡，在「API Key」里贴上再测`; }
+    return;
+  }
+  try {
+    await post('/api/config', { models: MODELS, activeModelId: ACTIVE_MODEL });
+    const r = await post('/api/test-model', { id });
+    if (out) { out.className = 'mtest ok'; out.textContent = `「${m.name || id}」通了 · ${r.model || m.model} · ${r.ms || 0} ms`; }
+  } catch (e) {
+    if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」没通：${friendly(e.message)}`; }
+  }
+}
 
 function fillProviders(curBase) {
   const sel = $('#cfgProv');
@@ -1110,22 +1607,9 @@ async function openSet() {
   setSec('model');
   try {
     const c = await api('/api/config');
-    $('#cfgBase').value = c.base || c.apiBase || '';
-    fillProviders(c.base || c.apiBase || '');
-    if (c.provider && $('#cfgProv')) {
-      const sel = $('#cfgProv');
-      sel.value = c.provider;
-      // 只同步下拉的选中态，不触发 change —— change 会按预设把 base/model 重填一遍，
-      // 用户自己配的代理地址会被官方地址盖掉。
-      const hit = PROVIDERS.find(x => x.id === sel.value);
-      if (hit && hit.id !== 'custom') {
-        $('#cfgBase').setAttribute('readonly', '');
-        $('#cfgModel').setAttribute('readonly', '');
-      }
-    }
-    $('#cfgModel').value = c.model || '';
-    $('#cfgKey').value = '';
-    $('#cfgKey').placeholder = c.hasKey ? '已保存，留空表示不修改' : '粘贴你的 Key';
+    MODELS = Array.isArray(c.models) ? JSON.parse(JSON.stringify(c.models)) : [];
+    ACTIVE_MODEL = c.activeModelId || MODELS[0]?.id || '';
+    renderModels();
     const oc = $('#cfgOut');
     if (oc) oc.value = c.outDir || '';
   } catch (e) { /* 忽略 */ }
@@ -1134,7 +1618,7 @@ async function openSet() {
   const _dirty = $('#setDirty'); if (_dirty) _dirty.hidden = true;
   $s('#dlgSet').showModal?.();
   loadSetAbout();
-  setTimeout(() => { const p = $('#cfgProv'); if (p) { try { p.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } } }, 30);
+  setTimeout(() => { const b = $('#btnAddModel'); if (b) { try { b.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } } }, 30);
 }
 async function applyOutDir(dir) {
   const hint = $('#outHint');
@@ -1154,13 +1638,7 @@ async function applyOutDir(dir) {
   }
 }
 async function saveSet() {
-  const body = {
-    base: $('#cfgBase').value.trim(),
-    model: $('#cfgModel').value.trim(),
-    provider: ($('#cfgProv') || {}).value || undefined,
-  };
-  const k = $('#cfgKey').value.trim();
-  if (k) body.apiKey = k;
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL };
   try {
     await post('/api/config', body);
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
@@ -1294,14 +1772,15 @@ function bind() {
     if (NEWHT === 'file') { $('#fileIn').click(); return; }
     submitPrompt();
   };
-  $s('#ta').oninput = () => { const g = $('#btnAiGo'); if (g) g.disabled = !$('#ta').value.trim(); };
+  // 生成按钮常亮可点：空输入时点它给提示，不再把按钮置灰（置灰后浅色背景上几乎看不见）
+  $s('#ta').oninput = () => { const g = $('#btnAiGo'); if (g) g.disabled = false; };
 
   $$('#mode button').forEach(b => b.onclick = () => {
     MODE = b.dataset.mode;
     $$('#mode button').forEach(x => x.classList.toggle('on', x === b));
   });
 
-  $$('.vt button').forEach(b => b.onclick = () => setView(b.dataset.v));
+  $$('.vt3 button').forEach(b => b.onclick = () => setView(b.dataset.v));
 
   $s('#btnOpen').onclick = async () => {
     const t = TASKS.find(x => x.id === CUR);
@@ -1360,11 +1839,15 @@ function bind() {
     const t = TASKS.find(x => x.id === CUR);
     if (!t) return;
     if (t.kind !== 'prompt') { toast('这条是本地转换，用「换一个网页重转」'); return; }
-    if (!t.prompt) { toast('没有留下当初的需求'); return; }
-    t.status = 'queued'; t.stage = null; t.err = null; t.seconds = null;
-    t.rpName = null; t.previewName = null;
-    saveTasks(); renderTasks(); show('running'); renderRun(t);
-    runQueue();
+    // 改文案再生成：把原文案放回输入框，改完再点生成
+    openAiPanel();
+    const ta = $('#ta');
+    if (ta) {
+      if (!ta.value && t.prompt) ta.value = t.prompt;
+      ta.focus();
+      try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
+    }
+    toast('改完文案，点「生成原型」就是新的一版');
   };
 
   $s('#btnSet').onclick = openSet;
@@ -1375,24 +1858,40 @@ function bind() {
   };
   // 脏标记：任何输入变化都提示「有改动未保存」，保存/取消后清掉
   // 只认用户真实操作，程序赋值（isTrusted=false）不算改动
-  const markDirty = e => { if (e && e.isTrusted === false) return; const d = $('#setDirty'); if (d) d.hidden = false; };
-  ['#cfgProv', '#cfgBase', '#cfgKey', '#cfgModel'].forEach(sel => {
+  const dirtyEls = ['#cfgOut'];
+  dirtyEls.forEach(sel => {
     const el = $(sel);
-    if (el) { el.addEventListener('input', markDirty); el.addEventListener('change', markDirty); }
+    if (el) { el.addEventListener('input', () => markDirty()); el.addEventListener('change', () => markDirty()); }
   });
+  $s('#btnAddModel').onclick = () => addModel();
+  $s('#btnTestModel').onclick = async () => {
+    const out = $('#modelTestOut');
+    const cur = MODELS.find(m => m.id === ACTIVE_MODEL);
+    if (!cur) { if (out) { out.className = 'mtest bad'; out.textContent = '先加一个模型'; } return; }
+    if (out) { out.className = 'mtest'; out.textContent = '正在试…'; }
+    try {
+      // 先把当前列表存下去，测试用的就是用户在界面上看到的那套
+      await post('/api/config', { models: MODELS, activeModelId: ACTIVE_MODEL });
+      const r = await post('/api/test-model', { id: cur.id });
+      if (out) { out.className = 'mtest ok'; out.textContent = `通了 · ${r.model || cur.model || ''} · ${r.ms || 0} ms`; }
+    } catch (e) {
+      if (out) { out.className = 'mtest bad'; out.textContent = friendly(e.message); }
+    }
+  };
+  $s('#aiModel').onchange = async (e) => {
+    const id = e.target.value;
+    if (!id) return;
+    try {
+      const c = await post('/api/config', { activeModelId: id });
+      CFG = c || CFG;
+      fillAiModels(id);
+    } catch (err) { /* 静默，下次生成还会问一次 */ }
+  };
   $s('#btnTheme').onclick = toggleTheme;
   applyTheme(document.documentElement.getAttribute('data-theme-pref') || 'auto');
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
     if ((document.documentElement.getAttribute('data-theme-pref') || 'auto') === 'auto') applyTheme('auto');
   });
-  $s('#btnKeyEye').onclick = () => {
-    const k = $('#cfgKey'), b = $('#btnKeyEye');
-    if (!k || !b) return;
-    const show = k.type === 'password';
-    k.type = show ? 'text' : 'password';
-    b.textContent = show ? '隐藏' : '显示';
-    b.classList.toggle('on', show);
-  };
   $s('#btnPickOut').onclick = () => {
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pickDir) {
       window.webkit.messageHandlers.pickDir.postMessage('');
@@ -1407,7 +1906,16 @@ function bind() {
     await applyOutDir(p);
   };
   $s('#btnSetCancel').onclick = () => $s('#dlgSet').close?.();
-  $s('#btnSetSave').onclick = saveSet;
+  $s('#btnSetSave').onclick = async () => {
+    const want = ($('#cfgOut')?.value || '').trim();
+    const cur = (CFG.outDir || '').trim();
+    if (want && want !== cur) {
+      toast('正在把产物搬到新位置…');
+      const r = await applyOutDir(want);
+      if (!r || r.ok === false) return;   // applyOutDir 里已经 toast 过原因
+    }
+    saveSet();
+  };
   $s('#btnSetTest').onclick = async () => {
     toast('测试中…');
     try {
@@ -1428,22 +1936,46 @@ function bind() {
   bind();
   bindDrop();
   renderTasks();
-  if (TASKS.length) { try { selectTask(TASKS[0].id); } catch (e) { console.warn(e); } }
-  else show('empty');
+  if (TASKS.length) {
+    let _cur = '';
+    try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}
+    const _pick = (_cur && TASKS.some(t => t.id === _cur)) ? _cur : TASKS[0].id;
+    try { selectTask(_pick); } catch (e) { console.warn(e); }
+  } else show('empty');
   await refreshLive();
+  try { fillAiModels(); } catch (e) { /* 忽略 */ }
   try { initCompareEvents(); } catch (e) { /* 忽略 */ }
+  // 上次退出/重启时没跑完的任务：把卡住的 running 退回 queued 并自动续跑，
+  // 避免用户重开后任务永远停在「待转原型」。
+  if (TASKS.some(t => t.status === 'queued' || t.status === 'running')) {
+    TASKS.forEach(t => { if (t.status === 'running') t.status = 'queued'; });
+    saveTasks(); try { renderTasks(); } catch (e) { /* 忽略 */ }
+    setTimeout(() => runQueue(), 50);
+  }
   // 窗口被切走再切回来时，WKWebView 可能把页面恢复成了半截状态：
-  // 任务列表还在、右边一片白。每次可见就重画一次当前任务。
+  // 任务列表还在、右边一片白。只在确实白屏时重画当前任务，
+  // 不能在每次获得焦点时都重选——那会把用户正在看的结果页覆盖成另一个任务。
   const repaint = () => {
     try {
       if (!TASKS.length) { show('empty'); return; }
+      if (document.hidden) return;
+      const blank = ['#done', '#failed', '#running', '#queued', '#empty'].every(sel => {
+        const el = $(sel);
+        return !el || el.hidden;
+      });
+      if (!blank) return;
       const id = (CUR && TASKS.some(t => t.id === CUR)) ? CUR : TASKS[0].id;
-      if (!document.hidden) selectTask(id);
+      selectTask(id);
     } catch (e) { console.warn('[repaint]', e); }
   };
-  window.addEventListener('focus', repaint);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) repaint(); });
   // 打开界面就跟服务器对一次账，历史以服务器为准
+  mergeServerHistory().then(() => {
+    if (!CUR && TASKS.length) {
+      CUR = TASKS[0].id;
+      try { renderTasks(); selectTask(CUR); } catch (e) { console.warn('[merge]', e); }
+    }
+  }).catch(() => {});
   syncHistory().catch(() => {});
   runQueue();
 })();

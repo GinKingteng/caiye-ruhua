@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, s
 import { spawn, execFileSync } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath } from './platform.mjs';
+import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath, IS_WIN } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -130,26 +130,72 @@ function killJobChildren(job) {
   return fresh.length + stray;
 }
 
-const CONFIG_PATH = join(HERE, 'config.json');
+// 配置与历史放哪：mac 一直写在安装目录（用户目录下的 .app 可写）；
+// Windows 装到 Program Files 时安装目录只读，所以改到 %APPDATA%\裁页入画。
+// PROTO_DATA 可强制指定，测试与绿色版都靠它隔离。
+const DATA_DIR = (() => {
+  const forced = process.env.PROTO_DATA;
+  if (forced) { try { mkdirSync(forced, { recursive: true }); return forced; } catch {} }
+  if (IS_WIN) {
+    const base = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+    const d = join(base, '裁页入画');
+    try { mkdirSync(d, { recursive: true }); return d; } catch {}
+  }
+  return HERE;
+})();
+const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.1.8';
+const APP_VERSION = '0.9.0-beta.4';
 
 mkdirSync(OUT, { recursive: true });
-const HISTORY = join(HERE, 'history.json');
+const HISTORY = join(DATA_DIR, 'history.json');
 
 /* ---------- 配置 ---------- */
 const DEFAULT_CONFIG = {
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
   model: 'deepseek-chat',
+  // 多套模型：用户想配几个就配几个，AI 生成那边选一个用。
+  // 老版本的 apiBase/apiKey/model 保留，第一次读配置时迁移成一条。
+  models: [],
+  activeModelId: '',
   python: process.platform === 'win32' ? 'python' : 'python3',
   maxRetry: 2,
 };
 function loadConfig() {
-  if (!existsSync(CONFIG_PATH)) return { ...DEFAULT_CONFIG };
-  try { return { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) }; }
-  catch { return { ...DEFAULT_CONFIG }; }
+  let c;
+  if (!existsSync(CONFIG_PATH)) c = { ...DEFAULT_CONFIG };
+  else {
+    try { c = { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) }; }
+    catch { c = { ...DEFAULT_CONFIG }; }
+  }
+  if (!Array.isArray(c.models)) c.models = [];
+  // 老配置迁移：只有 apiBase/apiKey 没有 models 时，把那一套搬进数组
+  if (!c.models.length && (c.apiKey || c.apiBase)) {
+    c.models.push({
+      id: 'm-default',
+      name: '默认',
+      provider: 'custom',
+      base: c.apiBase || DEFAULT_CONFIG.apiBase,
+      key: c.apiKey || '',
+      model: c.model || DEFAULT_CONFIG.model,
+    });
+  }
+  if (!c.activeModelId || !c.models.some(m => m.id === c.activeModelId)) {
+    c.activeModelId = c.models[0]?.id || '';
+  }
+  return c;
+}
+
+// 取当前要用的那套模型配置；老字段仍然兜底，保证任何情况下都能调通
+function activeModel(cfg) {
+  const list = Array.isArray(cfg.models) ? cfg.models : [];
+  const one = list.find(m => m.id === cfg.activeModelId) || list[0] || null;
+  if (one && one.base && one.key) {
+    return { base: one.base, key: one.key, model: one.model || DEFAULT_CONFIG.model, name: one.name || '' };
+  }
+  return { base: cfg.apiBase, key: cfg.apiKey, model: cfg.model, name: '' };
 }
 
 // 产物目录：配置文件里的 outDir 生效（必须在 loadConfig 定义之后调用）
@@ -159,8 +205,11 @@ try {
 } catch { /* 首次运行没有配置文件 */ }
 /* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
    有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */
-const BUNDLED_PY_BIN = join(dirname(HERE), 'pyenv', 'python', 'bin', 'python3.12');
-const BUNDLED_PY_SITE = join(dirname(HERE), 'pyenv', 'site');
+const PY_HOME = join(dirname(HERE), 'pyenv', 'python');
+// mac 包是 python-build-standalone 布局（bin/python3.12），
+// Windows 包是完整 CPython 发行版（python.exe + Lib\site-packages）。
+const BUNDLED_PY_BIN = IS_WIN ? join(PY_HOME, 'python.exe') : join(PY_HOME, 'bin', 'python3.12');
+const BUNDLED_PY_SITE = IS_WIN ? join(PY_HOME, 'Lib', 'site-packages') : join(dirname(HERE), 'pyenv', 'site');
 function bundledPython() {
   try { return existsSync(BUNDLED_PY_BIN) ? BUNDLED_PY_BIN : ''; } catch { return ''; }
 }
@@ -202,7 +251,7 @@ function run(cmd, args, opts = {}) {
 }
 function pythonEnv(cfg) {
   const env = { ZEE_PYTHON: process.env.ZEE_PYTHON || effectivePython(cfg) };
-  if (existsSync(BUNDLED_PY_SITE)) env.PYTHONPATH = BUNDLED_PY_SITE;
+  if (!IS_WIN && existsSync(BUNDLED_PY_SITE)) env.PYTHONPATH = BUNDLED_PY_SITE;
   return env;
 }
 function effectivePython(cfg) {
@@ -212,16 +261,17 @@ function effectivePython(cfg) {
   try {
     if (cfg && cfg.python && existsSync(cfg.python)) return cfg.python;
   } catch {}
-  return 'python3';
+  return IS_WIN ? 'python' : 'python3';
 }
 
 /* ---------- 调 AI ---------- */
 async function callAI(cfg, messages, opts) {
-  if (!cfg.apiKey) throw new Error('还没配置 API Key，点右上角「设置」填入。');
-  const url = cfg.apiBase.replace(/\/+$/, '') + '/chat/completions';
+  const am = activeModel(cfg);
+  if (!am.key) throw new Error('还没配置 API Key，点右上角「设置」填入。');
+  const url = String(am.base || '').replace(/\/+$/, '') + '/chat/completions';
   const o = opts || {};
   const body = {
-    model: cfg.model,
+    model: am.model,
     messages,
     temperature: o.temperature == null ? 0.3 : o.temperature,
     max_tokens: o.maxTokens || 8000,
@@ -232,7 +282,7 @@ async function callAI(cfg, messages, opts) {
   try {
     const r = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.apiKey },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + am.key },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -365,6 +415,45 @@ async function checkSpec(cfg, specPath) {
 
 // 编译产物里常出现「frame-grp-root 套一层 frame-xxx」的壳，Axure 里打开整页是一个大组合，
 // 要改任何东西都得先取消组合。这里把只有一层、且覆盖整页的壳拆掉，让元件直接挂在页面上。
+
+// 把连续的「表格行」组包进一个「表格 N」父组：Axure 图层面板里能一眼看出这是表格，
+// 整块移动/复制也方便。组几何取行组的并集。
+function nestTableRows(items) {
+  const isRow = it => it && it.itemType !== 1 && /^表格行\s*\d+$/.test(String(it.name || ''));
+  const out = [];
+  let tableSeq = 0;
+  let i = 0;
+  while (i < items.length) {
+    if (isRow(items[i])) {
+      const kids = [];
+      let j = i;
+      while (j < items.length && isRow(items[j])) { kids.push(items[j]); j++; }
+      if (kids.length >= 2) {
+        tableSeq++;
+        const xs = kids.map(k => (k.rect && k.rect.location && k.rect.location.x) || 0);
+        const ys = kids.map(k => (k.rect && k.rect.location && k.rect.location.y) || 0);
+        const rs = kids.map(k => (k.rect && k.rect.location && k.rect.location.x || 0) + ((k.rect && k.rect.size && k.rect.size.width) || 0));
+        const bs = kids.map(k => (k.rect && k.rect.location && k.rect.location.y || 0) + ((k.rect && k.rect.size && k.rect.size.height) || 0));
+        const x = Math.min(...xs), y = Math.min(...ys);
+        out.push({
+          flippedHorizontal: false, flippedVertical: false,
+          id: 'w-table-' + tableSeq, name: '表格 ' + tableSeq,
+          visible: true, isLocked: false, isNameDynamic: false, rotation: 0,
+          rect: { location: { x, y }, size: { width: Math.max(...rs) - x, height: Math.max(...bs) - y } },
+          resizingConstraints: { hasFixedLeft: true, hasFixedRight: false, hasFixedTop: true, hasFixedBottom: false, hasFixedWidth: true, hasFixedHeight: true },
+          itemType: 0, effects: [], scene: { items: kids },
+        });
+      } else {
+        out.push(...kids);
+      }
+      i = j;
+    } else {
+      out.push(items[i]); i++;
+    }
+  }
+  return out;
+}
+
 function flattenRootGroups(outDir) {
   // 只拆「页面壳」：root 层、body 容器层。业务分组（卡片、表格行）不叫这些名字。
   // 多页时同名会加 -2 / -3 后缀，后缀要一起认
@@ -377,6 +466,8 @@ function flattenRootGroups(outDir) {
       const scene = doc.scene || doc;
       let items = scene.items || [];
       let changed = false;
+      let rowSeq = 0;
+      let listSeq = 0;
       // itemType: 1 = 普通元件，0/2 = 组合（见 native-scene.mjs 的 group 判定）
       for (let guard = 0; guard < 8; guard++) {
         let hit = false;
@@ -384,6 +475,31 @@ function flattenRootGroups(outDir) {
         for (const it of items) {
           const isGroup = it.itemType !== 1;
           const kids = (it.scene && it.scene.items) || [];
+          // 行组保护：一个页面壳里若已有多个子组（表格行/卡片行），说明壳下面
+          // 是业务分组而不是更多的页面壳——给它们改成行组名，拆壳后保留，
+          // 避免被后面的 isRootShell 循环当成页面壳一起拆掉。
+          if (isGroup && kids.length) {
+            const childGroups = kids.filter(k => k.itemType !== 1);
+            if (childGroups.length >= 2) {
+              // 只保护「叶子行组」（组里不再套组）；外层容器继续当壳拆掉，
+              // 让真正的行组浮上来。序号跨容器递增，避免同名。
+              childGroups.forEach(k => {
+                const sub = (k.scene && k.scene.items) || [];
+                const isLeafGroup = !sub.some(c => c.itemType !== 1);
+                if (isLeafGroup && isRootShell(k.name)) {
+                  // 真正的表格行：≥3 个元件、基本同一水平线、x 各不相同（多列）。
+                  // 卡片这种「背景 + 标题 + 描述」是竖排，归为列表行，别被表格父组收走。
+                  const cells = sub.filter(c => c.itemType === 1 && c.rect && c.rect.location);
+                  const ys = cells.map(c => c.rect.location.y || 0);
+                  const xs = cells.map(c => c.rect.location.x || 0);
+                  const sameRow = cells.length >= 3
+                    && (Math.max(...ys) - Math.min(...ys)) <= 8
+                    && new Set(xs.map(x => Math.round(x / 4))).size >= 3;
+                  k.name = sameRow ? '表格行 ' + (++rowSeq) : '列表行 ' + (++listSeq);
+                }
+              });
+            }
+          }
           if (isGroup && isRootShell(it.name) && kids.length) { next.push(...kids); hit = true; continue; }
           next.push(it);
         }
@@ -391,6 +507,8 @@ function flattenRootGroups(outDir) {
         items = next;
         changed = true;
       }
+      items = nestTableRows(items);
+      changed = true;
       if (changed) {
         scene.items = items;
         writeFileSync(p, JSON.stringify(doc, null, 2));
@@ -421,6 +539,9 @@ async function compileAndBuild(cfg, specPath, jobId, onStage) {
   if (onStage) onStage('pack');
   const { buildInteractiveRp } = await importPath(join(VENDOR, 'scripts', 'proto.mjs'));
   const rpPath = join(OUT, jobId + '.rp');
+  // 重新转换（再转一次 / 重新选文件 / 重试）会落到同一任务目录：先清掉旧 .rp，
+  // 否则 proto.mjs 会以 "Output .rp already exists" 拒绝覆盖（用户 2026-12-09 实测发现）
+  try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
   const rpVersion = Number(cfg.rpVersion) === 11 ? 11 : 9;
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
   const r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
@@ -447,7 +568,7 @@ function pushHistory(rec) {
 }
 function queryHistory({ page = 1, size = 20, kind = '', q = '' } = {}) {
   let list = loadHistory().map(x => ({
-    kind: x.prompt ? 'prompt' : 'html',
+    kind: (x.prompt || x.source) ? 'prompt' : 'html',
     title: x.title || (x.prompt ? String(x.prompt).slice(0, 42) : 'HTML 导入'),
     ...x,
   }));
@@ -692,6 +813,50 @@ const server = http.createServer(async (req, res) => {
       if (!specFile) return send(res, 404, { error: '找不到这个页面的结构文件' });
       try {
         const spec = JSON.parse(readFileSync(specFile, 'utf8'));
+        // 跳转信息在产物目录的 compile-plan.json 里（interactions[].trigger → events[].cases[].actions[].page），
+        // spec 本身不带 on/link 字段，所以从 plan 建一张 widgetName（去类型前缀）→ 目标页 的表。
+        const planFile = join(dirname(specFile), 'compile-plan.json');
+        const linkByWidget = new Map();
+        try {
+          if (existsSync(planFile)) {
+            const plan = JSON.parse(readFileSync(planFile, 'utf8'));
+            for (const ix of plan.interactions || []) {
+              // spec 里的元件名本身就带类型前缀（txt-html_label_9），trigger 同名，直接对应
+              const trig = String(ix.trigger || '');
+              const acts = (ix.events || []).flatMap(e => (e.cases || []).flatMap(c => c.actions || []));
+              const go = acts.find(a => a.type === 'link' && a.page);
+              if (go && trig) linkByWidget.set(trig, go.page);
+            }
+          }
+        } catch {}
+        // 分组信息：spec 是扁平的（组结构只在 axvg 的 itemType 0/2 里）。
+        // 预览只报「组总数 + 顶层组 + 每个元件最近的祖组」，不在画布上画框：
+        // powergrid 这类页面深层组有几十个，全画出来会糊成一片。
+        let groupInfo = { count: 0, top: [], owner: {} };
+        try {
+          const axvgFile = join(dirname(specFile), 'page_1.axvg.json');
+          if (existsSync(axvgFile)) {
+            const axvg = JSON.parse(readFileSync(axvgFile, 'utf8'));
+            const walkGroups = (items, depth, path) => {
+              for (const it of items || []) {
+                const isGroup = it.itemType === 0 || it.itemType === 2;
+                const name = String(it.name || '');
+                const sub = (it.scene || {}).items || [];
+                if (isGroup) {
+                  groupInfo.count++;
+                  const loc = (it.rect || {}).location || {};
+                  const sz = (it.rect || {}).size || {};
+                  const node = { name, x: loc.x || 0, y: loc.y || 0, w: sz.width || 0, h: sz.height || 0, depth, children: sub.length };
+                  if (depth === 0) groupInfo.top.push(node);
+                  walkGroups(sub, depth + 1, path.concat(name));
+                } else if (name) {
+                  groupInfo.owner[name] = path.length ? path[path.length - 1] : '';
+                }
+              }
+            };
+            walkGroups(((axvg.scene || {}).items) || [], 0, []);
+          }
+        } catch { /* 组信息拿不到就不报，不影响预览本身 */ }
         const frames = (spec.frames || []).map(f => ({
           name: f.name, w: f.w, h: f.h, bg: f.bg,
           els: (f.children || []).map(el => ({
@@ -707,11 +872,13 @@ const server = http.createServer(async (req, res) => {
             // 渐变：右栏结构重绘要能画出来
             gradient: (el.gradient && Array.isArray(el.gradient.colors) && el.gradient.colors.length >= 2) ? el.gradient : undefined,
             // 跳转：多页时导航项会带上 link=page_N，度量与右栏都要能看见
-            link: el.link || el.href || el.target || undefined,
+            link: el.link || el.href || el.target || linkByWidget.get(el.name) || undefined,
+            // 这个元件最近的 Axure 祖组名（预览 hover 时告诉用户它在哪个组里）
+            group: groupInfo.owner[el.name] || undefined,
             inModal: !!el.inModal
           }))
         }));
-        return send(res, 200, { ok: true, file: basename(specFile), frames });
+        return send(res, 200, { ok: true, file: basename(specFile), frames, groups: { count: groupInfo.count, top: groupInfo.top } });
       } catch (e) {
         return send(res, e.status || 500, { error: '解析结构失败：' + e.message });
       }
@@ -738,8 +905,14 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && path === '/api/preview') {
       const u = new URL(req.url, 'http://x');
       const nm = String(u.searchParams.get('name') || '').replace(/[\/\\]/g, '');
-      const f = join(OUT, nm + '.png');
-      if (!nm || !existsSync(f)) return send(res, 404, { error: 'no preview' });
+      if (!nm) return send(res, 404, { error: 'no preview' });
+      let f = join(OUT, nm + '.png');
+      if (!existsSync(f)) {
+        // 预览图也可能只放在产物目录里（01-preview.png / pages-sheet.png），别让结果图空白
+        const cands = [join(OUT, nm, '01-preview.png'), join(OUT, nm, 'pages-sheet.png')];
+        f = cands.find(x => existsSync(x)) || f;
+      }
+      if (!existsSync(f)) return send(res, 404, { error: 'no preview' });
       return send(res, 200, readFileSync(f), 'image/png');
     }
     if (req.method === 'GET' && path === '/api/history') {
@@ -768,21 +941,91 @@ const server = http.createServer(async (req, res) => {
       openPath(f);
       return send(res, 200, { ok: true });
     }
+    if (req.method === 'GET' && path === '/api/health') {
+      const body = JSON.stringify({ ok: true, app: '裁页入画', pid: process.pid, uptime: Math.round(process.uptime()) });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(body);
+      return;
+    }
+
     if (req.method === 'GET' && path === '/api/config') {
       const c = loadConfig();
+      const mask = k => (k ? '••••' + String(k).slice(-4) : '');
       return send(res, 200, {
         ...c,
+        // 前端拿到的 models 里 Key 一律打码，明文永不出本机
+        models: (c.models || []).map(m => ({ ...m, key: mask(m.key), hasKey: !!m.key })),
         base: c.apiBase || c.base || '',
-        apiKey: c.apiKey ? '••••' + c.apiKey.slice(-4) : '',
+        apiKey: mask(c.apiKey),
         hasKey: !!c.apiKey,
         outDir: OUT,
       });
     }
     if (req.method === 'POST' && path === '/api/config') {
       const body = await readBody(req);
-      if (body.apiKey && body.apiKey.startsWith('••••')) delete body.apiKey;
-      const c = saveConfig(body);
-      return send(res, 200, { ok: true, model: c.model, apiBase: c.apiBase, hasKey: !!c.apiKey, rpVersion: c.rpVersion || 9 });
+      const cfg = loadConfig();
+      const merge = {}
+
+      // 多套模型：整表替换，但遇到打码的 Key 要沿用原值，不能把真 Key 覆盖成 ••••
+      if (Array.isArray(body.models)) {
+        const before = new Map((cfg.models || []).map(m => [m.id, m]));
+        const next = [];
+        for (const raw of body.models) {
+          const m = raw || {};
+          const id = String(m.id || '').trim() || ('m-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+          const old = before.get(id);
+          // key 完全没给（undefined）= 「这行没动过」，沿用旧的；
+          // 给了打码串也一样沿用；只有明文才覆盖。
+          let key = typeof m.key === 'string' ? m.key : (old?.key || '');
+          if (key.startsWith('••••')) key = old?.key || '';
+          next.push({
+            id,
+            name: String(m.name || '').trim() || '未命名',
+            provider: String(m.provider || 'custom'),
+            base: String(m.base || '').trim(),
+            model: String(m.model || '').trim(),
+            key,
+          });
+        }
+        merge.models = next;
+        const act = String(body.activeModelId || '');
+        merge.activeModelId = next.some(m => m.id === act) ? act : (next[0]?.id || '');
+        // 同步回老字段，保证老代码路径也能读到
+        const a = next.find(m => m.id === merge.activeModelId);
+        if (a) { merge.apiBase = a.base; merge.apiKey = a.key; merge.model = a.model; }
+      } else {
+        if (body.apiKey && String(body.apiKey).startsWith('••••')) delete body.apiKey;
+        if (typeof body.apiBase === 'string') merge.apiBase = body.apiBase;
+        if (typeof body.apiKey === 'string') merge.apiKey = body.apiKey;
+        if (typeof body.model === 'string') merge.model = body.model;
+      }
+      for (const k of ['maxRetry', 'python', 'rpVersion']) {
+        if (body[k] !== undefined) merge[k] = body[k];
+      }
+      const c = saveConfig({ ...cfg, ...merge });
+      const am = activeModel(c);
+      return send(res, 200, { ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9 });
+    }
+    if (req.method === 'POST' && path === '/api/test-model') {
+      const body = await readBody(req);
+      const cfg = loadConfig();
+      const want = String(body.id || '');
+      const one = (cfg.models || []).find(m => m.id === want);
+      if (!one) return send(res, 404, { ok: false, error: '找不到这套模型配置' });
+      if (!one.key) return send(res, 400, { ok: false, error: '这套还没填 Key' });
+      const t0 = Date.now();
+      try {
+        const r = await fetch(String(one.base || '').replace(/\/+$/, '') + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + one.key },
+          body: JSON.stringify({ model: one.model, messages: [{ role: 'user', content: '只说两个字：通了' }], max_tokens: 8, stream: false }),
+        });
+        const txt = await r.text();
+        if (!r.ok) return send(res, 200, { ok: false, status: r.status, error: '服务商返回 ' + r.status + '：' + txt.slice(0, 160) });
+        return send(res, 200, { ok: true, model: one.model, ms: Date.now() - t0 });
+      } catch (e) {
+        return send(res, 200, { ok: false, error: '连不上：' + (e && e.message ? e.message : e) });
+      }
     }
     if (req.method === 'GET' && path === '/api/progress') {
       const id = String(url.searchParams.get('id') || '');
@@ -816,7 +1059,8 @@ const server = http.createServer(async (req, res) => {
       const t0 = Date.now();
       try {
         const { writeFileSync, mkdirSync } = await import('node:fs');
-        const stamp = Date.now().toString(36);
+        // 有 jobId 就用它做目录名：任务 id 与产物目录一致，前端才能按 html-<id> 找回来
+        const stamp = body.jobId && /^[a-z0-9]{4,}$/i.test(String(body.jobId)) ? String(body.jobId) : Date.now().toString(36);
         const htmlPath = join(OUT, `import-${stamp}.html`);
         writeFileSync(htmlPath, html, 'utf8');
         stage('read');
@@ -837,6 +1081,17 @@ const server = http.createServer(async (req, res) => {
         // 先把所有 [data-view] 按钮的标签抓出来，决定要采几个视图
         const first = await importHtmlToRp1Spec(htmlPath, baseOpts);
         guard();
+        // 页面里一个元件都提不出来 —— 这是输入的问题，不是服务器的问题，返 400 让前端说人话
+        {
+          // 用转换器自己数的元件数，别去猜 spec 的形状（spec.frames 不是稳定契约）
+          const n0 = Number(first.summary?.nodeCount || 0);
+          if (!n0) {
+            return send(res, 400, {
+              ok: false,
+              error: '这个页面里没有可以转换的内容（body 是空的，或者内容全在脚本里动态生成）。换一个已经渲染出内容的页面再试。',
+            });
+          }
+        }
         stage('extract');
         const views = await detectViews(htmlPath, baseOpts);
         guard();
@@ -1145,10 +1400,22 @@ const server = http.createServer(async (req, res) => {
 // html-import 等内部模块靠 ZEE_PYTHON 找解释器，这里统一注入
 try {
   process.env.ZEE_PYTHON = effectivePython(loadConfig());
-  if (existsSync(BUNDLED_PY_SITE)) process.env.PYTHONPATH = BUNDLED_PY_SITE;
+  if (!IS_WIN && existsSync(BUNDLED_PY_SITE)) process.env.PYTHONPATH = BUNDLED_PY_SITE;
 } catch {}
 // 让线性渐变走 Axure 原生渐变填充（否则整块栅格化成位图，在 Axure 里改不了颜色）
 process.env.AXURE_VECTOR_GRADIENT = '1';
+server.on('error', err => {
+  // 端口被占时以前会静默崩掉：界面照样能开，但右边永远是空白，
+  // 看起来像「功能坏了」。这里把原因写清楚，前端 poll 失败时也能拿到。
+  if (err && err.code === 'EADDRINUSE') {
+    console.error(`\n  [启动失败] 端口 ${PORT} 被占用 —— 多半是上一个实例还没退干净。`);
+    console.error(`  处理：lsof -ti :${PORT} -sTCP:LISTEN | xargs kill -9 然后再打开一次。\n`);
+  } else {
+    console.error('\n  [启动失败]', err && err.message ? err.message : err, '\n');
+  }
+  process.exit(1);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
 });

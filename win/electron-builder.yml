@@ -1,0 +1,31 @@
+# 裁页入画 · Windows 打包配置
+# 资源布局对齐 mac 版：<安装目录>/resources/{server,chrome,pyenv}
+# 这样 server.mjs 与 vendor/zee-rp/studio/cdp.mjs 里的相对路径不用按平台分叉。
+appId: com.qingtengfang.caiye
+productName: 裁页入画
+copyright: Copyright © 2026 青藤坊
+directories:
+  output: dist
+  buildResources: assets
+files:
+  - main.js
+  - preload.js
+  - package.json
+  - assets/icon.ico
+  - "!**/*.map"
+asar: true
+extraResources:
+  - from: ../build-win/stage/server
+    to: server
+  - from: ../build-win/stage/chrome
+    to: chrome
+  - from: ../build-win/stage/pyenv
+    to: pyenv
+win:
+  target:
+    - target: zip
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: caiye-${version}-win-${arch}.${ext}
+compression: normal

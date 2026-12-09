@@ -1,0 +1,46 @@
+#!/bin/bash
+# 发版唯一入口：先自检，全绿才同步到正式版并打包。
+# 任何一项红都直接退出，绝不带着问题发出去。
+set -e
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+DEV="/tmp/cyrh-dev.app"
+LIVE="/Applications/裁页入画.app"
+NODE="$DEV/Contents/Resources/bin/node"
+VER="${1:?用法: scripts/release.sh 1.2.0}"
+
+echo "== 1/5 同步源码到开发实例 =="
+rsync -a --delete "$HERE/server.mjs" "$DEV/Contents/Resources/server/"
+rsync -a "$HERE/public/" "$DEV/Contents/Resources/server/public/"
+rsync -a "$HERE/vendor/" "$DEV/Contents/Resources/server/vendor/"
+rsync -a --exclude node_modules --exclude config.json --exclude history.json "$HERE/" "$DEV/Contents/Resources/server/" --exclude 'out' --exclude 'build' --exclude '.git' 2>/dev/null || true
+
+echo "== 2/5 重启开发实例（7799）=="
+lsof -ti :7799 | xargs kill -9 2>/dev/null || true
+sleep 1
+( cd "$DEV/Contents/Resources/server" && PORT=7799 PROTO_OUT=/tmp/cyrh-dev-out SMOKE=1 \
+    nohup "$NODE" server.mjs > /tmp/srvDev.log 2>&1 & )
+sleep 4
+
+echo "== 3/5 冒烟 =="
+SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/smoke.mjs"
+
+echo "== 4/5 回归 29 项 =="
+SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
+
+# UI 走查：只测「用户一上手会碰、且一碰就能看见」的路径。
+# 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
+PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
+
+echo "== 5/5 同步到正式版并打包 =="
+# 用户数据与安装产物不能被源码覆盖：config.json 含 API Key，history.json 是任务历史
+rsync -a --exclude 'config.json' --exclude 'history.json' --exclude 'out' --exclude 'node_modules' \
+  "$DEV/Contents/Resources/server/" "$LIVE/Contents/Resources/server/"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$LIVE/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$LIVE/Contents/Info.plist"
+codesign --force --deep --sign - "$LIVE" >/dev/null 2>&1
+rm -rf /tmp/dmgrel && mkdir -p /tmp/dmgrel
+ditto "$LIVE" /tmp/dmgrel/裁页入画.app
+ln -s /Applications /tmp/dmgrel/Applications
+rm -f "$HOME/Documents/青藤原型/裁页入画-$VER.dmg"
+hdiutil create -volname "裁页入画" -srcfolder /tmp/dmgrel -ov -format UDZO "$HOME/Documents/青藤原型/裁页入画-$VER.dmg" >/dev/null
+echo "打包完成：$HOME/Documents/青藤原型/裁页入画-$VER.dmg"

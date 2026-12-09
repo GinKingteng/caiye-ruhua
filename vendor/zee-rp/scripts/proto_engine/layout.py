@@ -1618,13 +1618,10 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         spans=resolved_spans, italic=node.get("italic", False), underline=node.get("underline", False),
                         strikethrough=node.get("strikethrough", False), letter_spacing=node.get("letterSpacing", 0),
                     )
-                    return {
-                        "flippedHorizontal": False, "flippedVertical": False, "id": next_id(), "name": grp_box_name,
-                        "visible": True, "isLocked": False, "isNameDynamic": False, "rotation": float(node.get("rotation") or 0),
-                        "rect": {"location": {"x": nx, "y": ny}, "size": {"width": nw, "height": nh}},
-                        "resizingConstraints": {"hasFixedLeft": True, "hasFixedRight": False, "hasFixedTop": True, "hasFixedBottom": False, "hasFixedWidth": True, "hasFixedHeight": True},
-                        "itemType": 0, "effects": [], "scene": {"items": [bg_shape, txt_shape]},
-                    }
+                    # 不把「背景 + 文字」包成组合：Axure 里改文字不应先取消组合。
+                    # 两个元件按 z-order 平铺返回（背景在下、文字在上），卡片级别等
+                    # 业务分组由上层 isGroup 决定，不受这里影响。
+                    return [bg_shape, txt_shape]
             if not has_native_style and resolved_spans and len(resolved_spans) > 1 and not fill_h and not stroke_h:
                 max_sp_sz = max(snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS) for sp in resolved_spans)
                 span_layout = []
