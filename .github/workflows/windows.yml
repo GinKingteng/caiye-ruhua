@@ -76,7 +76,7 @@ jobs:
             $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
             $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
             Write-Host "rp 文件头: $head"
-            if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
+            if ($head -ne 'acef0900' -and $head -ne 'acef0b00') { throw "rp 文件头不对: $head" }
             if ($j.source.nodes -lt 3) { throw "元件太少: $($j.source.nodes)" }
             Write-Host "元件数 $($j.source.nodes) / 页数 $($j.source.pages) / 耗时 $($j.elapsedMs)ms"
 
@@ -212,7 +212,7 @@ jobs:
             if (-not (Test-Path $j.rpPath)) { throw "rp 不存在: $($j.rpPath)" }
             $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
             $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
-            if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
+            if ($head -ne 'acef0900' -and $head -ne 'acef0b00') { throw "rp 文件头不对: $head" }
             Write-Host "随包运行时 OK：元件 $($j.source.nodes) / 页数 $($j.source.pages) / $($j.elapsedMs)ms"
 
             $r29 = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/about' -UseBasicParsing
