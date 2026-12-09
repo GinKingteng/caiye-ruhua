@@ -227,7 +227,7 @@ function documentRecord(version, page, generators, styleGuid, typefaceGuid) {
     ];
     return [
       object(1, 'DesignDocument', {
-        'document-type': integer(1), SavedEdition: integer(1), StyleSheet: ref(3), PageStyleSheet: ref(4), GlobalVariableSet: ref(5),
+        'document-type': integer(1), SavedEdition: integer(version === 11 ? 1 : 2), StyleSheet: ref(3), PageStyleSheet: ref(4), GlobalVariableSet: ref(5),
         DiagramObjectAnnotationFieldSet: ref(29), PageFragmentAnnotationFieldSet: ref(33),
         PackageInfos: list(packages.map((_, i) => ref(8 + i))),
         AdaptiveViewSets: list(), sitemap: ref(13), mastermap: ref(14),
@@ -305,7 +305,7 @@ function settingsRecord(version, pageId, styleId, typefaceId) {
         LastUsedPublishAddress: string(''), LastUsedPublishHost: string(''),
         LastUsedLoginId: string('00000000-0000-0000-0000-000000000000'),
         LibraryCollapsedCategories: list(), HtmlPreviewConfigId: guid(2), AxsharePrototypeConfigId: guid(2),
-        FileVersionHistory: versionHistory(fileBuild, 0), AssemblyVersionHistory: versionHistory(0, assemblyRevision),
+        FileVersionHistory: versionHistory(fileBuild, 0), AssemblyVersionHistory: versionHistory(0, version === 11 ? assemblyRevision : 3679),
       }),
       object(5, 'Style', {
         LibraryId: guid(2), LibraryName: string(''), LegacyName: string(''),

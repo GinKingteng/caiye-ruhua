@@ -61,18 +61,29 @@ export function openFlatNativeProject(version = 9) {
       let widgets;
       const start = Date.now();
       writeNativeSceneGraph(graph, record.strings, JSON.parse(readFileSync(stage.mainAxvgPath ?? stage.axvgPath, 'utf8')), doc, {
-        stagePrefix: prefix, onSceneWritten: count => { widgets = count.widgets; },
+        stagePrefix: prefix, onSceneWritten: count => { widgets = count.widgets; }, rpVersion: version,
       });
       const elapsedMs = Date.now() - start;
       const inputs = (stage.nativeInputs ?? []).map(inp => {
         const args = { ...inp, width: inp.w, height: inp.h };
         if (inp.kind) {
-          const report = materializeNativeControlGraph(graph, record.strings, args, template);
+          const report = materializeNativeControlGraph(graph, record.strings, args, template, version);
           return { page: name, name: inp.name, kind: inp.kind, id: report.id, geometry: report.geometry };
         }
         // The RP/1 input lowering still uses the original transparent native
         // TextBox over its drawn field chrome. Keep that same encoding.
         const report = synthesizeNativeFormWidgetGraph(graph, record.strings, { ...args, kind: 'input', inputStyle: inp.style });
+        if (version === 11) {
+          // RP11 的 TextBox 反序列化要求 Error 字段，缺了就是 PlainTextObject 空引用（native-check --compile 拒）。
+          const entries = graph.objects.get(report.id).body.entries;
+          if (!entries.some(([n]) => n.text === 'Error')) {
+            let idx = record.strings.indexOf('Error');
+            if (idx < 0) { idx = record.strings.length; record.strings.push('Error'); }
+            const entry = [{ tag: 8, text: 'Error', value: idx + 1 }, { tag: 25, value: false }];
+            const at = entries.findIndex(([n]) => n.text === 'Selected');
+            if (at >= 0) entries.splice(at + 1, 0, entry); else entries.push(entry);
+          }
+        }
         writeTextBlock(record, graph, graph.objects.get(report.id), inp.name, inp.value ?? '');
         return { page: name, name: inp.name, id: report.id, geometry: report.geometry };
       });

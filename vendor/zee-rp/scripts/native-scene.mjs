@@ -15,11 +15,11 @@ export function writeNativeScene(file, scene, { pageRecord, append = false, stag
   if (!record) throw new Error('Native scene page record not found');
   const graph = parsePayload(record), strings = [...record.strings];
   const document = parsePayload(records.find(r => r.className === 'Axure:DesignDocument'));
-  writeNativeSceneGraph(graph, strings, scene, document, { append, stagePrefix, onSceneWritten });
+  writeNativeSceneGraph(graph, strings, scene, document, { append, stagePrefix, onSceneWritten, rpVersion: _ver });
   return replaceRecord(file, record, encodeRecord(record, strings, encodePayload(graph.roots)));
 }
 
-export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append = false, stagePrefix, onSceneWritten } = {}) {
+export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append = false, stagePrefix, onSceneWritten, rpVersion = 9 } = {}) {
   const page = [...graph.objects.values()].find(o => o.className === 'Axure:Page');
   const diagram = graph.objects.get(field(page.body, 'diagram').value);
   if (!append && field(diagram.body, 'diagram-objects').items.length) throw new Error('Native scene requires a blank page');
@@ -74,8 +74,11 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
   const paint = c => map({ 'fill-type': str('solid'), 'fill-color': int(c ? color(c) : 0) });
   // 渐变填充：候选编码由 GRADIENT_ENCODING 选择，用于实测 RP9 真实接受的形状
   const paintGradient = g => {
-    const enc = process.env.GRADIENT_ENCODING || 'A';
+    const enc = process.env.GRADIENT_ENCODING || 'solid';
     const cols = (g.colors || []).map(hex => int(color(typeof hex === 'string' ? { r: parseInt(hex.slice(1,3),16)/255, g: parseInt(hex.slice(3,5),16)/255, b: parseInt(hex.slice(5,7),16)/255, a: 1 } : hex)));
+    // 默认降级为纯色（取第一个色）：4 种渐变候选编码在 RP9 上实测都会让 Axure 打开报错，
+    // 保证“能打开”优先；颜色仍是渐变的起始色，视觉差异最小。需要实验时用 GRADIENT_ENCODING 切回 A/B/C/D。
+    if (enc === 'solid') return map({ 'fill-type': str('solid'), 'fill-color': cols[0] ?? int(0) });
     const offs = (g.offsets || []).map(v => f64(v));
     const angle = f64(g.angle ?? 180);
     if (enc === 'A') return map({ 'fill-type': str('linearGradient'), 'fill-colors': list(cols), 'fill-offsets': list(offs), 'fill-angle': angle });
@@ -144,8 +147,15 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
         if (props.items[i] === defaultProps.items[i]) props.items[i] = clonePayloadNode(props.items[i]);
       }
     }
+    const libId = guidIndex(DEFAULT_LIBRARY_GUID);
+    const match = DEFAULT_STYLE_MATCH[kind];
+    // MatchInfo 是 RP9 的修复（缺它时未写属性为 null，提交器序列化即崩）；
+    // RP11 的 Axure 11 程序集在带 MatchInfo 时反而在 TextRectObject 处空引用，所以只给 9 写。
     return obj(id, 'Axure:Style', {
-      LibraryId: guid(nullId), LibraryName: str(''), LegacyName: str(''),
+      LibraryId: guid(rpVersion === 9 ? libId : nullId), LibraryName: str(rpVersion === 9 ? 'Default' : ''),
+      ...(rpVersion === 9 && match ? { MatchInfo: map({ LibraryId: guid(libId), LibraryName: str('Default'),
+        Id: guid(guidIndex(match[0])), Name: str(match[1]) }) } : {}),
+      LegacyName: str(''),
       'style-name': str(`MyStyle-Axure:DiagramObject:${kind}`), Id: guid(newId()),
       PropList: props, Capabilities: { tag: 29, value: kind === 'Layer' ? '0000000000080000' : kind === 'ImageBox' ? 'bffe07ff7f5bf132' : 'bfff77ff7ffbed32' },
       All: bool(kind !== 'Layer'),
@@ -177,6 +187,39 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
         'text-object-id': guid(id), 'parent-diagram-id': guid(diagram.id) }),
     });
   }
+  function emptyRichText(id, name) {
+    // 没有文字的元件也要有 RichTextBlock：Axure 9/11 反序列化 VectorShape 时会构造 TextRectObject，
+    // 缺这个块会抛 NullReferenceException 并导致打开/保存卡死（原生 9/11 文件的每个形状都有它）。
+    return map({ '*type': str('rich-text-block'),
+      'attributed-string': map({ Version: map({ Major: int(9), Minor: int(0), Build: int(1), Revision: int(0) }), Paragraphs: list([]) }),
+      'property-dictionary': map({ type: str('rich-text-object'), 'diagram-object-label': str(name || ''),
+        'text-object-id': guid(id), 'parent-diagram-id': guid(diagram.id) }),
+    });
+  }
+  // Axure 内置 Default 库（跨 9/11 相同，取自原生样本）。样式靠 MatchInfo 从基样式继承，
+  // 缺它时未写的属性在 9 的提交器里是 null，一序列化就抛 NullReferenceException（打开/保存崩溃）。
+  const DEFAULT_LIBRARY_GUID = '89a1f4538b16484793d409a1b736ad03';
+  const DEFAULT_STYLE_MATCH = {
+    VectorShape: ['59fc7b4b1461794289e10bb0b557d0ce', 'Box 1'],
+    ImageBox: ['e51ea975d0b9cf42a01b8d565fe289c0', 'Image'],
+    TextBox: ['0878154493f20041b68f2394a66b2bba', 'Text Field'],
+    TextArea: ['6917ee42131d5b438256d8d0a814778f', 'Text Area'],
+    ComboBox: ['0224f785ae2ac54194175ddac9c289eb', 'Droplist'],
+    ListBox: ['6748a7d51fdbce49b7c59e94129aa67a', 'List Box'],
+    Checkbox: ['ddabcdbc45b5434e8d4613702b55674b', 'Checkbox'],
+    RadioButton: ['6f51b54e1c31df4ba0cb11d7ea75084e', 'Radio Button'],
+    Repeater: ['6a018fdff8070d46bdc7de7049e3e1f0', 'Repeater'],
+    Table: ['d11e89a6e9913a4b983da3ba0dc95723', 'Table'],
+    TableCell: ['1125ea335c489d47bf973af3302f2352', 'Table Cell'],
+    MenuObject: ['55d00a7ab57f7345bf25bd3f825eade2', 'Menu'],
+    TreeNodeObject: ['35c3a4936f3b6245af635b7116d6bf94', 'Tree Node'],
+    DynamicPanel: ['8c7d0a32d6ae2b4385b9cfc41f8a4209', 'Dynamic Panel'],
+  };
+  const guidIndex = value => {
+    let index = guids.indexOf(value) + 1;
+    if (!index) { guids.push(value); index = guids.length; }
+    return index;
+  };
   const names = new Map();
   let emittedWidgets = 0;
   function stageName(name) {
@@ -240,14 +283,18 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
         'property-dictionary': map({ type: str('label'), 'diagram-object-id': guid(id), 'parent-diagram-id': guid(diagram.id) }) }),
       tooltip: str(''), IsContained: bool(false), IsLocked: bool(item.isLocked ?? false), SelectedStyleGroup: str(''),
       MyStyle: ref(styleId), AdaptiveStyles: list([]), SubmitButton: ref(nullId),
-      Disabled: bool(false), Selected: bool(false), Error: bool(false), VisibleFromSettings: bool(item.visible !== false),
+      Disabled: bool(false), Selected: bool(false),
+      // RP11 的对象比 RP9 多一个强制字段 Error；RP9 原生没有它（程序集里也不存在）。
+      ...(rpVersion === 11 ? { Error: bool(false) } : {}),
+      VisibleFromSettings: bool(item.visible !== false),
     };
     const widget = obj(id, `Axure:DiagramObject:${kind}`, body);
     style(styleId, item, kind);
     field(diagram.body, 'diagram-objects').items.push(ref(id));
     if (group) widget.body.entries.push([str('DiagramObjects'), list(children.map(child => ref(emit(child))))], [str('Propagate'), bool(false)]);
     else {
-      if (item.text) widget.body.entries.push([str('RichTextBlock'), richText(item, id)]);
+      // 原生 9/11 的 ImageBox 与无文字形状都不带 RichTextBlock（原生占比 1/1359、44.7% 带空块属旧样本）。
+      if (item.text && kind !== 'ImageBox') widget.body.entries.push([str('RichTextBlock'), richText(item, id)]);
       widget.body.entries.push([str('AutoFitHeight'), bool(false)], [str('AutoFitWidth'), bool(false)]);
       if (kind === 'ImageBox') widget.body.entries.push([str('PreserveCornersRectangle'), map({ X: f64(0), Y: f64(0), Width: f64(0), Height: f64(0) })], [str('fit-to-image'), bool(false)]);
     }

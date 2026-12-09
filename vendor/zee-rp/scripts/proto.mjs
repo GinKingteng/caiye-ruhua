@@ -441,10 +441,22 @@ export function buildInteractiveRp(
     try {
       let step = 0;
       for (const inp of inputs) {
-        if (inp.kind) {
-          const report = materializeNativeControlBuffer(buf, { ...inp, pageName: 'Page 1', width: inp.w, height: inp.h });
+        // 统一走控件物化器（9/11 都支持）：旧 synthesize 路径只接受 RP9，
+        // 在 11 下会抛“Native form controls require RP 9”导致整页降级成 9。
+        {
+          const rawStyle = inp.style ?? inp.inputStyle;
+          const style = rawStyle ? { ...rawStyle } : undefined;
+          let rotation;
+          if (style && 'rotation' in style) { rotation = style.rotation; delete style.rotation; }
+          const config = { kind: inp.kind || 'input', name: inp.name, x: inp.x, y: inp.y,
+            width: inp.w, height: inp.h, style, rotation,
+            placeholder: inp.placeholder, maxLength: inp.maxLength, readOnly: inp.readOnly,
+            value: inp.value, text: inp.text, checked: inp.checked, group: inp.group,
+            options: inp.options, selectedIndex: inp.selectedIndex, multiple: inp.multiple,
+            selectedIndices: inp.selectedIndices };
+          const report = materializeNativeControlBuffer(buf, { ...config, pageName: 'Page 1' });
           buf = report.file;
-          inputReports.push({ page: pageLabel, name: inp.name, kind: inp.kind, id: report.id, geometry: report.geometry });
+          inputReports.push({ page: pageLabel, name: inp.name, kind: config.kind, id: report.id, geometry: report.geometry });
           continue;
         }
         tmpWork ??= mkdtempSync(join(tmpdir(), 'proto-inputs-'));
@@ -1052,6 +1064,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             cacheDir: flags['cache-dir'] || DEFAULT_CACHE_DIR,
             backend: flags.backend,
             noInteractions: Boolean(flags['no-interactions']),
+            rpVersion: Number(flags['rp-version'] || 9),
             verbose,
           }),
           null,
