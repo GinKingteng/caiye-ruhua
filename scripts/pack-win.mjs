@@ -18,7 +18,7 @@
  * - 打完做一次结构校验，缺关键文件直接非零退出，不让 CI 拿半成品继续。
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, copyFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, basename } from 'node:path';
+import { dirname, join, relative, resolve, basename, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,14 +32,20 @@ function arg(name, fallback = '') {
 }
 
 const OUT = resolve(arg('out', join(ROOT, 'build-win', 'stage')));
-const PY_SRC = resolve(arg('python', process.env.ZEE_PY_STAGE || ''));
-const CHROME_SRC = resolve(arg('chrome', process.env.ZEE_CHROME_STAGE || ''));
+// 注意：resolve('') 会变成当前目录。空参数必须保持空串，否则会把整个仓库
+// 当成 python/chrome 目录复制进 stage，再自己复制自己（无限递归）。
+const rawPy = arg('python', process.env.ZEE_PY_STAGE || '').trim();
+const PY_SRC = rawPy ? resolve(rawPy) : '';
+const rawChrome = arg('chrome', process.env.ZEE_CHROME_STAGE || '').trim();
+const CHROME_SRC = rawChrome ? resolve(rawChrome) : '';
 
 let bytes = 0;
 let files = 0;
 const skipped = [];
 
 function copyTree(src, dst, filter) {
+  // stage 可能在仓库里面；一旦 src 包含 OUT，递归复制会自己吞自己
+  if (src === OUT || OUT.startsWith(src + sep)) return;
   const st = statSync(src);
   if (st.isDirectory()) {
     mkdirSync(dst, { recursive: true });
