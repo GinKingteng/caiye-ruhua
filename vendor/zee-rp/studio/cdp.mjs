@@ -240,7 +240,7 @@ export async function launchChrome({ headless = true, width = 1440, height = 900
   const env = (process.platform === 'linux' || process.platform === 'darwin')
     ? { ...process.env, TMPDIR: '/tmp' }
     : process.env;
-  const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: !ownedOperation, env });
+  const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: !ownedOperation, windowsHide: true, env });
   const isProcExited = () => proc.exitCode !== null || proc.signalCode !== null;
   const isProcessGroupAlive = () => {
     if (!proc.pid) return false;

@@ -1265,7 +1265,7 @@ async function uploadFile(t, signal) {
     jobId: t.id,
     // 上传路径用「设置里的默认版本」实时值（CFG），不看 AI 面板的临时选择，
     // 否则设置改成 11 之后上传仍可能带着旧面板的 9
-    rpVersion: (() => { try { return Number(CFG && CFG.rpVersion) === 11 ? 11 : 9; } catch (e) { return undefined; } })()
+    rpVersion: (() => { try { return Number(CFG && CFG.rpVersion) === 9 ? 9 : 11; } catch (e) { return undefined; } })()
   }, signal ? { signal } : undefined);
   LOG.push('posted rp=' + (r && r.rpName));
   return r;

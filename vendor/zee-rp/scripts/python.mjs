@@ -43,7 +43,7 @@ export function pythonCommand() {
   ].filter(Boolean));
   for (const command of candidates) {
     const prefix = command === 'py' ? ['-3'] : [];
-    const probe = spawnSync(command, [...prefix, '--version'], { encoding: 'utf8', timeout: 5000 });
+    const probe = spawnSync(command, [...prefix, '--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
     const version = (probe.stdout || probe.stderr || '').match(/^Python (\d+)\.(\d+)/);
     if (probe.status === 0 && version && Number(version[1]) === 3 && Number(version[2]) >= 10) {
       cached = { command, prefix };
@@ -60,5 +60,6 @@ export function pythonInvocation(args) {
 
 export function spawnPythonSync(args, options) {
   const { command, args: invocationArgs } = pythonInvocation(args);
-  return spawnSync(command, invocationArgs, options);
+  // 默认不给 Windows 开控制台窗口；调用方显式传 windowsHide:false 才放开
+  return spawnSync(command, invocationArgs, { windowsHide: true, ...options });
 }

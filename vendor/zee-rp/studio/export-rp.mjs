@@ -1731,7 +1731,7 @@ export async function exportStudioDocumentToRp(doc, { projectDir = null, outRpPa
     const bundleDir = join(workDir, 'bundle');
     const invocation = pythonInvocation([join(ROOT, 'scripts/proto.py'), 'compile', '--spec', specPath, '--out-dir', bundleDir]);
     const compileProc = await new Promise(resolveProc => {
-      const child = spawn(invocation.command, invocation.args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(invocation.command, invocation.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
       let stdout = '';

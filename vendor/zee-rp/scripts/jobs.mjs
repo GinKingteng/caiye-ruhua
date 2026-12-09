@@ -75,7 +75,7 @@ export class JobManager {
   pumpGeneration(job) {
     job.phase = job.type === 'revise-prototype' ? 'revise' : 'generate'; job.startedAt = new Date().toISOString();
     try {
-      const child = job.child = spawn(process.execPath, [GENERATOR], { detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
+      const child = job.child = spawn(process.execPath, [GENERATOR], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
       child.on('message', message => {
         if (message?.type !== 'zee-rp-progress') return;
         job.phase = message.phase;

@@ -15,7 +15,7 @@ let shaperWorker;
 let shaperBuffer;
 
 if (!isMainThread && workerData?.kind === 'studio-shaping') {
-  const child = spawn(workerData.binary, ['--stream'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(workerData.binary, ['--stream'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   const status = new Int32Array(workerData.buffer, 0, 2);
   const reply = new Uint8Array(workerData.buffer, 8);
   const finish = (line) => {
