@@ -250,12 +250,12 @@ jobs:
             'resources/server/server.mjs',
             'resources/server/vendor/zee-rp/scripts/proto.py',
             'resources/pyenv/python/python.exe',
-            'resources/pyenv/python/Lib/site-packages/PIL',
-          # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
-
+            'resources/pyenv/python/Lib/site-packages/PIL'
           )) {
             if (-not (Test-Path (Join-Path $base $p))) { throw "包里缺 $p" }
           }
+          # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
+          if (Test-Path (Join-Path $base 'resources/chrome')) { throw '包里还带着 chrome 目录' }
           Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
 
       - name: Upload package
