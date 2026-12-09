@@ -64,6 +64,8 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 
 import { basename, dirname, join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 
 const PORT = process.env.PORT || 7788;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -572,6 +574,79 @@ const rectOf = e => ({
   h: Math.max(0, Number(e.h) || 0),
 });
 
+// ───────────────────────────────────────────────────────────────
+// 六之二、M7 视觉差异（源网页 vs Axure 渲染）
+//   源页：server 导入时把收到的 HTML 落在 <OUT>/import-<stamp>.html，
+//         产物目录是 <OUT>/html-<stamp>（server.mjs:1095 / 1184）——同一个 stamp，
+//         所以从产物目录能精确找回源页，不用猜文件名。
+//   截图：visual-metrics.py 用无头 Chromium 截 1440×900 视口，再跟 01-preview.png 比 3×3 分块。
+//   算不出就写 null 并 warn，绝不填假数字。
+// ───────────────────────────────────────────────────────────────
+
+const VISUAL_PY_SITE = '/Applications/裁页入画.app/Contents/Resources/pyenv/site';
+const VISUAL_PY_CANDIDATES = [
+  process.env.VISUAL_PYTHON,
+  '/Applications/裁页入画.app/Contents/Resources/pyenv/python/bin/python3.12',
+];
+let visualPy;   // undefined=未探测；null=没找到；{bin,env}=可用
+
+/** 找一个能 import PIL 的 python（系统 python3 常常没有，内置 pyenv 里有） */
+function pickVisualPython() {
+  if (visualPy !== undefined) return visualPy;
+  for (const bin of [...VISUAL_PY_CANDIDATES, 'python3']) {
+    if (!bin) continue;
+    const env = { ...process.env };
+    if (bin.includes('/pyenv/python/') && existsSync(VISUAL_PY_SITE)) {
+      env.PYTHONPATH = [VISUAL_PY_SITE, env.PYTHONPATH].filter(Boolean).join(':');
+    }
+    const r = spawnSync(bin, ['-c', 'import PIL, PIL.Image'], { env, timeout: 10000 });
+    if (r.status === 0) { visualPy = { bin, env }; return visualPy; }
+  }
+  visualPy = null;
+  return null;
+}
+
+/** 调 visual-metrics.py，返回它那一行 JSON；失败返回 {ok:false,error} */
+function runVisualMetrics(srcHtml, previewPng, outShot) {
+  return new Promise(done => {
+    const py = pickVisualPython();
+    if (!py) {
+      return done({ ok: false, error: '找不到能 import PIL 的 python（试过 VISUAL_PYTHON / 裁页入画内置 pyenv / python3）' });
+    }
+    const args = [
+      join(ROOT, 'scripts', 'visual-metrics.py'),
+      '--source-html', srcHtml,
+      '--preview', previewPng,
+      '--shot-out', outShot,
+      '--viewport', '1440x900',
+    ];
+    const p = spawn(py.bin, args, { env: py.env, cwd: ROOT });
+    let out = '', err = '';
+    p.stdout.on('data', d => { out += d; });
+    p.stderr.on('data', d => { err += d; });
+    p.on('error', e => done({ ok: false, error: `起不来 python：${e.message}` }));
+    p.on('close', code => {
+      const line = out.trim().split('\n').filter(Boolean).pop() || '';
+      let j = null;
+      try { j = JSON.parse(line); } catch { /* 落到下面的报错 */ }
+      if (!j || typeof j !== 'object') {
+        return done({ ok: false, error: `visual-metrics 输出无法解析（exit ${code}）：${(err || out).trim().slice(-300) || '无输出'}` });
+      }
+      done(j);
+    });
+  });
+}
+
+/** 从产物目录找回源页：优先用响应里的 htmlName，其次按 html-<stamp> ↔ import-<stamp> 推导 */
+function locateSourceHtml(productDir, htmlName) {
+  if (!productDir) return null;
+  const outRoot = dirname(productDir);
+  if (htmlName && existsSync(join(outRoot, htmlName))) return join(outRoot, htmlName);
+  const m = /^html-([a-z0-9]+)$/i.exec(basename(productDir));
+  if (m && existsSync(join(outRoot, `import-${m[1]}.html`))) return join(outRoot, `import-${m[1]}.html`);
+  return null;
+}
+
 async function measure(file) {
   const abs = resolve(file);
   const expect = loadExpect(abs);
@@ -741,6 +816,41 @@ async function measure(file) {
 
   const rate = (num, den) => (den ? +(num / den).toFixed(4) : 0);
 
+  // ── M7：视觉差异（源页截图 vs Axure 渲染图）──
+  // 同一张 01-preview.png 既是「预览图」也是被比对的产物侧；源页一边必须现截。
+  let visual = null;
+  {
+    const previewPng = productDir ? join(productDir, '01-preview.png') : null;
+    const srcHtml = locateSourceHtml(productDir, d.htmlName);
+    if (!previewPng || !existsSync(previewPng)) {
+      warn(`${basename(file)}：产物目录里没有 01-preview.png，M7 视觉差异记为 null`);
+    } else if (!srcHtml) {
+      warn(`${basename(file)}：产物目录 ${productDir ? basename(productDir) : '?'} 找不到对应源页 import-*.html，M7 记为 null`);
+    } else {
+      const shotDir = join(tmpdir(), 'proto-studio-vis-shots');
+      if (!existsSync(shotDir)) mkdirSync(shotDir, { recursive: true });
+      const shotOut = join(shotDir, `${basename(productDir)}-src.png`);
+      const vr = await runVisualMetrics(srcHtml, previewPng, shotOut);
+      if (vr.ok && vr.visual) {
+        visual = {
+          mean: vr.visual.mean,
+          blocks: vr.visual.blocks,
+          blockOrder: vr.visual.blockOrder,
+          srcShot: vr.srcShot,
+          preview: vr.preview,
+          srcSize: vr.srcSize,
+          previewSize: vr.previewSize,
+          alignSize: vr.align && vr.align.size,
+          sizeMismatch: !!vr.sizeMismatch,
+          note: vr.note || '',
+        };
+        if (vr.sizeMismatch) warn(`${basename(file)}：预览图 ${vr.previewSize.join('×')} 不是视口整数倍，M7 含版面范围偏差`);
+      } else {
+        warn(`${basename(file)}：M7 视觉差异算不出（${vr.error || '未知原因'}）`);
+      }
+    }
+  }
+
   return {
     file: basename(file),
     ok: true,
@@ -786,9 +896,12 @@ async function measure(file) {
     pageSource,                                   // spec=读了产物全部页；tree=只量到第 1 页（降级）
     perPage,
     imageBreakdown: breakdown,
+    // M7 视觉差异（源页 vs Axure 渲染）：算不出时为 null，原因见 warnings
+    visual,
     // 便于人读的比例
     rates: {
       pages: pagesExpected ? `${pages}/${pagesExpected}=${(multiPageRate * 100).toFixed(1)}%` : `${pages}/?`,
+      visual: visual ? `${visual.mean}%` : '—',
     },
   };
 }
@@ -815,7 +928,8 @@ for (const f of targets) {
       `内容贴图${(r.contentRasterRatio * 100).toFixed(1)}% ` +
       `底板${(r.plateRasterRatio * 100).toFixed(1)}% ` +
       `文字${(r.textCoverage * 100).toFixed(1)}%(${r.textUnitsHit}/${r.textUnits}) ` +
-      `跳转${r.links} 耗时${(r.elapsedMs / 1000).toFixed(1)}s`
+      `跳转${r.links} M7 视觉差异${r.visual ? r.visual.mean.toFixed(1) + '%' : ' —（见 warn）'} ` +
+      `耗时${(r.elapsedMs / 1000).toFixed(1)}s`
     );
   } catch (e) {
     results.push({ file: basename(f), ok: false, error: String(e.message || e) });
@@ -831,6 +945,11 @@ if (ok.length) {
   const avg = k => +(ok.reduce((s, r) => s + (r[k] || 0), 0) / ok.length).toFixed(4);
   const sumPages = ok.reduce((s, r) => s + r.pages, 0);
   const sumPagesExpected = ok.reduce((s, r) => s + (r.pagesExpected || 0), 0);
+  // M7 只对算出来的样本求均值；算不出的（null）不参与，也不当 0 摊平
+  const withVisual = ok.filter(r => r.visual && Number.isFinite(r.visual.mean));
+  const avgVisualDiff = withVisual.length
+    ? +(withVisual.reduce((s, r) => s + r.visual.mean, 0) / withVisual.length).toFixed(1)
+    : null;
   const total = {
     files: ok.length,
     failed: results.length - ok.length,
@@ -840,12 +959,15 @@ if (ok.length) {
     avgImageAreaRatio: avg('imageAreaRatio'),
     avgTextCoverage: avg('textCoverage'),
     multiPageRate: sumPagesExpected ? `${sumPages}/${sumPagesExpected}=${(sumPages / sumPagesExpected * 100).toFixed(1)}%` : `${sumPages}/?`,
+    avgVisualDiff,                       // M7 均值，null=一个都没算出来
+    visualCount: withVisual.length,
     totalLinks: ok.reduce((s, r) => s + r.links, 0),
     totalPages: sumPages,
     textBasis: ok.every(r => r.textBasis === 'dom') ? 'dom' : 'static',
     maxElapsedMs: Math.max(...ok.map(r => r.elapsedMs || 0)),
   };
   console.log('\n  汇总  ' + JSON.stringify(total));
+  console.log(`  M7 视觉差异 ${avgVisualDiff == null ? '无可用样本' : avgVisualDiff + '%（' + withVisual.length + '/' + ok.length + ' 个样本算出）'}`);
   if (warnings.length) {
     console.log('\n  注意：');
     for (const w of warnings) console.log('  ! ' + w);

@@ -32,6 +32,10 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
 
 echo "== 5/5 同步到正式版并打包 =="
+# 发布前先清理旧实例与占用 7788 的孤儿进程：否则新 node 会因端口占用启动失败、反复重启
+pkill -9 -x ProtoStudio 2>/dev/null || true
+lsof -ti :7788 -sTCP:LISTEN 2>/dev/null | xargs -r kill -9 2>/dev/null || true
+sleep 1
 # 用户数据与安装产物不能被源码覆盖：config.json 含 API Key，history.json 是任务历史
 rsync -a --exclude 'config.json' --exclude 'history.json' --exclude 'out' --exclude 'node_modules' \
   "$DEV/Contents/Resources/server/" "$LIVE/Contents/Resources/server/"

@@ -2,10 +2,11 @@ name: Windows
 
 # 两个 job：
 #   smoke    —— 纯服务端冒烟（用 runner 自己的 node/python），历史用途，保留
-#   package  —— 组装随包资源 → 用「包里那份」python/chrome 真转一份 → 打 zip
+#   package  —— 组装随包资源 → 用「包里那份」python + 外壳自带的 Chromium 真转一份 → 打 zip
 #
-# runner 上能验的：服务能起、内置 python 能 import Pillow/jsonschema、内置 headless
-# chrome 能跑 CDP、转换能出 .rp、安装包结构完整。
+# runner 上能验的：服务能起、内置 python 能 import Pillow/jsonschema、外壳能用 CDP
+# 驱动转换、转换能出 .rp、安装包结构完整。
+# 转换不再需要随包 headless chrome：外壳（Electron）自己就是那个浏览器。
 # 验不到的（必须真机）：Electron 窗口本身、SmartScreen、装到 Program Files 后的写权限。
 
 on:
@@ -35,7 +36,7 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pillow numpy jsonschema
+          python -m pip install pillow jsonschema
 
       - name: Smoke test
         shell: pwsh
@@ -127,7 +128,7 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pillow numpy jsonschema
+          python -m pip install pillow jsonschema
 
       - name: Locate Python prefix
         shell: pwsh
@@ -137,25 +138,16 @@ jobs:
           if (-not (Test-Path (Join-Path $py 'python.exe'))) { throw "不是 CPython 安装目录: $py" }
           "PY_PREFIX=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # 与 mac 版一致：浏览器随包携带，不指望用户先装 Chrome
-      - name: Download headless Chrome
-        shell: pwsh
-        run: |
-          $ver = '131.0.6778.87'
-          $url = "https://storage.googleapis.com/chrome-for-testing-public/$ver/win64/chrome-headless-shell-win64.zip"
-          $zip = Join-Path $env:RUNNER_TEMP 'chrome-headless-shell-win64.zip'
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'chrome')
-          $dir = Join-Path $env:RUNNER_TEMP 'chrome/chrome-headless-shell-win64'
-          if (-not (Test-Path (Join-Path $dir 'chrome-headless-shell.exe'))) { throw '解压后没找到 chrome-headless-shell.exe' }
-          Get-ChildItem $dir | Select-Object -First 8 Name, Length | Format-Table
-          "CHROME_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
       - name: Assemble runtime resources
         shell: pwsh
-        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX" --chrome "$env:CHROME_DIR"
+        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX"
 
-      # 关键一步：用「包里那份」python + chrome 真转一页。
+      # 冒烟要用外壳里的 Chromium，所以先装 win/ 的依赖
+      - name: Install shell deps
+        working-directory: win
+        run: npm install --no-audit --no-fund
+
+      # 关键一步：用「包里那份」python + 外壳自带的 Chromium 真转一页。
       # runner 自己的 python 能跑不代表打进去的能跑（site-packages/路径/编码都可能不一样）。
       - name: Smoke with bundled runtime
         shell: pwsh
@@ -165,7 +157,30 @@ jobs:
           $env:PROTO_OUT = Join-Path $env:RUNNER_TEMP 'out-bundled'
           $env:PROTO_DATA = Join-Path $env:RUNNER_TEMP 'data-bundled'
           $env:ZEE_PYTHON = Join-Path $stage 'pyenv/python/python.exe'
-          $env:CHROME_BIN = Join-Path $stage 'chrome/chrome-headless-shell-win64/chrome-headless-shell.exe'
+
+          # 外壳替身：一个隐藏的 Electron 窗口，暴露 CDP。转换链路连它，包里就没有第二个浏览器。
+          $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'
+          if (-not (Test-Path $shell)) { throw "没装 electron: $shell" }
+          $shellLog = Join-Path $env:RUNNER_TEMP 'shell.log'
+          $shellProc = Start-Process -FilePath $shell `
+            -ArgumentList 'scripts/ci-electron-host.js', '--port', '9333' `
+            -WorkingDirectory $env:GITHUB_WORKSPACE `
+            -RedirectStandardOutput $shellLog -RedirectStandardError "$shellLog.err" `
+            -NoNewWindow -PassThru
+          $shellOk = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $v = Invoke-WebRequest -Uri 'http://127.0.0.1:9333/json/version' -TimeoutSec 2 -UseBasicParsing
+              if ($v.StatusCode -eq 200) { Write-Host "shell: $($v.Content)"; $shellOk = $true; break }
+            } catch { }
+          }
+          if (-not $shellOk) {
+            Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+            Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+            throw '外壳（Electron）没起来'
+          }
+          $env:CAIYE_CDP_ENDPOINT = 'http://127.0.0.1:9333'
           New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
 
           $log = Join-Path $env:RUNNER_TEMP 'bundled-srv.log'
@@ -204,12 +219,10 @@ jobs:
             Write-Host "about: $($r29.Content)"
           } finally {
             Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+            if ($shellProc) { Stop-Process -Id $shellProc.Id -Force -ErrorAction SilentlyContinue }
             Get-Process chrome-headless-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Install shell deps
-        working-directory: win
-        run: npm install --no-audit --no-fund
 
       - name: Build zip
         working-directory: win
@@ -238,7 +251,8 @@ jobs:
             'resources/server/vendor/zee-rp/scripts/proto.py',
             'resources/pyenv/python/python.exe',
             'resources/pyenv/python/Lib/site-packages/PIL',
-            'resources/chrome/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
+
           )) {
             if (-not (Test-Path (Join-Path $base $p))) { throw "包里缺 $p" }
           }

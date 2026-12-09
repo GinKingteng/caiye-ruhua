@@ -214,10 +214,10 @@ header button{-webkit-app-region:no-drag}
 }
 #notes b{font-weight:600}
 #notes.clean{display:none}
-#shotWrap{flex:1;display:flex;align-items:flex-start;justify-content:center;padding:14px 18px;min-height:0}
+#shotWrap{flex:1;display:flex;align-items:flex-start;justify-content:flex-start;padding:14px 18px;min-height:0;overflow:auto}
 #shotWrap[hidden]{display:none!important}
 #shot{
-  max-width:100%;border-radius:var(--r-md);box-shadow:0 1px 3px rgba(16,25,21,.08);
+  max-width:none;border-radius:var(--r-md);box-shadow:0 1px 3px rgba(16,25,21,.08);
   background:#fff;display:block;
 }
 #cmpBox{flex:1;display:flex;gap:8px;padding:8px 10px 10px;min-height:0}
@@ -338,7 +338,13 @@ dialog::backdrop{background:rgba(16,25,21,.34);backdrop-filter:blur(2px)}
   box-shadow:var(--sh-2);font-size:14px;font-weight:500;color:var(--brand)}
 
 /* ---------- 对比视图 ---------- */
-#cmpBar{height:40px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--bg);border-bottom:1px solid var(--line)}
+#cmpBar{height:34px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--bg);border-bottom:1px solid var(--line)}
+.hd-more{height:20px;padding:0 8px;margin-left:2px;border:1px solid var(--line);border-radius:5px;background:transparent;color:var(--muted);font-size:10.5px;cursor:pointer;flex:none}
+.hd-more:hover{color:var(--ink2);border-color:var(--line-in)}
+#notes .nt-hint{color:var(--muted);font-size:11px;cursor:pointer}
+#notes.collapsed .nt-body{display:none}
+#notes.collapsed{padding:6px 10px;margin:0 10px 6px}
+#notes .nt-body{margin-top:2px}
 .vt3{display:flex;gap:2px;background:var(--sunken);padding:2px;border-radius:7px}
 .vt3 button{padding:4px 10px;border-radius:5px;font-size:11.5px;color:var(--ink2)}
 .vt3 button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
@@ -349,13 +355,15 @@ dialog::backdrop{background:rgba(16,25,21,.34);backdrop-filter:blur(2px)}
 .btn2.sm{height:22px;padding:0 10px;font-size:11px;white-space:nowrap;flex:none;border:1px solid var(--line-in);border-radius:6px;background:var(--card)}
 .cmpsync{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink2)}
 .cmpnote{margin-left:auto;font-size:11px;color:var(--muted)}
-#htmlBox{flex:1;min-height:0;display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;margin:8px 10px 10px}
+#htmlBox{flex:1;min-height:0;display:flex;border:1px solid var(--line);border-radius:10px;overflow:auto;background:#fff;margin:8px 10px 10px}
 #htmlBox[hidden]{display:none!important}
-#htmlFrame{flex:1;border:0;width:100%;height:100%}
+#htmlFrame{flex:none;border:0;width:1440px;height:900px}
 #cmpBox{flex:1;display:flex;gap:0;min-height:0;padding:0}
-#cmpBox .pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#fff}
+#cmpBox .pane{flex:1;min-width:0;display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 #cmpBox .pane+.pane{border-left:1px solid var(--line)}
-#cmpBox .pane-hd{height:26px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:11px;color:var(--muted);background:var(--sunken)}
+#cmpBox .pane-hd{height:26px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:11px;color:var(--ink2);background:var(--sunken);border-bottom:1px solid var(--line)}
+#cmpBox .pane-hd::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--brand)}
+#cmpBox .pane:nth-child(2) .pane-hd::before{background:#2f8f6b}
 #cmpBox .pane-hd .cnt{margin-left:auto;font-variant-numeric:tabular-nums}
 #cmpBox .scroller{flex:1;overflow:auto;min-height:0}
 #cmpBox .stage{transform-origin:0 0;position:relative}
@@ -409,8 +417,11 @@ button#btnNewAi:hover{background-color:var(--brand-h);color:#fff}
 #pDetail{display:flex;flex-wrap:wrap;gap:5px 16px;margin-top:3px;font-size:11.5px;color:var(--muted)}
 #pDetail span{display:inline-flex;gap:5px;align-items:baseline}
 #pDetail i{font-style:normal;color:#A8B2AD}
-.ai-ft{display:flex;align-items:center;gap:10px}
-.ai-ft .prim{margin-left:auto;height:34px;padding:0 20px;border-radius:8px;background:var(--brand);color:#fff;font-size:13px;font-weight:500}
+.ai-ft{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ai-ft button{white-space:nowrap}
+.ai-ft #mode{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ai-ft #mode > button{white-space:nowrap}
+.ai-ft .prim{margin-left:auto;flex:0 0 auto;height:34px;padding:0 20px;border-radius:8px;background:var(--brand);color:#fff;font-size:13px;font-weight:500}
 .ai-ft .prim:hover{background:var(--brand-h)}
 .ai-ft .prim:active{background:var(--brand-a)}
 .ai-ft .prim:disabled{background:#dbeafe;color:#1e40af;opacity:1;font-weight:600;cursor:not-allowed}
@@ -536,6 +547,15 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 
 #newTabs-wrap{display:flex;justify-content:center;padding:22px 0 4px;flex:none}
 #newTabs-wrap[hidden]{display:none!important}
+
+  .engine-banner{position:fixed;left:0;right:0;top:0;z-index:9999;background:#c0392b;color:#fff;padding:9px 16px;display:flex;gap:12px;align-items:center;font-size:13px;font-family:var(--sans);box-shadow:0 2px 10px rgba(0,0,0,.2)}
+  .engine-banner[hidden]{display:none}
+  .engine-banner button{background:#fff;color:#c0392b;border:0;border-radius:8px;padding:4px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+  .engine-banner .eb-hint{opacity:.85;font-size:12px}
+  .engine-banner.busy button{opacity:.5;pointer-events:none}
+  .seg{display:inline-flex;gap:2px;background:var(--sunken);padding:2px;border-radius:7px}
+  .seg button{padding:5px 14px;border-radius:5px;font-size:12px;color:var(--ink2);background:transparent}
+  .seg button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
 </style>
 </head>
 <body>
@@ -648,6 +668,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
       <div id="mode">
         <button data-mode="html" class="on">先出网页看</button>
         <button data-mode="rp">一步出原型</button>
+        <div class="seg" id="genSeg" title="产出哪个版本的 Axure 稿"><button type="button" data-rp="9" class="on">Axure 9</button><button type="button" data-rp="11">Axure 11</button></div>
       </div>
       <span class="p-hint" id="pTime">大约 15–30 秒</span>
       <select id="aiModel" class="aimodel" title="用哪套模型生成"></select>
@@ -660,6 +681,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 <div id="done">
         <div class="hd">
           <b id="pTitle">—</b><span class="meta" id="pMeta"></span>
+          <button type="button" class="hd-more" id="btnDetail">详情</button>
           <div id="pDetail" class="pdetail" hidden></div>
           <select id="verSel" class="versel" hidden></select>
         </div>
@@ -760,10 +782,13 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
           <div class="srow">
             <div class="sdet">
               <p class="slab">文件格式</p>
-              <p class="shint">产出 Axure 9 格式。</p>
+              <p class="shint">装的是哪个版本就选哪个：Axure 9 产出的稿子 10/11 也能打开（会提示升级），Axure 11 产出的稿子 9 打不开。</p>
             </div>
             <div class="sctl">
-              <div class="fmt-box"><b>Axure 9 / 10 / 11 都能直接打开</b><br>新版第一次打开会问「是否升级到新格式」，选升级就行，原件不受影响。</div>
+              <div class="seg" id="rpSeg">
+                <button type="button" data-rp="9" class="on">Axure 9</button>
+                <button type="button" data-rp="11">Axure 11</button>
+              </div>
             </div>
           </div>
         </section>

@@ -131,13 +131,16 @@ function killJobChildren(job) {
 }
 
 // 配置与历史放哪：mac 一直写在安装目录（用户目录下的 .app 可写）；
-// Windows 装到 Program Files 时安装目录只读，所以改到 %APPDATA%\裁页入画。
+// Windows 装到 Program Files 时安装目录只读，所以改到 %LOCALAPPDATA%\裁页入画。
 // PROTO_DATA 可强制指定，测试与绿色版都靠它隔离。
 const DATA_DIR = (() => {
   const forced = process.env.PROTO_DATA;
   if (forced) { try { mkdirSync(forced, { recursive: true }); return forced; } catch {} }
   if (IS_WIN) {
-    const base = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+    // 用 Local 而不是 Roaming：配置和历史是这台机器的本地状态，
+    // 域环境里 Roaming 会被同步到别的机器，反而把别人的历史带过来。
+    const base = process.env.LOCALAPPDATA
+      || join(process.env.USERPROFILE || homedir(), 'AppData', 'Local');
     const d = join(base, '裁页入画');
     try { mkdirSync(d, { recursive: true }); return d; } catch {}
   }
@@ -531,7 +534,7 @@ function flattenRootGroups(outDir) {
   }
 }
 
-async function compileAndBuild(cfg, specPath, jobId, onStage) {
+async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride) {
   const outDir = join(OUT, jobId);
   mkdirSync(outDir, { recursive: true });
   if (onStage) onStage('compile');
@@ -553,7 +556,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage) {
   // 重新转换（再转一次 / 重新选文件 / 重试）会落到同一任务目录：先清掉旧 .rp，
   // 否则 proto.mjs 会以 "Output .rp already exists" 拒绝覆盖（用户 2026-12-09 实测发现）
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
-  const rpVersion = Number(cfg.rpVersion) === 11 ? 11 : 9;
+  const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 11 ? 11 : 9);
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
   const r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
 
@@ -728,11 +731,11 @@ async function generateHtml(cfg, userPrompt) {
 }
 
 /* 用内部 HTTP 复用 /api/import-html 的整条流水线，避免逻辑重复 */
-async function buildRpFromHtmlPage(html, titleHint, jobId) {
+async function buildRpFromHtmlPage(html, titleHint, jobId, rpVersion) {
   const r = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ html, name: titleHint || 'page.html', jobId: jobId || undefined }),
+    body: JSON.stringify({ html, name: titleHint || 'page.html', jobId: jobId || undefined, rpVersion: rpVersion || undefined }),
   });
   const data = await r.json().catch(() => ({ ok: false, error: '转换服务返回了无法解析的内容' }));
   if (!r.ok || !data.ok) throw new Error(data.error || ('转换失败 HTTP ' + r.status));
@@ -1030,6 +1033,13 @@ const server = http.createServer(async (req, res) => {
       const am = activeModel(c);
       return send(res, 200, { ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9 });
     }
+    // 用户要能「显示」自己填过的 Key（本地客户端，明文只走回环口）
+    if (req.method === 'POST' && path === '/api/model-key') {
+      const body = await readBody(req);
+      const id = String(body.id || '');
+      const m = (loadConfig().models || []).find(x => x.id === id);
+      return send(res, 200, { ok: true, key: m?.key || '' });
+    }
     if (req.method === 'POST' && path === '/api/test-model') {
       const body = await readBody(req);
       const cfg = loadConfig();
@@ -1122,7 +1132,7 @@ const server = http.createServer(async (req, res) => {
 
         const pages = [];
         if (views.length <= 1) {
-          pages.push({ name: first.summary?.title || '页面', rp1: first.rp1Text, spec: first.spec });
+          pages.push({ name: safePageName(first.summary?.title || '页面'), rp1: first.rp1Text, spec: first.spec });
         } else {
           for (let i = 0; i < views.length; i++) {
             const v = views[i];
@@ -1153,7 +1163,7 @@ const server = http.createServer(async (req, res) => {
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
-            pages.push({ name: v.name || `第 ${i + 1} 页`, rp1: r.rp1Text, spec: r.spec });
+            pages.push({ name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec });
             guard();
           }
         }
@@ -1176,7 +1186,7 @@ const server = http.createServer(async (req, res) => {
 
         const specPath = join(OUT, `import-${stamp}.rp1`);
         writeFileSync(specPath, rp1, 'utf8');
-        const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage);
+        const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage, body.rpVersion);
         // 可读名只发布一次：以前这里算了两遍，同一次转换会落「名字.rp」和「名字-2.rp」两份
         const sm = first.summary || {};
         const readableName = built.rpPath
@@ -1242,7 +1252,7 @@ const server = http.createServer(async (req, res) => {
       const t0 = Date.now();
       try {
         const html = readFileSync(f, 'utf8');
-        const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), String(body.jobId || ''));
+        const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), String(body.jobId || ''), body.rpVersion);
         return send(res, 200, { ...data, fromHtml: nm, elapsedMs: Date.now() - t0 });
       } catch (e) {
         return send(res, e.status || 500, { ok: false, error: e.message });
@@ -1288,7 +1298,10 @@ const server = http.createServer(async (req, res) => {
 
       /* 只出 HTML（第一步） */
       if (body.stage === 'html') {
+        const hJob = String(body.jobId || '').slice(0, 64);
+        if (hJob) { beginJob(hJob); stageOf(hJob, 'read'); } // 真实阶段：模型正在写网页
         const h = await generateHtml(cfg, body.prompt.trim());
+        if (hJob) stageOf(hJob, 'extract'); // 网页写完
         const title = (h.html.match(/<title[^>]*>([^<]{1,40})<\/title>/i) || [])[1] || body.prompt.trim().slice(0, 20);
         const relName = basename(h.htmlPath);
         pushHistory({
@@ -1306,17 +1319,20 @@ const server = http.createServer(async (req, res) => {
         /* 从已有 HTML 继续转 */
         const f = join(OUT, String(body.useHtml).replace(/[\/\\]/g, ''));
         if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个 HTML 已经不在了' });
-        const data = await buildRpFromHtmlPage(readFileSync(f, 'utf8'), String(body.useHtml).replace(/\.html?$/i, ''), String(body.jobId || ''));
+        const data = await buildRpFromHtmlPage(readFileSync(f, 'utf8'), String(body.useHtml).replace(/\.html?$/i, ''), String(body.jobId || ''), body.rpVersion);
         return send(res, 200, data);
       }
 
       /* 先生成 HTML，再转 Axure（第二步，用户能看到中间产物） */
+      const aiJobId = String(body.jobId || '').slice(0, 64);
+      if (aiJobId) { beginJob(aiJobId); stageOf(aiJobId, 'read'); } // 真实阶段：模型正在理解/写网页
       const h = await generateHtml(cfg, body.prompt.trim());
+      if (aiJobId) stageOf(aiJobId, 'extract'); // 网页已生成，开始拆成元件
       const relName = basename(h.htmlPath);
       if (body.htmlOnly) {
         return send(res, 200, { ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, elapsedMs: Date.now() - t0 });
       }
-      const built = await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''));
+      const built = await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''), body.rpVersion);
       const pretty = built.rpName || '';
       pushHistory({
         id: built.jobId || h.jobId, kind: 'prompt', stage: 'axure',
@@ -1548,6 +1564,16 @@ async function detectViews(htmlPath, baseOpts) {
   finally { await browser.close().catch(() => {}); }
 }
 
+// 页面名净化：emoji/零宽/控制字符会让 Axure 保存时报「Exception has been thrown by the target of an invocation」
+const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu;
+function safePageName(s, max = 60) {
+  const t = String(s == null ? '' : s)
+    .replace(EMOJI_RE, '')
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.slice(0, max) || '页面';
+}
 function collectNav(spec, pageNo) {
   const out = [];
   const walk = n => {

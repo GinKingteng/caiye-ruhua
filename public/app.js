@@ -31,9 +31,33 @@ function post(path, data, opt) {
     ...(opt || {})
   });
 }
+
+// 网络层抖动（Load failed / 连接被重置）自动重试；取消或业务错误不重试
+async function postRetry(path, data, opt, tries = 2) {
+  let lastErr = null;
+  for (let i = 0; i <= tries; i++) {
+    try { return await post(path, data, opt); }
+    catch (e) {
+      lastErr = e;
+      const msg = String((e && e.message) || e);
+      const net = /Load failed|Failed to fetch|NetworkError|network|ECONN|reset|aborted/i.test(msg);
+      if (!net || (opt && opt.signal && opt.signal.aborted) || e.canceled) throw e;
+      if (i < tries) {
+        try { toast('连接中断，正在重试（' + (i + 1) + '/' + tries + '）'); } catch (_) {}
+        await new Promise(r => setTimeout(r, 1200 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
 // 把技术错误翻译成「一句人话 + 一条能做的事」
 function explain(msg) {
   const m = String(msg || '');
+  if (/只返回了思考过程|没有返回内容|returned.*no content/i.test(m)) {
+    return { title: '模型这次没有输出页面',
+      text: '它只给了思考过程、没给页面内容。这是模型偶发行为：点重试通常就好；如果连着两次，去设置里换一个模型（比如 DeepSeek V4.1 Flash）或用 HTML 转原型。',
+      actions: ['retry', 'edit', 'tofile'] };
+  }
   if (/太长|截断|max_tokens|token/i.test(m)) {
     return { title: '这个页面太大了，一次写不完',
       text: '模型一次能写的内容有上限。把需求拆小一点，或者少写几个区块，成功率会高很多。',
@@ -128,6 +152,17 @@ function loadTasks() {
       t.err = '上次没跑完（窗口被关了）。重新拖一次文件就行。';
     }
   });
+  // 同一次生成可能同时留下客户端行与历史补行：同产物只保留最新一条
+  const seenRp = new Map();
+  TASKS = TASKS.filter(t => {
+    const k = (t.status === 'done' && t.rpName) ? ((t.kind || '') + '|' + t.rpName) : null;
+    if (!k) return true;
+    const prev = seenRp.get(k);
+    if (!prev) { seenRp.set(k, t); return true; }
+    if ((t.time || 0) > (prev.time || 0)) { seenRp.set(k, t); return false; }
+    return false;
+  });
+  if (!TASKS.some(t => t.id === CUR)) CUR = TASKS[0] ? TASKS[0].id : null;
   saveTasks();
 }
 
@@ -281,8 +316,15 @@ function selectTask(id) {
           else if (a === 'regen') {
             openAiPanel(); const ta = $('#ta');
             const _p = t.prompt || (t.source && t.source !== '网页文件' ? t.source : '') || '';
+            // 先覆盖成该任务的原文案（输入框里有残留内容也覆盖，避免拿上一个任务的文案去生成）
             if (ta && _p) ta.value = _p;
-            else { try { fetch('/api/history?q=' + encodeURIComponent(t.id)).then(r => r.json()).then(d => { const it = (d.items || []).find(x => x.id === t.id || x.jobId === t.id); if (it && it.prompt && ta) ta.value = it.prompt; }).catch(() => {}); } catch (e) {} }
+            // 再从本地历史里取一次（更准确），取到就覆盖
+            try {
+              fetch('/api/history?id=' + encodeURIComponent(t.id)).then(r => r.json()).then(d => {
+                const it = (d.items || [])[0];
+                if (it && it.prompt && ta) ta.value = it.prompt;
+              }).catch(() => {});
+            } catch (e) {}
           }
         };
       });
@@ -296,10 +338,12 @@ function selectTask(id) {
       $('#errTitle').textContent = '这次没生成成功';
       $('#errMsg').textContent = (ex.text || t.err || '原因不明') + '。可以重试，或者改一下文案重新生成。';
       $('#errActs').innerHTML = '<button class="btn2 pri" data-act="rebuild">重试生成</button>'
-        + '<button class="btn2" data-act="regen">改文案重新生成</button>';
+        + '<button class="btn2" data-act="regen">改文案重新生成</button>'
+        + '<button class="btn2" data-act="model">换模型</button>';
       $('#errActs').querySelectorAll('button').forEach(b => {
         b.onclick = () => {
           if (b.dataset.act === 'rebuild') rebuildAiFromPrompt(t);
+          else if (b.dataset.act === 'model') openSet();
           else { openAiPanel(); const ta = $('#ta'); if (ta && t.prompt) ta.value = t.prompt; }
         };
       });
@@ -383,7 +427,31 @@ function showRunPreview(t) {
   }
   box.removeAttribute('src');
   box.srcdoc = '<!doctype html><meta charset="utf-8"><body style="font:14px -apple-system;color:#8A939B;display:grid;place-items:center;height:100%;margin:0;background:#fff">' +
-    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这个页面没有留下副本，转换完就能看到原型') + '</body>';
+    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '正在从本地找这个页面的源文件…') + '</body>';
+  // 历史任务 / 续跑任务可能没带 htmlName：按任务 id 探测服务端是否还有源网页，
+  // 有就直接渲染——「进到转换页就该看见 HTML」，不能等转完（用户 2026-12-09 明确要求）
+  if (t.id) {
+    const tryNames = ['import-' + t.id + '.html', 'page-' + t.id + '.html'];
+    (async () => {
+      for (const nm of tryNames) {
+        try {
+          const r = await fetch('/api/html?name=' + encodeURIComponent(nm));
+          if (r.ok) {
+            t.htmlName = nm;
+            const txt = await r.text();
+            if (txt) {
+              if (_runPrevUrl) { try { URL.revokeObjectURL(_runPrevUrl); } catch (e) {} }
+              _runPrevUrl = URL.createObjectURL(new Blob([txt], { type: 'text/html' }));
+              box.onload = () => adaptRunPreview(box);
+              box.src = _runPrevUrl;
+              saveTasks();
+              return;
+            }
+          }
+        } catch (e) {}
+      }
+    })();
+  }
 }
 
 // 把预览页缩到栏宽：页面本身是 1440 定宽的，直接塞进 600px 只看得见左半边。
@@ -458,9 +526,10 @@ function startClock(t) {
 // 后端打点在哪就显示到哪；三次问不到就当它报不了，老实退回不确定态
 function pollProgress(t) {
   if (progTimer) { clearInterval(progTimer); progTimer = null; }
-  if (t.status !== 'running' || t.kind !== 'file') return;
+  // 刚提交时任务还是 queued，等 runQueue 拉起；这期间也要轮询，否则永远停在「可能在这几步之间」
+  if (!TASKS.includes(t) || t.id !== CUR) return;
   let miss = 0;
-  const alive = () => TASKS.includes(t) && t.status === 'running' && t.id === CUR;
+  const alive = () => TASKS.includes(t) && t.id === CUR && (t.status === 'running' || t.status === 'queued');
   const ask = async () => {
     if (!alive()) { clearInterval(progTimer); progTimer = null; return; }
     try {
@@ -632,7 +701,12 @@ function _renderDoneBody(t) {
     if (t.previewName) rows.push(['目录', t.previewName]);
     if (t.versions && t.versions.length > 1) rows.push(['历史版本', t.versions.length + ' 个']);
     det.innerHTML = rows.map(([k, v]) => `<span><i>${esc(k)}</i>${esc(String(v))}</span>`).join('');
-    det.hidden = rows.length === 0;
+    det.hidden = true;   // 元信息收进「详情」，默认不占高度
+    const _bd = $s('#btnDetail');
+    if (rows.length) {
+      _bd.textContent = '详情';
+      _bd.onclick = () => { det.hidden = !det.hidden; _bd.textContent = det.hidden ? '详情' : '收起'; };
+    } else { _bd.hidden = true; }
   }
   const _fm = $s('#fMeta'); if (_fm) _fm.textContent = (t.rpName || '') + (t.rpSize ? ' · ' + Math.round(t.rpSize / 1024) + ' KB' : '');
 
@@ -644,8 +718,11 @@ function _renderDoneBody(t) {
   if (!t.previewData && !t.previewName && !t.preview) tips.push('这条没有预览图，但仍可以用 Axure 打开。');
   tips.push('图表、图标、复杂阴影可能被近似处理，细节请在 Axure 里核对。');
   if (tips.length) {
-    notes.className = '';
-    notes.innerHTML = '<b>值得看一下</b><br>' + tips.map(x => '· ' + esc(x)).join('<br>');
+    notes.className = 'collapsed';
+    notes.innerHTML = '<b>值得看一下</b> <span class="nt-hint">' + tips.length + ' 条说明，点开看</span>'
+      + '<div class="nt-body">' + tips.map(x => '· ' + esc(x)).join('<br>') + '</div>';
+    const _nt = $s('#notes');
+    _nt.onclick = () => { _nt.classList.toggle('collapsed'); _nt.querySelector('.nt-hint').textContent = _nt.classList.contains('collapsed') ? tips.length + ' 条说明，点开看' : '收起'; };
   } else notes.className = 'clean';
 
   // 预览（上传任务没有 preview 字段时按 id 回退，否则结果图是空白）
@@ -736,7 +813,7 @@ async function loadCompare() {
     $('#cmpRCnt').textContent = '';
     $('#cmpNote').textContent = hasRp ? '' : '还没转';
   }
-  fitWidth();
+  applyZoom(); // 默认 100%：内容超出时各视图出现滚动条，不再自动缩到窗口
 }
 
 // 转原型失败后重试：直接用已生成的网页，不再让模型重新生成
@@ -964,7 +1041,7 @@ function initCompareEvents() {
   let rz = 0;
   window.addEventListener('resize', () => {
     clearTimeout(rz);
-    rz = setTimeout(() => { if (!$('#cmpBox')?.hidden) fitWidth(); }, 90);
+    rz = setTimeout(() => { if (!$('#cmpBox')?.hidden) applyZoom(); }, 90);
   });
 }
 
@@ -1064,12 +1141,13 @@ async function runQueue() {
   try {
     let r;
     if (next.kind === 'prompt') {
-      r = await post('/api/generate', {
+      r = await postRetry('/api/generate', {
         prompt: next._prompt,
         mode: next._mode || 'html',
+        rpVersion: (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on ? Number(on.dataset.rp) === 11 ? 11 : 9 : undefined; })(),
         jobId: next.id,
         stage: (next._mode || 'html') === 'html' ? 'html' : undefined
-      }, { signal });
+      }, { signal }, 2);
     } else {
       // 再转一次/重转：页面刷新后 _html 已不在内存，从服务端取回上次保存的网页
       if (!next._html && next.htmlName) {
@@ -1155,7 +1233,9 @@ async function uploadFile(t, signal) {
   const r = await post('/api/import-html', {
     html: t._html,
     name: t.title || 'page.html',
-    jobId: t.id
+    jobId: t.id,
+    // 版本必须显式带上：不带就回落到设置里的默认值，容易造成「设置选了 11 还是出 9」
+    rpVersion: (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on ? (Number(on.dataset.rp) === 11 ? 11 : 9) : undefined; })()
   }, signal ? { signal } : undefined);
   LOG.push('posted rp=' + (r && r.rpName));
   return r;
@@ -1211,6 +1291,11 @@ function mergeServerHistory() {
         const id = String(it.id || '').toLowerCase();
         if (!id) continue;
         if (TASKS.some(t => String(t.id).toLowerCase() === id)) continue;
+        // 同一次生成的客户端行与历史行 id 可能不同：按产物名/网页名去重
+        const rpKey = String(it.rpName || '').trim();
+        const pvKey = String(it.htmlName || '').trim();
+        if (rpKey && TASKS.some(t => String(t.rpName || '').trim() === rpKey)) continue;
+        if (pvKey && TASKS.some(t => String(t.htmlName || '').trim() === pvKey && t.status === 'done')) continue;
         const kind = it.kind === 'prompt' ? 'prompt' : 'html';
         TASKS.push({
           id,
@@ -1312,6 +1397,10 @@ function openAiPanel() {
   if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === 'ai'));
   renderTasks();
   updateAiNote();
+  { const seg = $s('#genSeg'); if (seg) api('/api/config').then(c => {
+    const v = Number(c && c.rpVersion) === 11 ? '11' : '9';
+    [...seg.children].forEach(b => b.classList.toggle('on', b.dataset.rp === v));
+  }).catch(() => {}); }
   setTimeout(() => { const t = $('#ta'); if (t) t.focus(); }, 60);
 }
 function openFilePicker() {
@@ -1357,7 +1446,7 @@ function submitPrompt() {
   const title = v.slice(0, 22).replace(/[。，,.、]/g, ' ').trim() || 'AI 生成';
   const t = newTask('prompt', title);
   t._prompt = v;
-  t._mode = MODE;
+  t._mode = MODE === 'rp' ? 'axure' : MODE;
   CUR = t.id;
   saveTasks();
   try { renderTasks(); } catch (e) { console.warn('[renderTasks]', e); }
@@ -1387,7 +1476,31 @@ async function refreshLive() {
   } catch (e) {
     $('#dot').className = 'bad';
     $('#liveText').textContent = '服务没起来';
+    showEngineBanner(true);
   }
+}
+
+// 本地引擎断开：把「假死」变成可解释的状态，并给一个重试入口
+function showEngineBanner(on) {
+  let el = $('#engineBanner');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'engineBanner';
+    el.className = 'engine-banner';
+    el.innerHTML = '<span>本地引擎没有响应，页面会暂时用不了。</span>' +
+      '<button type="button" id="engineRetry">重试连接</button>' +
+      '<span class="eb-hint">如果一直连不上：完全退出 裁页入画 再打开。</span>';
+    document.body.appendChild(el);
+    document.getElementById('engineRetry').onclick = () => {
+      el.classList.add('busy');
+      refreshLive().then(() => el.classList.remove('busy')).catch(() => el.classList.remove('busy'));
+    };
+  }
+  el.hidden = !on;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', () => { showEngineBanner(false); });
 }
 
 /* ---------- 设置 / 关于 / 日志 ---------- */
@@ -1399,7 +1512,7 @@ function markDirty() {
 
 // 常见服务商的默认配置。选一个就把地址和模型填好，用户只需要粘 Key。
 const PROVIDERS = [
-  { id: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'deepseek', name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
   { id: 'qwen', name: '阿里通义千问', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
   { id: 'zhipu', name: '智谱 GLM', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
   { id: 'kimi', name: '月之暗面 Kimi', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-32k' },
@@ -1470,7 +1583,7 @@ function renderModels() {
       ACTIVE_MODEL = m.id; markDirty(); renderModels();
     };
     card.querySelectorAll('[data-act]').forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const act = btn.dataset.act;
         if (act === 'test') { testModel(m.id); }
         else if (act === 'use') { ACTIVE_MODEL = m.id; markDirty(); renderModels(); }
@@ -1481,6 +1594,13 @@ function renderModels() {
           const show = inp.type === 'password';
           inp.type = show ? 'text' : 'password';
           btn.textContent = show ? '隐藏' : '显示';
+          // 列表里的 Key 是打码的：点「显示」时向本地服务要一次明文，才能真的看到
+          if (show && /^••••/.test(inp.value)) {
+            try {
+              const r = await post('/api/model-key', { id: m.id });
+              if (r && r.key) inp.value = r.key;
+            } catch (e) { /* 忽略 */ }
+          }
         }
         else if (act === 'del') {
           // 按卡片上的 data-mid 精确删，别用重渲染后可能错位的下标
@@ -1524,8 +1644,9 @@ function renderModels() {
 
 function addModel() {
   const id = 'm-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  MODELS.push({ id, name: '新模型', provider: 'deepseek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: '' });
-  if (!ACTIVE_MODEL) ACTIVE_MODEL = id;
+  MODELS.push({ id, name: '新模型', provider: 'deepseek', base: 'https://api.deepseek.com/v1', model: 'deepseek-flash', key: '' });
+  // 新加的模型不抢「正在用」：只有原本一个模型都没有时才设成当前
+  if (!ACTIVE_MODEL && MODELS.length === 1) ACTIVE_MODEL = id;
   markDirty();
   renderModels();
   const cards = $$('#modelList .mcard');
@@ -1605,10 +1726,11 @@ async function loadSetAbout() {
   if (!box) return;
   try {
     const a = await api('/api/about');
+    const localFailed = TASKS.filter(t => t.status === 'failed' && t.id).length;
     box.innerHTML = `
       <div class="kv"><span>版本</span><span>${esc(a.version || '—')}</span></div>
       <div class="kv"><span>产物目录</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
-      <div class="kv"><span>累计生成</span><span>${a.total || 0} 条（成功 ${a.done || 0}，失败 ${a.failed || 0}）</span></div>
+      <div class="kv"><span>累计生成</span><span>${(a.total || 0) + localFailed} 条（成功 ${a.done || 0}，失败 ${(a.failed || 0) + localFailed}）</span></div>
       <div class="kv"><span>最早记录</span><span>${a.since ? new Date(a.since).toLocaleString('zh-CN', { hour12: false }) : '—'}</span></div>`;
   } catch (e) {
     box.innerHTML = `<div class="kv"><span>读取失败</span><span>${esc(friendly(e.message))}</span></div>`;
@@ -1619,6 +1741,8 @@ async function openSet() {
   setSec('model');
   try {
     const c = await api('/api/config');
+    const _rp = Number(c.rpVersion) === 11 ? '11' : '9';
+    $$('#rpSeg button').forEach(b => b.classList.toggle('on', b.dataset.rp === _rp));
     MODELS = Array.isArray(c.models) ? JSON.parse(JSON.stringify(c.models)) : [];
     ACTIVE_MODEL = c.activeModelId || MODELS[0]?.id || '';
     renderModels();
@@ -1650,7 +1774,9 @@ async function applyOutDir(dir) {
   }
 }
 async function saveSet() {
-  const body = { models: MODELS, activeModelId: ACTIVE_MODEL };
+  const rpBtn = $$('#rpSeg button').find(b => b.classList.contains('on'));
+  const _genRp = (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on && Number(on.dataset.rp) === 11 ? 11 : 9; })();
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp };
   try {
     await post('/api/config', body);
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
@@ -1788,7 +1914,8 @@ function bind() {
   $s('#ta').oninput = () => { const g = $('#btnAiGo'); if (g) g.disabled = false; };
 
   $$('#mode button').forEach(b => b.onclick = () => {
-    MODE = b.dataset.mode;
+    // 按钮值是 html/rp，接口认 html/axure
+    MODE = b.dataset.mode === 'rp' ? 'axure' : 'html';
     $$('#mode button').forEach(x => x.classList.toggle('on', x === b));
   });
 
@@ -1876,6 +2003,7 @@ function bind() {
     if (el) { el.addEventListener('input', () => markDirty()); el.addEventListener('change', () => markDirty()); }
   });
   $s('#btnAddModel').onclick = () => addModel();
+  $$('#rpSeg button').forEach(b => { b.onclick = () => { $$('#rpSeg button').forEach(x => x.classList.remove('on')); b.classList.add('on'); markDirty(); }; });
   $s('#btnTestModel').onclick = async () => {
     const out = $('#modelTestOut');
     const cur = MODELS.find(m => m.id === ACTIVE_MODEL);
@@ -1906,6 +2034,8 @@ function bind() {
       // 这个接口只回「当前模型」的一小段，不能整段覆盖 CFG（会把 models 冲掉，下拉变「还没配模型」）
       CFG = { ...(CFG || {}), ...(c || {}), activeModelId: id };
       fillAiModels(id);
+      // 底栏的模型名要立刻跟着变，不能等刷新
+      try { await refreshLive(); } catch (e) {}
     } catch (err) { /* 静默，下次生成还会问一次 */ }
   };
   $s('#btnTheme').onclick = toggleTheme;

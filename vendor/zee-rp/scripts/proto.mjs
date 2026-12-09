@@ -425,7 +425,7 @@ export function buildInteractiveRp(
   const nativeCache = backend === 'native' && buildCacheRoot && Object.keys(pageCompileKeys).length
     ? cacheDirectory(buildCacheRoot, 'native') : null;
   const flatProject = backend === 'native' && !nativeCache && supportsFlatNativeProject(plan, pagesList)
-    ? openFlatNativeProject() : null;
+    ? openFlatNativeProject(rpVersion) : null;
   let cacheSalt;
   if (nativeCache) {
     const template = readBlankTemplate(9);

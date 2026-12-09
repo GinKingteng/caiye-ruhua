@@ -20,8 +20,8 @@ export function supportsFlatNativeProject(plan, pages) {
       && !page.nativeStyles?.length && !page.masters?.length);
 }
 
-export function openFlatNativeProject() {
-  const template = readBlankTemplate(9).buffer;
+export function openFlatNativeProject(version = 9) {
+  const template = readBlankTemplate(version).buffer;
   const records = readRecords(template);
   const document = records.find(record => record.className === 'Axure:DesignDocument');
   const sourcePages = records.filter(record => record.className === 'Axure:Page');

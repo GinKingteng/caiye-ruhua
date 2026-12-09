@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var pollTimer: Timer?
     var pollCount = 0
     var isShuttingDown = false
+    var serverPipe: Pipe?
+    var engineLog: FileHandle?
+    var restartMarks: [Date] = []
     // 前端（app.js）每次任务状态变化都会用 taskState 消息把「在跑几个」推过来。
     // 关窗前必须同步知道这个数，所以走消息回调缓存，而不是在 terminate 里等 evaluateJavaScript。
     var runningTasks = 0
@@ -131,7 +134,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationWillTerminate(_ note: Notification) {
         isShuttingDown = true
         pollTimer?.invalidate()
-        if let s = server, s.isRunning { s.terminate() }
+        if let s = server, s.isRunning {
+            s.terminationHandler = nil   // 退出流程里绝不触发自动重启
+            s.terminate()
+        }
+        serverPipe?.fileHandleForReading.readabilityHandler = nil
+        engineLog?.closeFile()
+        engineLog = nil
     }
 
     // MARK: - UI
@@ -248,22 +257,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
+        p.terminationHandler = { [weak self] proc in self?.engineExited(proc) }
 
         do {
             try p.run()
             server = p
-            // 日志落盘，便于排查
+            // 日志落盘（追加，不覆盖历史），便于排查
             let logURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("proto-studio.log")
-            FileManager.default.createFile(atPath: logURL.path, contents: nil)
-            if let h = try? FileHandle(forWritingTo: logURL) {
+            if engineLog == nil {
+                if !FileManager.default.fileExists(atPath: logURL.path) {
+                    FileManager.default.createFile(atPath: logURL.path, contents: nil)
+                }
+                engineLog = try? FileHandle(forWritingTo: logURL)
+                engineLog?.seekToEndOfFile()
+            }
+            if let h = engineLog {
                 pipe.fileHandleForReading.readabilityHandler = { fh in
                     let d = fh.availableData
-                    if !d.isEmpty { h.write(d) }
+                    if !d.isEmpty { h.seekToEndOfFile(); h.write(d) }
                 }
             }
         } catch {
             showError("启动本地引擎失败", error.localizedDescription)
         }
+    }
+
+    // 引擎意外退出：限流重启并等就绪（退出流程不触发）
+    func engineExited(_ proc: Process) {
+        let code = proc.terminationStatus
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.server = nil
+            self.serverPipe?.fileHandleForReading.readabilityHandler = nil
+            self.serverPipe = nil
+            if self.isShuttingDown { return }
+            self.diag("engine exited code=\(code)")
+            if let h = self.engineLog {
+                h.seekToEndOfFile()
+                h.write(("engine exited code=\(code)\n").data(using: .utf8)!)
+            }
+            let now = Date()
+            self.restartMarks = self.restartMarks.filter { now.timeIntervalSince($0) < 60 }
+            guard self.restartMarks.count < 3 else {
+                self.showError("本地引擎反复退出", "1 分钟内退出 3 次，已暂停自动重启。\n日志：\(NSTemporaryDirectory())proto-studio.log")
+                return
+            }
+            self.restartMarks.append(now)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                self.startServer()
+                self.waitEngineHealthy(tries: 0)
+            }
+        }
+    }
+
+    // 重启后等轻量 ready 探针（不用 /api/doctor，它会拉起 python）
+    func waitEngineHealthy(tries: Int) {
+        if isShuttingDown { return }
+        var req = URLRequest(url: URL(string: "\(kBase)/api/health")!)
+        req.timeoutInterval = 1.0
+        URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async {
+                guard let self, !self.isShuttingDown else { return }
+                if ok {
+                    self.engineResumed()
+                } else if tries < 40 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.waitEngineHealthy(tries: tries + 1) }
+                } else {
+                    self.showError("本地引擎重启失败", "请完全退出后重开。日志：\(NSTemporaryDirectory())proto-studio.log")
+                }
+            }
+        }.resume()
+    }
+
+    // 页面本来就来自本服务时不重载，刷新/轮询会自然接上
+    func engineResumed() {
+        let u = webView.url?.absoluteString ?? ""
+        if !u.hasPrefix(kBase) {
+            webView.load(URLRequest(url: URL(string: kBase)!))
+        }
+        self.diag("engine resumed")
     }
 
     func defaultServerDir() -> String {
