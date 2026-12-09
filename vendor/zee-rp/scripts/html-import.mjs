@@ -706,7 +706,32 @@ async function extractInBrowserDom() {
       }
       if (tag === 'SVG') {
         const vec = svgToPaths(el);
-        if (vec) return { ...base, kind: 'vector', ...vec };
+        if (vec) {
+          const vecNode = { ...base, kind: 'vector', ...vec };
+          // SVG 里的 <text>（典型：坐标轴标签 "0:00"）不能被 vector 吞掉，
+          // 单独生成文字节点随 vector 一起返回。
+          const tNodes = [];
+          for (const t of el.querySelectorAll('text')) {
+            const txt = (t.textContent || '').trim();
+            if (!txt) continue;
+            const tb = t.getBoundingClientRect();
+            if (tb.width < 1 || tb.height < 1) continue;
+            const tcs = getComputedStyle(t);
+            const tfill = toHex(tcs.fill || t.getAttribute('fill') || 'rgb(17,24,39)');
+            tNodes.push({
+              domId: null, nav: null, tag: 'SPAN', kind: 'label',
+              absX: Math.round(tb.left + sx), absY: Math.round(tb.top + sy),
+              x: tb.left - rect.left, y: tb.top - rect.top,
+              w: Math.ceil(tb.width), h: Math.ceil(tb.height),
+              text: txt,
+              color: tfill,
+              fontSize: Math.round(parseFloat(tcs.fontSize) || 12),
+              fontWeight: parseInt(tcs.fontWeight, 10) || 400,
+              textPaddingX: 0,
+            });
+          }
+          return tNodes.length ? [vecNode, ...tNodes] : vecNode;
+        }
         const dataUrl = await svgToDataUrl(el);
         return { ...base, kind: 'image', dataUrl, isSvg: true };
       }
@@ -884,7 +909,8 @@ async function extractInBrowserDom() {
       const children = [];
       for (const ch of el.children) {
         const parsed = await walk(ch, depth + 1);
-        if (parsed) children.push(parsed);
+        if (Array.isArray(parsed)) children.push(...parsed.filter(Boolean));
+        else if (parsed) children.push(parsed);
       }
       // 容器自己带着裸文字（典型：<a><svg/>工作台</a>）时补一个文字节点，避免文字整体丢失
       if (children.length > 0 && hasOwnText(el)) {
@@ -1625,7 +1651,13 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
       const blur = Number(sh.blur) || 0;
       const dy = Math.abs(Number(sh.y) || 0);
       const al = sh.opacity === undefined ? 1 : Number(sh.opacity);
-      return !(blur <= 6 && dy <= 2 && al <= 0.12);
+      const spread = Number(sh.spread) || 0;
+      // 淡阴影三档判据：①贴身细影 ②大半径但极淡 ③负 spread（收缩，几乎看不见）。
+      // 命中就算「不值得为它整块栅格化」——1176×319 的表格容器变成一张位图，
+      // 可编辑性损失远大于那点视觉。
+      if (blur <= 6 && dy <= 2 && al <= 0.12) return false;
+      if (al <= 0.14 && blur <= 32 && spread <= -6) return false;
+      return true;
     });
     if (strong.length) out.shadow = strong;
   }

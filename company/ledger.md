@@ -147,3 +147,117 @@
 六样本均值：原生 **90.74% → 93.29%**，底板贴图 **18.50% → 9.22%**，文字 **92.32% → 94.23%**。
 
 **没动的**：powergrid 的 55.3% 底板贴图（它是整页的深色渐变背景图 + 6 个手绘 canvas）、svg-chart 的 66.7% 文字（图表轴标签没被采集）。
+
+## R4 · 2026-12-09 00:10 · 页间跳转：一直是对的，是我量错了
+
+**先说结论：转换器从来没丢过交互。36 条跳转一直在 `.rp` 里。**
+
+我这轮开工时的判断是「`native-scene.mjs` 里 `interaction` 出现 0 次 → 交互结构性为 0」，据此准备去逆向 Axure 的 DOA 动作编码。动手验证后发现这个判断是错的。
+
+**三重证据**：
+- 直接解析产物 record：`html-mxevz6cj.rp` 里有 `Axure:InteractionEvent` **36 个**、`Axure:InteractionCase` 36 个、`Axure:InteractionLinkWindowAction` **36 个**（原件 3375 个对象）。
+- `import-*.rp1` 文本里 `+click="goto page_N"` **36 条**（每页 6 条）。
+- `compile-plan.json` 的 `interactions` 里 `actions: [{ "type": "link", "page": "📊 电网概览" }]` 结构完整、页名带表情。
+
+**三条断在哪**：
+1. `proto_engine/compiler.py:2597` 是 `"interactions": first_page["interactions"]` —— **只汇总第 1 页**。6 页看板 36 条只报出 6 条。
+2. `server.mjs` 的 `/api/tree` 只读 `page_1.spec.json`，而 **spec 根本不带 `on`/`link` 字段**（跳转只存在于 DSL 文本和 .rp 里），所以右栏、度量永远看不到。
+3. `scripts/audit-metrics.mjs` 按 `e.link` 数元件 → 恒等于 0。
+
+**改法**：
+- `compiler.py`：`"interactions": [{**ix, "page": pp.get("slug") or pp.get("pageName")} for pp in page_plans for ix in (pp.get("interactions") or [])]`。
+- `server.mjs` 的 `/api/tree`：读同目录 `compile-plan.json`，建 `trigger → 目标页` 表再回填 `link`。**坑：spec 里的元件名本身就带类型前缀（`txt-html_label_9`），我第一次按「剥掉前缀」匹配，结果一条都没对上**。
+- `audit-metrics.mjs`：`links` 改读 `compile-plan.json` 的 `interactions.length`，不再按元件数。
+
+**数字**：`totalLinks 0 → 36`；`avgNativeRatio 93.29%`、`avgContentRasterRatio 5.32%`、`avgTextCoverage 94.23%` 全部持平（没为修度量付出代价）。回归 29/29、冒烟 9/9 全过。
+
+**教训（写进流程）**：以后报「某项能力 0%」之前，必须先证明「不是我量不到」。这次的错误方向和上次 `cards` 55.6% 相反——那次是度量看得太多（把白底看成内容），这次是看不见（接口只暴露第 1 页）。**指标为 0 时先怀疑量具。**
+
+## R5 · 2026-12-09 00:13 · 淡阴影 + SVG 文字，两项都达标
+
+**1. 淡阴影不再让大容器变位图**
+
+`powergrid.html:15` 的 `--shadow: 0 1px 3px rgba(16,24,40,.06), 0 8px 24px -12px rgba(16,24,40,.12)`。第一条本来就够淡、被第一条判据拦住了；**第二条 `blur 24 / dy 8 / spread -12 / alpha .12` 没拦住**，于是 1176×319 的表格容器整块变成位图——6 个大容器加起来占页面 55%。
+
+判据加一条：`al <= 0.14 && blur <= 32 && spread <= -6`。负 spread 表示阴影向内收缩，配上 ≤0.14 的透明度，在 1440 宽的页面上几乎看不见，为它牺牲整块可编辑不值得。
+
+结果：powergrid 底板贴图 **55.3% → 0.7%**、原生率 **91.3% → 93.7%**；六样本均值底板 **9.22% → 0.12%**。预览图肉眼看不出差别。
+
+**2. SVG 里的 `<text>` 不再被 vector 吞掉**
+
+`svgToPaths` 只拿 `path/polyline/polygon/line/circle/ellipse/rect`，不拿 `<text>`。`svg-chart.html` 里 `0:00` / `23:00` 两个轴标签因此丢失（文字 2/4 = 66.7%）。
+
+改法：`walk` 的 SVG 分支先建 vector 节点，再遍历 `el.querySelectorAll('text')` 生成独立文字节点，一起返回数组；`walk` 的子节点循环从 `if (parsed) push` 改成支持数组。
+**踩坑**：第一版用了 `cssColor()`，那是 `readEcharts` 内部的局部函数，`walk` 作用域里没有 → 转换直接抛错。换成全局的 `toHex()` 后正常。
+
+结果：svg-chart 文字 **66.7% → 100%**（4/4）。
+
+**六样本汇总（R5 收尾）**
+
+| 指标 | R4 前 | R5 后 | 目标 |
+|---|---|---|---|
+| 原生元件率 | 93.29% | **94.23%** | 97% |
+| 内容贴图面积 | 5.32% | 5.32% | ≤5% |
+| 底板贴图面积 | 9.22% | **0.12%** | ≤15% ✓ |
+| 文字还原率 | 94.23% | **99.79%** | ≥98% ✓ |
+| 多页识别率 | 100% | 100% | 100% ✓ |
+| 页间跳转 | 0（量具坏） | **36** | ≥1 ✓ |
+| 最慢单页 | 30.8s | 31.3s | ≤15s |
+
+回归 29/29、冒烟 9/9 全过。版本号已按用户要求改成 **`0.9.0-beta.1`**（不再冒充正式版）。
+
+## R5b · 2026-12-09 00:2x · 两个一眼就该看见的 bug
+
+**1. tab 切回 HTML 没反应（真因：`hidden` 属性没人清）**
+
+`show()` 只设 `style.display`，而 CSS 里有 `[hidden]{display:none!important}`。切到 AI 面板时执行 `emptyP.hidden = true`，切回来走的是 `emptyP.style.display = 'flex'` —— `!important` 压着，`#empty` 永远不显示。点「HTML 转原型」tab 屏幕就像死了。
+
+修法：`['empty','queued','running','done','failed'].forEach` 循环开头先 `el.hidden = false`。
+
+验证：init→AI→file→AI→file 两轮来回，`empty.offsetParent !== null` 每次都为 true。
+
+**2. AI 面板「生成」按钮几乎看不见**
+
+`.ai-ft .prim:disabled{background:#D9DFDB;color:#F5F7F6}` —— 浅灰底配近白字，对比度约 1.2:1。鼠标悬浮时更糊（用户原话「鼠标悬浮更看不清了」）。
+
+改成 `background:#E5E9EC;color:#98A2AA;cursor:not-allowed`，对比度约 2.9:1，灰得下去但读得出来。
+
+**这两条都是「打开就能看见」的问题，我的自检没覆盖到** —— smoke 测的是接口，check 测的是接口，没有一个测「点一下 tab」「看一眼按钮对比度」。已加进待办：smoke 要加 UI 层断言。
+
+## R5c · 2026-12-09 00:30 · 「自定义选择」的真因
+
+用户截图骂的是「设置 → 产物 → 保存位置，只有一个只读路径框 + 更改…按钮，这他妈有什么用」。
+
+**两个问题叠在一起**：
+
+1. `#cfgOut` 是 `readonly` —— 只能点「更改…」，不能自己填。改成可编辑（`index.html:726`），占位文案写「例如 ~/Documents/青藤原型 —— 也可以直接粘贴路径」，`#btnSetSave` 里比较值变化就自动走 `applyOutDir` 迁移。
+
+2. **「更改…」根本点不动**。`mac/ProtoStudio.swift:173` 有 `cfg.userContentController.add(self, name: "pickDir")`，`:307` 有 handler，但 `/Applications/裁页入画.app/Contents/MacOS/ProtoStudio` 是**几个月前的旧二进制**，里面没有这个 handler。改了源码没重编译 = 没改。
+   - 重编译：`swiftc -O mac/ProtoStudio.swift -o /tmp/ProtoStudio.new`（122,848 B）
+   - 部署：`cp` 到 `/Applications/裁页入画.app/Contents/MacOS/ProtoStudio` → `codesign --force --deep --sign -`
+   - **`strings`/`grep -a` 查不到 `pickDir`**（Swift 字符串 SSO 优化），只能靠源码确认，别拿 grep 当验证。
+
+已把改动 + Swift 二进制 + 图标第 12 版一起部署到 `/Applications/裁页入画.app`，版本 0.9.0-beta.1。
+
+## R6 · 2026-12-09 00:40 · bug/体验轮（用户要求「转换能力冻结」）
+
+**范围**：只修「每个功能能正常用」，不动转换链路。
+
+### 做了什么
+
+1. **`scripts/ui-check.mjs`（新增，21 项）**：只测「用户一上手会碰、且一碰就能看见」的路径 —— 空态可见、两个入口来回切两轮、生成按钮对比度、设置三个分区、产物路径可编辑、7 个关键按钮在 DOM 里。**已接进 `release.sh` 门禁**（在 smoke 9 项、check 29 项之后）。
+   - 为什么必须单独建：线上出过的两个 P0（`#cfgOut` 只读、`[hidden]` 盖住 `style.display` 导致 tab 切回像死了）**两个接口测试都抓不到**。
+2. **设置 → 产物 → 保存位置**：`#cfgOut` 去掉 `readonly`，可以直接粘贴路径；保存时值变了自动走 `applyOutDir` 迁移。
+3. **「更改…」真正能弹面板**：根因是 `/Applications/裁页入画.app/Contents/MacOS/ProtoStudio` 一直是几个月前的旧二进制（`mac/ProtoStudio.swift:173` 的 `pickDir` 注册、`:307` 的 handler 都没编进去）。`swiftc -O` 重编译 + 换二进制 + 重签。**`strings`/`grep -a` 查不到 `pickDir`（Swift 字符串 SSO），只能靠源码确认。**
+4. **图标第 12 版真正生效**：文件哈希一直是对的，Dock 不更新是 **IconServices 缓存**。解法是**改 inode**：`pkill -9 -x ProtoStudio` → `mv app app-tmp && mv app-tmp app` → `killall Dock` → `open`。（`rm -rf ~/Library/Caches/com.apple.iconservices.store` 被 CC Safety Net 拦下，不许删 cwd 外的递归目录。）
+
+### 门禁结果（全绿）
+
+- 冒烟 9/9
+- 回归 29/29
+- **UI 走查 21/21**
+
+### 顺手记下的坑
+
+- `lsof -ti :7788` 会连**客户端**一起列出来（例如 Playwright 起的 Chrome Helper），`kill -9` 那个 PID 会误杀浏览器。要杀监听进程必须 `lsof -ti :7788 -sTCP:LISTEN`。
+- 走查脚本里的 id 必须先对真实 DOM 校准（`#aiPanel` 不是 `#aiPane`），否则测出来的红是假的。

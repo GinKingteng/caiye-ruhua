@@ -1,12 +1,12 @@
 name: Windows
 
-# 目的：在没有 Mac 的情况下验证 Windows 分支还能不能跑通。
-# runner 上能验的：服务能起、本地转换能出 .rp、中文字体找得到、产物文件头正确。
-# 验不到的（必须真机）：WebView2 壳、Chrome 是否闪控制台窗、装到 Program Files 后的写权限、
-# SmartScreen 拦截、字体回退后的实际观感。
+# 两个 job：
+#   smoke    —— 纯服务端冒烟（用 runner 自己的 node/python），历史用途，保留
+#   package  —— 组装随包资源 → 用「包里那份」python/chrome 真转一份 → 打 zip
 #
-# 注意：GitHub Actions 每个 step 是独立进程，Start-Process 起的服务在 step 结束时会被回收，
-# 所以「起服务 + 调接口」必须写在同一个 step 里。
+# runner 上能验的：服务能起、内置 python 能 import Pillow/jsonschema、内置 headless
+# chrome 能跑 CDP、转换能出 .rp、安装包结构完整。
+# 验不到的（必须真机）：Electron 窗口本身、SmartScreen、装到 Program Files 后的写权限。
 
 on:
   push:
@@ -102,4 +102,154 @@ jobs:
           path: |
             server.log
             server.err
+          if-no-files-found: ignore
+
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 装的包会留在该解释器目录里，随后整目录复制进安装包
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow numpy jsonschema
+
+      - name: Locate Python prefix
+        shell: pwsh
+        run: |
+          $py = (python -c "import sys; print(sys.prefix)").Trim()
+          Write-Host "python prefix = $py"
+          if (-not (Test-Path (Join-Path $py 'python.exe'))) { throw "不是 CPython 安装目录: $py" }
+          "PY_PREFIX=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # 与 mac 版一致：浏览器随包携带，不指望用户先装 Chrome
+      - name: Download headless Chrome
+        shell: pwsh
+        run: |
+          $ver = '131.0.6778.87'
+          $url = "https://storage.googleapis.com/chrome-for-testing-public/$ver/win64/chrome-headless-shell-win64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP 'chrome-headless-shell-win64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'chrome')
+          $dir = Join-Path $env:RUNNER_TEMP 'chrome/chrome-headless-shell-win64'
+          if (-not (Test-Path (Join-Path $dir 'chrome-headless-shell.exe'))) { throw '解压后没找到 chrome-headless-shell.exe' }
+          Get-ChildItem $dir | Select-Object -First 8 Name, Length | Format-Table
+          "CHROME_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Assemble runtime resources
+        shell: pwsh
+        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX" --chrome "$env:CHROME_DIR"
+
+      # 关键一步：用「包里那份」python + chrome 真转一页。
+      # runner 自己的 python 能跑不代表打进去的能跑（site-packages/路径/编码都可能不一样）。
+      - name: Smoke with bundled runtime
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'build-win/stage'
+          $env:PORT = '7791'
+          $env:PROTO_OUT = Join-Path $env:RUNNER_TEMP 'out-bundled'
+          $env:PROTO_DATA = Join-Path $env:RUNNER_TEMP 'data-bundled'
+          $env:ZEE_PYTHON = Join-Path $stage 'pyenv/python/python.exe'
+          $env:CHROME_BIN = Join-Path $stage 'chrome/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
+
+          $log = Join-Path $env:RUNNER_TEMP 'bundled-srv.log'
+          $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
+            -WorkingDirectory (Join-Path $stage 'server') `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
+            -NoNewWindow -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/doctor' -TimeoutSec 5 -UseBasicParsing
+                if ($r.StatusCode -eq 200) { Write-Host "doctor: $($r.Content.Substring(0, [Math]::Min(600, $r.Content.Length)))"; $ok = $true; break }
+              } catch { }
+            }
+            if (-not $ok) {
+              Write-Host '--- log ---'; Get-Content $log -ErrorAction SilentlyContinue
+              Write-Host '--- err ---'; Get-Content "$log.err" -ErrorAction SilentlyContinue
+              throw '随包运行时没就绪'
+            }
+
+            $html = Get-Content scripts/ci-sample.html -Raw
+            $body = @{ html = $html; name = 'ci-bundled.html' } | ConvertTo-Json -Depth 4
+            $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/import-html' -Method Post `
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
+            $j = $resp.Content | ConvertFrom-Json
+            if (-not $j.ok) { throw "随包运行时转换失败: $($resp.Content)" }
+            if (-not (Test-Path $j.rpPath)) { throw "rp 不存在: $($j.rpPath)" }
+            $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
+            $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
+            if ($head -ne 'acef0900') { throw "rp 文件头不对: $head" }
+            Write-Host "随包运行时 OK：元件 $($j.source.nodes) / 页数 $($j.source.pages) / $($j.elapsedMs)ms"
+
+            $r29 = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/about' -UseBasicParsing
+            Write-Host "about: $($r29.Content)"
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+            Get-Process chrome-headless-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Install shell deps
+        working-directory: win
+        run: npm install --no-audit --no-fund
+
+      - name: Build zip
+        working-directory: win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win zip --x64
+
+      - name: Verify package layout
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
+          if (-not $zip) { throw '没产出 zip' }
+          Write-Host "zip: $($zip.Name) $([Math]::Round($zip.Length/1MB,1)) MB"
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          Expand-Archive -Path $zip.FullName -DestinationPath $dir
+          $root = Get-ChildItem $dir -Directory | Select-Object -First 1
+          $exe = Get-ChildItem $root.FullName -Filter '*.exe' | Select-Object -First 1
+          if (-not $exe) { throw '压缩包里没有 exe' }
+          foreach ($p in @(
+            'resources/server/server.mjs',
+            'resources/server/vendor/zee-rp/scripts/proto.py',
+            'resources/pyenv/python/python.exe',
+            'resources/pyenv/python/Lib/site-packages/PIL',
+            'resources/chrome/chrome-headless-shell-win64/chrome-headless-shell.exe'
+          )) {
+            if (-not (Test-Path (Join-Path $root.FullName $p))) { throw "包里缺 $p" }
+          }
+          Write-Host "包内检查通过：$($root.Name)"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: caiye-windows
+          path: win/dist/*.zip
+          if-no-files-found: error
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-logs
+          path: |
+            ${{ runner.temp }}/bundled-srv.log
+            ${{ runner.temp }}/bundled-srv.log.err
           if-no-files-found: ignore

@@ -1,0 +1,85 @@
+{
+  "stamp": "2026-12-08T16-12-50",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.8889,
+    "avgContentRasterRatio": 0.17,
+    "avgPlateRasterRatio": 0,
+    "avgImageAreaRatio": 0.17,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/1=100.0%",
+    "totalLinks": 0,
+    "totalPages": 1,
+    "textBasis": "dom",
+    "maxElapsedMs": 3812
+  },
+  "warnings": [],
+  "results": [
+    {
+      "file": "svg-chart.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": 1,
+      "multiPageRate": 1,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 9,
+      "textEls": 4,
+      "rotatedEls": 0,
+      "imageEls": 1,
+      "bgShotEls": 0,
+      "nativeRatio": 0.8889,
+      "contentRasterRatio": 0.17,
+      "plateRasterRatio": 0,
+      "rasterUnionRatio": 0.17,
+      "imageAreaRatio": 0.17,
+      "bgAreaRatio": 0,
+      "pageAreaPx": 508320,
+      "contentAreaPx": 86400,
+      "plateAreaPx": 0,
+      "textCoverage": 1,
+      "textBasis": "dom",
+      "textUnits": 4,
+      "textUnitsHit": 4,
+      "textMisses": [],
+      "sourceTextCount": 4,
+      "matchedTextCount": 4,
+      "links": 0,
+      "navMarkers": 0,
+      "elapsedMs": 3812,
+      "wallMs": 3824,
+      "rpBytes": 20948,
+      "dir": "html-mxewe94e",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 1440,
+          "h": 353,
+          "els": 9,
+          "contentPx": 86400,
+          "platePx": 0,
+          "contentRatio": 0.17,
+          "plateRatio": 0
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "img-chart2",
+          "w": 360,
+          "h": 240,
+          "kind": "content",
+          "purity": 0.2401,
+          "colors": 584,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "rates": {
+        "pages": "1/1=100.0%"
+      }
+    }
+  ]
+}

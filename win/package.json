@@ -1,0 +1,20 @@
+{
+  "name": "caiye-ruhua-win",
+  "version": "0.9.0-beta.4",
+  "private": true,
+  "description": "裁页入画 · Windows 外壳",
+  "main": "main.js",
+  "author": {
+    "name": "青藤坊",
+    "email": "GinKingteng@users.noreply.github.com"
+  },
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  }
+}

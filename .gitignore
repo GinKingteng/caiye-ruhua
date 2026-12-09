@@ -1,5 +1,6 @@
 # 打包产物（含 220MB 运行时，不进仓库）
 build/
+build-win/
 out/
 runtime/
 dist/

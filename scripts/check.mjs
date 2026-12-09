@@ -413,7 +413,8 @@ async function main() {
     const r = await j('/api/generate', jsonPost({ prompt: '' }));
     const emptyOk = r.status === 400 && String((r.data && r.data.error) || '').includes('请先写需求');
     const src = fs.readFileSync(SERVER_SRC, 'utf8');
-    const guard = /if\s*\(\s*!cfg\.apiKey\s*\)\s*throw new Error\(\s*['"]还没配置 API Key/.test(src);
+    // 多套模型后 Key 来自 activeModel()，守卫从 !cfg.apiKey 变成 !am.key，两种都认
+    const guard = /if\s*\(\s*!(?:cfg\.apiKey|am\.key)\s*\)\s*throw new Error\(\s*['"]还没配置 API Key/.test(src);
     if (emptyOk && guard) {
       ok('AI 未配置保护', (cfg.hasKey ? '当前有 Key；' : '当前无 Key；') + '空需求 400 + 无 Key 守卫存在');
     } else {

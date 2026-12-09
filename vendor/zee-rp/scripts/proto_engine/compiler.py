@@ -2594,7 +2594,12 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
         "nativeInputs": first_page["nativeInputs"], "nativeStyles": first_page["nativeStyles"],
         "modalTargets": first_page["modalTargets"],
         "allMainWidgets": first_page["allMainWidgets"],
-        "interactions": first_page["interactions"],
+        # 交互必须汇总所有页：只取首页会让 /api/tree、度量、审计都看不见 2..N 页的跳转
+        # （实测 6 页看板 36 条只报出 6 条）。带上 page 字段便于按页过滤。
+        "interactions": [
+            {**ix, "page": pp.get("slug") or pp.get("pageName")}
+            for pp in page_plans for ix in (pp.get("interactions") or [])
+        ],
         "previews": all_previews,
     }
     # 顶层 metrics 由 pages 按物理面积/总检查项数精确加权聚合（P3-2）

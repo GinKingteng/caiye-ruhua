@@ -599,6 +599,17 @@ async function measure(file) {
     }
   }
 
+  // 跳转数以 compile-plan.json 的 interactions 为准：spec 不带 on/link 字段，
+  // 按元件数统计永远是 0（实测 6 页看板 36 条跳转被漏报成 0）。
+  let linksFromPlan = 0;
+  try {
+    const planPath = join(productDir, 'compile-plan.json');
+    if (existsSync(planPath)) {
+      const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+      if (Array.isArray(plan.interactions)) linksFromPlan = plan.interactions.length;
+    }
+  } catch {}
+
   let total = 0;
   let imgEls = 0;         // 贴图元件（含底板）
   let bgShotEls = 0;      // 整页背景截图
@@ -628,7 +639,7 @@ async function measure(file) {
 
     for (const e of fr.els || []) {
       total++;
-      if (e.link) links++;
+      // links 由 compile-plan 统计，这里不再按元件数累加
       if (e.rotation) rotated++;
       if (e.text) {
         const t = String(e.text);
@@ -765,7 +776,7 @@ async function measure(file) {
     sourceTextCount: unitsTotal,
     matchedTextCount: unitsHit,
     // 交互
-    links,
+    links: linksFromPlan || links,
     navMarkers: (conv.html.match(/data-zi-nav/g) || []).length,
     // 性能
     elapsedMs: d.elapsedMs,

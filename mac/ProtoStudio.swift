@@ -26,18 +26,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // 前端（app.js）每次任务状态变化都会用 taskState 消息把「在跑几个」推过来。
     // 关窗前必须同步知道这个数，所以走消息回调缓存，而不是在 terminate 里等 evaluateJavaScript。
     var runningTasks = 0
+    let selfTest = CommandLine.arguments.contains("--selftest")
+    func diag(_ m: String) { FileHandle.standardError.write((m + "\n").data(using: .utf8)!) }
 
     // MARK: - lifecycle
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        FileHandle.standardError.write("[boot] didFinishLaunching\n".data(using: .utf8)!)
         buildMenu()
+        FileHandle.standardError.write("[boot] menu ok\n".data(using: .utf8)!)
         buildWindow()
+        FileHandle.standardError.write("[boot] window ok visible=\(window?.isVisible ?? false) frame=\(window?.frame.debugDescription ?? "nil")\n".data(using: .utf8)!)
         startServer()
         pollUntilReady()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // 自检模式：在真 WKWebView 里跑一遍真实点击，把结果写到 stderr 然后退出。
+    // 只在带 --selftest 启动时生效，正式使用不会走到这里。
+    func runSelfTest() {
+        guard selfTest else { return }
+        let js = Self.selfTestJS
+        webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { r in
+            switch r {
+            case .success(let v):
+                self.diag("[selftest] OK " + String(describing: v))
+            case .failure(let e):
+                self.diag("[selftest] FAIL " + e.localizedDescription)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { exit(0) }
+        }
+    }
+
+    static let selfTestJS = "\n  const out=[]\n  const log=(k,v)=>out.push(k+'='+v)\n  try{\n    // 清空历史，模拟第一次打开\n    localStorage.removeItem('cyrh.tasks.v1'); localStorage.removeItem('cyrh.cur')\n    // 1. 初始空态\n    log('emptyVisible', !!document.querySelector('#empty') && document.querySelector('#empty').offsetParent!==null)\n    log('tabs', [...document.querySelectorAll('#newTabs button')].map(b=>b.textContent.trim()).join('|'))\n    // 2. 切 AI\n    document.querySelector('[data-nt=\"ai\"]').click()\n    await new Promise(r=>setTimeout(r,300))\n    log('aiVisible', !!document.querySelector('#aiPanel') && document.querySelector('#aiPanel').offsetParent!==null)\n    log('aiModelShown', !!document.querySelector('#aiModel') && document.querySelector('#aiModel').offsetParent!==null)\n    // 3. 切智能生成\n    document.querySelector('[data-nt=\"smart\"]').click()\n    await new Promise(r=>setTimeout(r,300))\n    log('smartVisible', !!document.querySelector('#smartPanel') && document.querySelector('#smartPanel').offsetParent!==null)\n    // 4. 切回网页转原型\n    document.querySelector('[data-nt=\"file\"]').click()\n    await new Promise(r=>setTimeout(r,300))\n    log('backToFile', !!document.querySelector('#empty') && document.querySelector('#empty').offsetParent!==null)\n    // 5. 真拖一个网页进来\n    const html='<!doctype html><html><head><meta charset=\"utf-8\"><title>用户中心</title><style>body{font:14px -apple-system;background:#F7F8FA;margin:0;padding:32px}.card{background:#fff;border-radius:14px;padding:24px;max-width:880px;margin:0 auto}h1{font-size:20px;margin:0 0 12px}table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;color:#6B7A73;padding:9px;background:#F7F8FA}td{padding:10px;border-top:1px solid #EAECEF}</style></head><body><div class=\"card\"><h1>用户中心</h1><table><tr><th>姓名</th><th>角色</th><th>状态</th></tr><tr><td>张伟</td><td>管理员</td><td>正常</td></tr><tr><td>李静</td><td>编辑</td><td>正常</td></tr></table></div></body></html>'\n    const dt=new DataTransfer(); dt.items.add(new File([html],'用户中心.html',{type:'text/html'}))\n    window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}))\n    // 等转换完成（最多 40 秒）\n    let t=null\n    for(let i=0;i<80;i++){\n      await new Promise(r=>setTimeout(r,500))\n      const ts=JSON.parse(localStorage.getItem('cyrh.tasks.v1')||'[]')\n      if(ts[0] && (ts[0].status==='done'||ts[0].status==='failed')){ t=ts[0]; break }\n    }\n    log('convertStatus', t? t.status : 'timeout')\n    if(t && t.status==='failed') log('convertErr', String(t.err).slice(0,80))\n    if(t && t.status==='done'){\n      log('tasks', JSON.parse(localStorage.getItem('cyrh.tasks.v1')).length)\n      log('previewName', t.previewName)\n      log('rpName', t.rpName)\n      await new Promise(r=>setTimeout(r,1500))\n      // 6. 结果页：右侧结构重绘有没有内容\n      const box=document.querySelector('#cmpRCanvas')\n      log('rightEls', box? box.querySelectorAll('[data-el-id]').length : -1)\n      log('leftIframe', !!document.querySelector('#cmpL') && !!document.querySelector('#cmpL').src)\n      log('meta', (document.querySelector('#pMeta')||{}).textContent)\n      log('detail', (document.querySelector('#pDetail')||{}).textContent)\n      // 7. 点「结果图」\n      const shotTab=[...document.querySelectorAll('.vtabs button')].find(b=>b.textContent.includes('结果图'))\n      if(shotTab){ shotTab.click(); await new Promise(r=>setTimeout(r,600)); log('shotVisible', !!document.querySelector('#shotWrap') && document.querySelector('#shotWrap').offsetParent!==null) }\n      // 8. 点历史上那条，看能不能重新打开\n      const cmpTab=[...document.querySelectorAll('.vtabs button')].find(b=>b.textContent.includes('对照'))\n      if(cmpTab) cmpTab.click()\n      await new Promise(r=>setTimeout(r,400))\n      const item=document.querySelector('.task')\n      if(item){ item.click(); await new Promise(r=>setTimeout(r,2500)); log('reopenRightEls', (document.querySelector('#cmpRCanvas')||{querySelectorAll:()=>[]}).querySelectorAll('[data-el-id]').length) }\n      // 9. 开设置\n      document.getElementById('btnSet').click(); await new Promise(r=>setTimeout(r,500))\n      log('setOpen', !!document.querySelector('#dlgSet') && document.querySelector('#dlgSet').open)\n      const nav=[...document.querySelectorAll('.set-nav [data-sec]')]\n      log('setSections', nav.map(b=>b.textContent.trim()).join('|'))\n      nav.find(b=>b.dataset.sec==='out')?.click(); await new Promise(r=>setTimeout(r,300))\n      const oc=document.querySelector('#cfgOut')\n      log('outEditable', oc? !oc.readOnly : false)\n      log('outValue', oc? String(oc.value).slice(-24) : '')\n      document.querySelector('#btnSetCancel')?.click()\n      await new Promise(r=>setTimeout(r,300))\n      log('setClosed', !document.querySelector('#dlgSet').open)\n    }\n  }catch(e){ log('EXCEPTION', String(e && e.message || e)) }\n  return out.join(' ; ')\n"
 
     // 关窗 / ⌘Q 之前先问一句页面里还有几个任务在跑。
     // 数字来自前端推送（taskState 消息）+ 页面加载完成时的一次兜底询问，
@@ -327,6 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript("window.__runningCount ? window.__runningCount() : 0") { result, _ in
             if let v = result as? NSNumber { self.runningTasks = v.intValue }
+        }
+        if selfTest {
+            diag("[selftest] page loaded, start in 2s")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { self.runSelfTest() }
         }
     }
 

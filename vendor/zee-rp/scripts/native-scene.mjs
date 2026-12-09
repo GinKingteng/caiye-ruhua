@@ -6,7 +6,10 @@ import { detectFileVersion } from './version.mjs';
 import { buildRp9ControlPointsForSubpaths } from '../studio/vector-paths.mjs';
 
 export function writeNativeScene(file, scene, { pageRecord, append = false, stagePrefix, onSceneWritten } = {}) {
-  if (detectFileVersion(file) !== 9) throw new Error('Native scene backend requires RP 9');
+  // RP 9 与 RP 11 的记录层结构一致（都是 acef 头 + 同构 record 流），RP 10 这个版本不存在：
+  // createBlankProject 对 10 直接报 `Unsupported Axure version 10. Supported: 9, 11`。
+  const _ver = detectFileVersion(file);
+  if (_ver !== 9 && _ver !== 11) throw new Error(`Native scene backend requires RP 9 or RP 11, got ${_ver}`);
   const records = readRecords(file);
   const record = records.find(r => r.className === 'Axure:Page' && (pageRecord === undefined || pageRecord === r.index));
   if (!record) throw new Error('Native scene page record not found');
