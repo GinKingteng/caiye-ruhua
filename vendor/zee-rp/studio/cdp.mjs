@@ -203,6 +203,10 @@ export class CdpSession {
 }
 
 export async function launchChrome({ headless = true, width = 1440, height = 900, dpr = 2 } = {}) {
+  // 桌面外壳（Electron）自带 Chromium 时，server 不再自己拉一个浏览器，
+  // 而是复用外壳里那个隐藏窗口 —— 包里因此少一份完整的 Chromium。
+  const external = String(process.env.CAIYE_CDP_ENDPOINT || '').trim();
+  if (external) return launchOnExternalBrowser(external, { width, height, dpr });
   const bin = findChromeExecutable();
   const userDataDir = mkdtempSync(join(tmpdir(), 'zee-studio-chrome-'));
   const args = [
@@ -360,4 +364,108 @@ export async function launchChrome({ headless = true, width = 1440, height = 900
   }
 
   return { proc, debugPort, wsEndpoint, userDataDir, openPage, close };
+}
+
+// --- 外部浏览器（桌面外壳自带的那种） -------------------------------------
+// 外壳主进程用 --remote-debugging-port=<port> 起，再开一个 show:false 的窗口
+// 并把 CAIYE_CDP_ENDPOINT 传给 server。这里连过去、找到那个窗口、按需设视口。
+//
+// 和自带 chrome 的差别：Electron 不支持 /json/new 与 Target.createTarget，
+// 所以只能复用已有页面，不能新开标签页。主转换每次只用一个页面，够用；
+// 真的并发时用下面的队列串行化，避免两个任务在同一个页面上互相踩。
+const WORKER_MARK_URL = 'data:text/html;charset=utf-8,' + encodeURIComponent(
+  '<!doctype html><title>caiye-worker</title><body></body>'
+);
+let cachedWorkerTargetId = '';      // 同一个页面跨次复用，navigate 后标题会变，靠 id 认
+const externalQueue = new Map();     // endpoint -> 队尾 Promise
+
+function acquireExternalSlot(endpoint) {
+  const prev = externalQueue.get(endpoint) || Promise.resolve();
+  let release = () => {};
+  const mine = new Promise(r => { release = r; });
+  externalQueue.set(endpoint, prev.then(() => mine).catch(() => {}));
+  return prev.then(() => release);
+}
+
+async function listExternalTargets(endpoint) {
+  const res = await fetch(`${endpoint}/json/list`);
+  if (!res.ok) throw new Error(`DevTools 端点不可用：HTTP ${res.status}`);
+  const list = await res.json();
+  if (!Array.isArray(list)) throw new Error('DevTools 端点返回的不是页面列表');
+  return list;
+}
+
+// 转换会把那一页导航到目标 HTML（标题跟着变），所以不能只看标题：
+// 认的顺序是「记住的页面 id → 标题标记 → 不是主界面自己的那一页」。
+async function findExternalWorker(endpoint) {
+  const list = await listExternalTargets(endpoint);
+  const pages = list.filter(t => t.type === 'page');
+
+  if (cachedWorkerTargetId) {
+    const hit = pages.find(t => t.id === cachedWorkerTargetId);
+    if (hit) return hit;
+  }
+
+  const marked = pages.find(t => /caiye-worker/.test(t.title || '') || /caiye-worker/.test(t.url || ''));
+  if (marked) { cachedWorkerTargetId = marked.id; return marked; }
+
+  // 标题被上一次转换改掉了：主界面的地址里有 server 自己的端口，把它排除掉即可。
+  const selfPort = String(process.env.PORT || '').trim();
+  const others = pages.filter(t => !(selfPort && new RegExp(`:${selfPort}(/|$)`).test(t.url || '')));
+  if (others.length === 1) { cachedWorkerTargetId = others[0].id; return others[0]; }
+
+  const seen = pages.map(t => `${t.title || '(无标题)'} ${t.url || ''}`).join(' / ');
+  throw new Error(`外壳里还没有可用于转换的窗口（现有页面：${seen || '无'}）`);
+}
+
+async function launchOnExternalBrowser(endpoint, { width, height, dpr }) {
+  const release = await acquireExternalSlot(endpoint);
+  let released = false;
+  const releaseOnce = () => { if (!released) { released = true; release(); } };
+
+  try {
+    const target = await findExternalWorker(endpoint);
+    const WebSocketClient = globalThis.WebSocket || (await import('ws')).WebSocket;
+    const ws = new WebSocketClient(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', () => reject(new Error('连不上外壳里的转换窗口')), { once: true });
+    });
+
+    const session = new CdpSession(ws, { onClose: async () => { releaseOnce(); } });
+
+    await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
+    await session.send('Page.enable');
+    await session.send('Runtime.enable');
+    try { await session.send('Page.bringToFront'); } catch {}
+
+    async function openPage(url = 'about:blank') {
+      // 不能新开标签页：先把这一页清干净，再导航到目标地址。
+      try { await session.send('Page.navigate', { url: 'about:blank' }, 8000); } catch {}
+      if (url && url !== 'about:blank') await session.navigate(url);
+      return session;
+    }
+
+    async function close() {
+      // 还原成标记页：既把用户内容清干净，也让下次（哪怕换了 server 进程）一认就中
+      try {
+        await session.send('Page.navigate', { url: WORKER_MARK_URL }, 6000);
+      } catch {}
+      try { await session.close(); } catch {}
+      releaseOnce();
+    }
+
+    const endpointPort = Number(new URL(endpoint).port || 0);
+    return {
+      proc: null,
+      debugPort: endpointPort,
+      wsEndpoint: target.webSocketDebuggerUrl,
+      userDataDir: '',
+      openPage,
+      close,
+    };
+  } catch (error) {
+    releaseOnce();
+    throw error;
+  }
 }

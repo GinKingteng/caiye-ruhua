@@ -1,4 +1,13 @@
 import { tmpdir } from 'node:os';
+
+// 页面名/工程名不能带 emoji、控制字符、零宽字符：Axure 打开能显示，但保存时会抛异常
+const EMOJI_ANY = /[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu;
+const safeName = (s, max) => String(s == null ? '' : s)
+  .replace(EMOJI_ANY, '')
+  .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029]/g, '')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, max || 80) || '未命名页面';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -397,6 +406,7 @@ async function extractInBrowserDom() {
     const EMOJI_TEST = /[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/u;
     const EMOJI_GLOBAL = /[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu;
     const stripEmoji = s => String(s == null ? '' : s).replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim();
+
     // 纯图标：去空白后 ≤2 个字符，且不含汉字/字母/数字（"MW"、"7"、"12%" 都不算）
     const isIconOnly = s => {
       const t = String(s == null ? '' : s).replace(/\s+/g, '');
@@ -2043,14 +2053,14 @@ export async function importHtmlToRp1Spec(input, {
     const spec = {
       language: 'rp/1',
       target: 9,
-      name: name || extracted.title || 'HTML 导入原型',
+      name: safeName(name || extracted.title || 'HTML 导入原型'),
       domain: effectiveDomain,
       theme: effectiveDomain === 'mobile' ? 'mobile-hifi' : 'enterprise-light',
       palette,
       pages: [
         {
           id: 'page_1',
-          name: (extracted.title || 'Page 1').slice(0, 60),
+          name: safeName(extracted.title || 'Page 1', 60),
           canvas: { w: pageW, h: pageH },
           root: rootNode,
         },

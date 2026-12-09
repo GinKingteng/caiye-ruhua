@@ -26,6 +26,13 @@ let win = null;
 let serverProc = null;
 let runningTasks = 0;
 let isShuttingDown = false;
+let restarts = [];          // 引擎自动重启的时间戳（60 秒窗口）
+
+// 转换引擎原本要自带一份无头浏览器（整个 Chromium，占了包里一大半）。Windows 上外壳
+// 本身就是 Electron，自带 Chromium，没必要再放一份：这里开一个 DevTools 端口，
+// server 启动时拿 CAIYE_CDP_ENDPOINT 连过来，复用一个隐藏窗口完成渲染与测量。
+// 0 = 让系统挑空闲端口，实际端口由 Electron 写进 userData/DevToolsActivePort。
+app.commandLine.appendSwitch('remote-debugging-port', '0');
 let confirmingClose = false;
 let logPath = null;
 
@@ -49,7 +56,59 @@ function resolveServerDir() {
   return packaged;
 }
 
+// ---------- 转换用的隐藏窗口 ----------
+// server 的转换流程需要一个能导航、能读 DOM 的页面；Electron 不允许远程新开标签页，
+// 所以外壳预先开好一个隐藏窗口，server 连过来复用这一页。
+let workerWin = null;
+let cdpEndpoint = '';
+
+async function startWorkerWindow() {
+  workerWin = new BrowserWindow({
+    show: false,
+    width: 1440,
+    height: 900,
+    title: 'caiye-worker',
+    webPreferences: {
+      backgroundThrottling: false,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  // 标题是 server 认出这个窗口的唯一线索（导航到别处后标题会变，server 会记住页面 id）
+  await workerWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+    '<!doctype html><title>caiye-worker</title><body></body>'
+  ));
+  log('转换窗口就绪');
+}
+
+async function readDevToolsPort(timeoutMs = 8000) {
+  const file = path.join(app.getPath('userData'), 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const first = String(fs.readFileSync(file, 'utf8')).split(/\r?\n/)[0].trim();
+      const port = Number(first);
+      if (port > 0) return port;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return 0;
+}
+
 // ---------- 起服务 ----------
+async function portInUse(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/doctor', timeout: 1500 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+}
+
 function startServer() {
   const dir = resolveServerDir();
   if (!fs.existsSync(path.join(dir, 'server.mjs'))) {
@@ -60,22 +119,50 @@ function startServer() {
     cwd: dir,
     windowsHide: true,
     // ELECTRON_RUN_AS_NODE：让 electron.exe 以纯 node 模式跑，不进窗口逻辑
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PORT: String(PORT), PROTO_LOCAL: '1' },
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      PORT: String(PORT),
+      PROTO_LOCAL: '1',
+      // 空串时 server 回退到内置浏览器（开发机没这层也没关系）
+      CAIYE_CDP_ENDPOINT: cdpEndpoint,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   serverProc.stdout.on('data', (b) => log('[srv]', String(b).trimEnd()));
   serverProc.stderr.on('data', (b) => log('[srv:err]', String(b).trimEnd()));
   serverProc.on('exit', (code, signal) => {
     log(`服务退出 code=${code} signal=${signal}`);
-    if (!isShuttingDown) {
-      // 服务自己没了 = 页面失去后端，留着窗口也没用
+    if (isShuttingDown) return;
+    // 引擎偶尔会因为一次转换崩掉；60 秒内最多自动拉三次，再多就是真坏了，
+    // 一直重启只会让用户看到无限闪烁的加载页。
+    const now = Date.now();
+    restarts = restarts.filter((t) => now - t < 60000);
+    if (restarts.length >= 3) {
       dialog.showMessageBox({
         type: 'error',
         title: APP_TITLE,
-        message: '本地引擎意外退出',
-        detail: `退出码 ${code}${signal ? ' / ' + signal : ''}。日志：${logPath}`,
+        message: '本地引擎反复退出',
+        detail: `一分钟内退出了 ${restarts.length + 1} 次，不再自动重启。\n日志：${logPath}`,
       }).catch(() => {});
+      return;
     }
+    restarts.push(now);
+    log(`准备第 ${restarts.length} 次自动重启`);
+    setTimeout(() => {
+      if (isShuttingDown) return;
+      try {
+        startServer();
+        waitReadyUntilReady().then((ok) => {
+          if (ok && win && !win.isDestroyed()) {
+            log('引擎已恢复，重新载入页面');
+            win.loadURL(BASE);
+          }
+        });
+      } catch (e) {
+        log('自动重启失败', String(e));
+      }
+    }, 1200);
   });
 }
 
@@ -196,7 +283,11 @@ function createWindow() {
     }
   });
 
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => {
+    win = null;
+    // 转换用的隐藏窗口还在，window-all-closed 不会触发，这里主动收尾
+    if (!isShuttingDown) app.quit();
+  });
 
   win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splashHtml()));
 }
@@ -314,6 +405,32 @@ ipcMain.on('shell:pick-dir', async () => {
 async function boot() {
   buildMenu();
   createWindow();
+
+  // 转换窗口先起来，拿到 DevTools 端口再起服务，server 才知道去哪儿连
+  try {
+    await startWorkerWindow();
+    const port = await readDevToolsPort();
+    if (port > 0) {
+      cdpEndpoint = `http://127.0.0.1:${port}`;
+      log('转换端口', cdpEndpoint);
+    } else {
+      log('没拿到 DevTools 端口，转换会回退到内置浏览器');
+    }
+  } catch (e) {
+    log('转换窗口没起来', String(e));
+  }
+
+  // 端口被占时 server 会直接 exit 1（这样设计是为了避免两个实例抢同一个后端），
+  // 但用户只会看到「引擎没起来」。先探一次，给一句人话。
+  if (await portInUse(PORT)) {
+    log(`端口 ${PORT} 已被占用`);
+    dialog.showMessageBox({
+      type: 'error', title: APP_TITLE,
+      message: `端口 ${PORT} 被别的程序占用了`,
+      detail: `换一个端口启动：caiye --port=7789（或先关掉占用 ${PORT} 的程序）。`,
+    }).then(() => { isShuttingDown = true; app.quit(); });
+    return;
+  }
 
   try {
     startServer();

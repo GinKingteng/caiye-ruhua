@@ -1,6 +1,6 @@
 # 裁页入画 · Windows 打包配置
-# 资源布局对齐 mac 版：<安装目录>/resources/{server,chrome,pyenv}
-# 这样 server.mjs 与 vendor/zee-rp/studio/cdp.mjs 里的相对路径不用按平台分叉。
+# 资源布局：<安装目录>/resources/{server,pyenv}
+# 不再带 chrome：外壳是 Electron，自带 Chromium，server 通过 CAIYE_CDP_ENDPOINT 复用它。
 appId: com.qingtengfang.caiye
 productName: 裁页入画
 copyright: Copyright © 2026 青藤坊
@@ -17,10 +17,12 @@ asar: true
 extraResources:
   - from: ../build-win/stage/server
     to: server
-  - from: ../build-win/stage/chrome
-    to: chrome
   - from: ../build-win/stage/pyenv
     to: pyenv
+# Electron 自带 50 多种语言的本地化表，我们只用中英文，其余全部不打包
+electronLanguages:
+  - zh-CN
+  - en-US
 win:
   target:
     - target: zip
@@ -28,4 +30,4 @@ win:
         - x64
   icon: assets/icon.ico
   artifactName: caiye-${version}-win-${arch}.${ext}
-compression: normal
+compression: maximum
