@@ -291,7 +291,18 @@ async function callAI(cfg, messages, opts) {
     const json = JSON.parse(text);
     const choice = json?.choices?.[0];
     const content = choice?.message?.content;
-    if (!content) throw new Error('AI 没有返回内容：' + text.slice(0, 300));
+    if (!content) {
+      // 推理模型（如 deepseek-v4-pro）偶发只回 reasoning_content、content 为空：
+      // 先自动重试一次，仍空就给一句能看懂的话，别把原始 JSON 甩给用户
+      const reasoning = String(choice?.message?.reasoning_content || '').trim();
+      if (!o._retriedEmpty) {
+        return callAI(cfg, messages, { ...o, _retriedEmpty: true });
+      }
+      if (reasoning) {
+        throw new Error('模型这次只返回了思考过程，没有输出页面内容。请点重试；如果反复这样，去设置里换一个模型（推荐 DeepSeek V4.1 Flash）。');
+      }
+      throw new Error('AI 没有返回内容。请点重试；如果反复这样，检查 Key 与模型名是否可用。');
+    }
     if (choice.finish_reason === 'length') {
       const e = new Error('生成的页面太长，超出了模型一次能写完的量。');
       e.truncated = true;
@@ -566,7 +577,11 @@ function pushHistory(rec) {
   list = list.slice(0, 500);
   try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); } catch {}
 }
-function queryHistory({ page = 1, size = 20, kind = '', q = '' } = {}) {
+function queryHistory({ page = 1, size = 20, kind = '', q = '', id = '' } = {}) {
+  if (id) {
+    const hit = loadHistory().filter(x => x.id === id || x.jobId === id);
+    return { items: hit, total: hit.length, page: 1, pages: 1, size: hit.length || 1 };
+  }
   let list = loadHistory().map(x => ({
     kind: (x.prompt || x.source) ? 'prompt' : 'html',
     title: x.title || (x.prompt ? String(x.prompt).slice(0, 42) : 'HTML 导入'),
@@ -920,6 +935,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, queryHistory({
         page: u.searchParams.get('page'), size: u.searchParams.get('size'),
         kind: u.searchParams.get('kind') || '', q: u.searchParams.get('q') || '',
+        id: u.searchParams.get('id') || '',
       }));
     }
     if (req.method === 'POST' && path === '/api/history/delete') {
