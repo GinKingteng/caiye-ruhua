@@ -998,6 +998,14 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.apiBase === 'string') merge.apiBase = body.apiBase;
         if (typeof body.apiKey === 'string') merge.apiKey = body.apiKey;
         if (typeof body.model === 'string') merge.model = body.model;
+        // 只切换「正在用哪个模型」时前端只传 activeModelId（不带整表）：
+        // 这里也要真的应用，否则用户以为换了、实际还在用旧的
+        const act = String(body.activeModelId || '');
+        const hit = (cfg.models || []).find(m => m.id === act);
+        if (hit) {
+          merge.activeModelId = act;
+          merge.apiBase = hit.base; merge.apiKey = hit.key; merge.model = hit.model;
+        }
       }
       for (const k of ['maxRetry', 'python', 'rpVersion']) {
         if (body[k] !== undefined) merge[k] = body[k];
@@ -1362,16 +1370,23 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'GET' && path === '/api/about') {
-      const h = queryHistory({ page: 1, size: 100000 });
-      const rows = h.items || [];
-      const done = rows.filter(r => r.state !== 'fail').length;
+      // 全量统计，不能用 queryHistory（它会夹到 100 条，导致「累计」永远只有 100）
+      const all = loadHistory();
+      const seen = new Set();
+      const rows = [];
+      for (const x of all) {
+        const k = String(x.id || x.jobId || '');
+        if (!k || seen.has(k)) continue;
+        seen.add(k); rows.push(x);
+      }
+      const failed = rows.filter(r => r.state === 'fail').length;
       return send(res, 200, {
         version: APP_VERSION,
         electron: false,
         outDir: OUT,
         total: rows.length,
-        done,
-        failed: rows.length - done,
+        done: rows.length - failed,
+        failed,
         since: rows.length ? rows[rows.length - 1].time : null,
       });
     }

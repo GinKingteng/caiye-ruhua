@@ -223,9 +223,14 @@ jobs:
           Write-Host "zip: $($zip.Name) $([Math]::Round($zip.Length/1MB,1)) MB"
           $dir = Join-Path $env:RUNNER_TEMP 'unzip'
           Expand-Archive -Path $zip.FullName -DestinationPath $dir
-          $root = Get-ChildItem $dir -Directory | Select-Object -First 1
-          $exe = Get-ChildItem $root.FullName -Filter '*.exe' | Select-Object -First 1
-          if (-not $exe) { throw '压缩包里没有 exe' }
+          # electron-builder 的 zip 是平铺的（exe 与 resources 都在根），但保险起见兼容外层目录
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $exe = Get-ChildItem $base -Filter '*.exe' | Where-Object { $_.DirectoryName -eq $base -and $_.Name -notmatch 'chrome' } | Select-Object -First 1
+          if (-not $exe) { throw '压缩包里没有主程序 exe' }
           foreach ($p in @(
             'resources/server/server.mjs',
             'resources/server/vendor/zee-rp/scripts/proto.py',
@@ -233,9 +238,9 @@ jobs:
             'resources/pyenv/python/Lib/site-packages/PIL',
             'resources/chrome/chrome-headless-shell-win64/chrome-headless-shell.exe'
           )) {
-            if (-not (Test-Path (Join-Path $root.FullName $p))) { throw "包里缺 $p" }
+            if (-not (Test-Path (Join-Path $base $p))) { throw "包里缺 $p" }
           }
-          Write-Host "包内检查通过：$($root.Name)"
+          Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
 
       - name: Upload package
         uses: actions/upload-artifact@v4

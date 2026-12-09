@@ -61,3 +61,21 @@ mv /tmp/ChromeHiding.app /Applications/Google\ Chrome.app
 2. **Node** 116 MB。可考虑换 bun / deno 编译版，或做 SEA 单文件，但都要重验整条 CDP 链。
 3. **Python** 62 MB。已删 idlelib/ensurepip/lib2to3/pydoc_data/tkinter/turtledemo/unittest 与全部 `__pycache__`（从 67 MB 降到 62 MB，收益有限）。
 4. 三样加起来 383 MB，压缩后仍是 200 MB 量级。真正的减法是把 Python 那条链用 JS 重写，属大改。
+
+## Windows 版（0.9.0-beta.4 起）
+
+布局与 mac 一致，都在 `resources/` 下：
+
+| 组件 | 位置 | 来源 |
+|---|---|---|
+| 外壳 | `resources/app.asar`（`win/main.js` 等） | Electron 35 |
+| 服务与前端 | `resources/server` | 与 mac 同一份 `server.mjs` + `vendor` + `public` |
+| Python | `resources/pyenv/python/python.exe`，依赖在 `pyenv/python/Lib/site-packages` | CPython 3.12 embeddable + pillow/numpy/jsonschema |
+| 浏览器 | `resources/chrome/chrome-headless-shell-win64/chrome-headless-shell.exe` | chrome-headless-shell 131 |
+
+两处平台差异，都由 `platform.mjs` 与 `server.mjs` 里的平台分支处理：
+
+1. **Node 运行时省掉了**：`electron.exe` 用 `ELECTRON_RUN_AS_NODE=1` 直接跑 `server.mjs` 当服务进程，省一份 116 MB 的 node。
+2. **数据目录**：Windows 的安装目录不可写，配置与历史落到 `%APPDATA%\裁页入画\`（`config.json`、`history.json`、`proto-studio.log`），产物仍在 `%USERPROFILE%\Documents\青藤原型`。mac 侧仍读写 `Resources/server/` 下的同名文件。
+
+组装脚本 `scripts/pack-win.mjs`，打包在 `.github/workflows/windows.yml` 的 `package` job 里跑：先用组装好的 `resources`（不是 runner 自带的 python/chrome）真转一页，再 `electron-builder --win zip`。

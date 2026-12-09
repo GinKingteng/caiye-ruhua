@@ -278,7 +278,12 @@ function selectTask(id) {
           const a = b.dataset.act;
           if (a === 'rebuild') rebuildAiFromHtml(t);
           else if (a === 'seehtml') post('/api/open-html', { file: t.htmlName }).catch(() => toast('打不开网页'));
-          else if (a === 'regen') { openAiPanel(); const ta = $('#ta'); if (ta && t.prompt) ta.value = t.prompt; }
+          else if (a === 'regen') {
+            openAiPanel(); const ta = $('#ta');
+            const _p = t.prompt || (t.source && t.source !== '网页文件' ? t.source : '') || '';
+            if (ta && _p) ta.value = _p;
+            else { try { fetch('/api/history?q=' + encodeURIComponent(t.id)).then(r => r.json()).then(d => { const it = (d.items || []).find(x => x.id === t.id || x.jobId === t.id); if (it && it.prompt && ta) ta.value = it.prompt; }).catch(() => {}); } catch (e) {} }
+          }
         };
       });
       show('failed');
@@ -1446,7 +1451,7 @@ function renderModels() {
         <div class="mrow"><label>名字</label><input data-f="name" value="${esc(m.name || '')}" placeholder="随便起，自己认得出就行"></div>
         <div class="mrow"><label>服务商</label><select data-f="provider">${PROVIDERS.map(pp => `<option value="${pp.id}"${pp.id === m.provider ? ' selected' : ''}>${pp.name}</option>`).join('')}</select></div>
         <div class="mrow"><label>接口地址</label><input data-f="base" value="${esc(m.base || '')}" placeholder="https://api.deepseek.com/v1"></div>
-        <div class="mrow"><label>API Key</label><input data-f="key" type="password" value="${esc(m.key || '')}" placeholder="粘贴 Key"></div>
+        <div class="mrow"><label>API Key</label><div style="display:flex;gap:6px;flex:1;min-width:0"><input data-f="key" type="password" value="${esc(m.key || '')}" placeholder="粘贴 Key" style="flex:1;min-width:0"><button class="btn2" data-act="showkey" type="button" style="flex:none">显示</button></div></div>
         <div class="mrow"><label>模型名</label><input data-f="model" value="${esc(m.model || '')}" placeholder="deepseek-chat"></div>
         <div class="mrow" style="padding-top:2px;gap:8px">
           <button class="btn2" data-act="test" type="button">测试这个模型</button>
@@ -1470,6 +1475,13 @@ function renderModels() {
         if (act === 'test') { testModel(m.id); }
         else if (act === 'use') { ACTIVE_MODEL = m.id; markDirty(); renderModels(); }
         else if (act === 'exp') { card.classList.toggle('exp'); }
+        else if (act === 'showkey') {
+          const inp = card.querySelector('input[data-f="key"]');
+          if (!inp) return;
+          const show = inp.type === 'password';
+          inp.type = show ? 'text' : 'password';
+          btn.textContent = show ? '隐藏' : '显示';
+        }
         else if (act === 'del') {
           // 按卡片上的 data-mid 精确删，别用重渲染后可能错位的下标
           const mid = card.dataset.mid || m.id;
@@ -1878,12 +1890,21 @@ function bind() {
       if (out) { out.className = 'mtest bad'; out.textContent = friendly(e.message); }
     }
   };
+  // 输入框草稿：刷新/切走再回来不丢（用户 2026-12-09 实测发现刷新后文案被清空）
+  try {
+    const _ta0 = $('#ta');
+    if (_ta0) {
+      if (!_ta0.value) { const _d = localStorage.getItem('cyrh.draft.v1'); if (_d) _ta0.value = _d; }
+      _ta0.addEventListener('input', () => { try { localStorage.setItem('cyrh.draft.v1', _ta0.value); } catch (e) {} });
+    }
+  } catch (e) {}
   $s('#aiModel').onchange = async (e) => {
     const id = e.target.value;
     if (!id) return;
     try {
       const c = await post('/api/config', { activeModelId: id });
-      CFG = c || CFG;
+      // 这个接口只回「当前模型」的一小段，不能整段覆盖 CFG（会把 models 冲掉，下拉变「还没配模型」）
+      CFG = { ...(CFG || {}), ...(c || {}), activeModelId: id };
       fillAiModels(id);
     } catch (err) { /* 静默，下次生成还会问一次 */ }
   };
