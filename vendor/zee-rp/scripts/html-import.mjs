@@ -849,10 +849,44 @@ async function extractInBrowserDom() {
         }
       }
 
+      // label 包着隐藏的原生 checkbox/radio（视觉由 CSS 画）：转成原生控件，别当纯文本
+      if (tag === 'LABEL' && !el.getAttribute('for')) {
+        const ci = el.querySelector('input[type=checkbox],input[type=radio]');
+        if (ci) {
+          const itype = (ci.type || '').toLowerCase();
+          const lt = labelText(el, fontSize, cs);
+          const text = String(lt.text || '').replace(/^[\s☑☐✓✔✗✕■□●○]+/, '').replace(/\s+/g, ' ').trim() || (itype === 'radio' ? '单选项' : '复选框');
+          return {
+            ...base,
+            kind: itype,
+            checked: Boolean(ci.checked),
+            text,
+            ...(itype === 'radio' && ci.name ? { group: ci.name } : {}),
+            ...(ci.disabled ? { disabled: true } : {}),
+            ...(color ? { color } : {}),
+            fontSize,
+          };
+        }
+      }
       if (onlyInlineChildren(el)) {
         const lt = labelText(el, fontSize, cs);
         const txt = lt.text;
         if (txt && !el.closest('label[for]')) {
+          // 「☑ 站内消息」这类用字符画出来的复选框：不转成文字，转成原生复选框，
+          // 否则文字按宽度重排会错位（系统设置页踩过）
+          {
+            const _m = txt.match(/^\s*([☑☐✓✔✗✕■□●○])\s*(.*)$/);
+            if (_m) {
+              return {
+                ...base,
+                kind: 'checkbox',
+                text: (_m[2] || '选项').replace(/\s+/g, ' ').slice(0, 60),
+                checked: /[☑✓✔■●]/.test(_m[1]),
+                ...(color ? { color } : {}),
+                fontSize,
+              };
+            }
+          }
           // 纯图标（⚡ 🔔 ☰ 🌙 …）：转成图片，别留成一个漂着的符号文本块
           if (lt.iconOnly && STRIP_EMOJI) {
             const dataUrl = iconToImage(el, rect, cs, fontSize, fontWeight);

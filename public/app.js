@@ -128,7 +128,7 @@ let QUEUE = [];
 let RUNNING = false;
 
 const LS_KEY = 'cyrh.tasks.v1';
-const PERSIST = ['id','kind','title','status','htmlName','rpName','rpSize','previewName','pages','nodes','seconds','err','time','stage','prompt','versions'];
+const PERSIST = ['id','kind','title','status','htmlName','rpName','rpSize','previewName','pages','nodes','seconds','err','time','stage','prompt','versions','rpVersionUsed'];
 function saveTasks() {
   try {
     const slim = TASKS.slice(0, 120).map(t => {
@@ -907,11 +907,13 @@ async function buildNow(t, rpVersion) {
     t.pages = (r.source && r.source.pages) || t.pages;
     t.seconds = r.elapsedMs ? Math.round(r.elapsedMs / 100) / 10 : t.seconds;
     t.status = 'done';
-    if (r.rpVersionUsed) t.rpVersionUsed = r.rpVersionUsed;
+    // 版本以用户选择为准兜底：后端返回优先，返回体缺失时用请求参数，避免「点了 11 仍显示 9」
+    t.rpVersionUsed = Number(r.rpVersionUsed || rpVersion) === 11 ? 11 : 9;
     if (r.rpWarning) { t.rpWarning = r.rpWarning; toast(r.rpWarning); }
     VIEW = 'cmp';
     saveTasks(); renderTasks();
-    renderDone(t);
+    // 走 selectTask 才能同步版本切换按钮/底部按钮等结果页状态（renderDone 只重画内容区）
+    selectTask(t.id);
   } catch (e) {
     if (box) box.innerHTML = '<div style="padding:40px;text-align:center;color:var(--danger);font-size:12.5px">没转成：' + esc(friendly(e.message)) + '</div>';
     try { toast('没转成：' + friendly(e.message)); } catch (e2) {}
