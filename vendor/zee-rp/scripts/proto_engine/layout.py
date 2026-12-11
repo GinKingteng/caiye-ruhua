@@ -13,6 +13,21 @@ from .fonts import ASSETS_SPEC_DIR, load_font, load_image_asset, measure_text, w
 from .tokens import blend_hex_over_rgb, contrast_ratio_hex, hex_to_rgb_float, hex_to_rgba_tuple, parse_padding, resolve_color, snap_token
 
 # -------------------- 3. TWO-PASS AUTO-LAYOUT ENGINE & DUAL EMITTER --------------------
+# 表格结构语义（HTML 导入）：<table> → 「表格 N」组、<tr> → 「表格行 N」组。
+# 语义容器（HTML 导入）：<nav> → 「导航 N」、<aside> → 「侧边栏 N」、<header> → 「页头 N」、
+# <main> → 「主内容 N」、<footer> → 「页脚 N」、<form> → 「表单 N」、列表 <ul> → 「列表 N」。
+# rp1 源码层的 rplang 属性白名单不接受 isGroup 扩展键（编译报 E_PROPERTY），
+# 所以组语义由 html-import.mjs 写在节点 name 上（「表格 3」「表格行 7（表头）」），
+# 这里提升为原生编组(itemType 0)：Axure 里按组展开、单元格仍是独立可编辑元件。
+_TABLE_GROUP_NAME_RE = re.compile(r"^(?:表格|表头行|表格行|导航|侧边栏|页头|主内容|页脚|表单|列表)[ 0-9]")
+
+
+def is_table_group_node(node):
+    if node.get("isGroup"):
+        return True
+    return bool(_TABLE_GROUP_NAME_RE.match(str(node.get("name") or "")))
+
+
 def expand_inline_primitives(node, base_dir=None, available_w=None):
     """在 measure_node 之前将 paragraph 与 placeholder 展开为带精确子节点的容器。"""
     ntype = node.get("type", "box")
@@ -42,7 +57,7 @@ def expand_inline_primitives(node, base_dir=None, available_w=None):
             font = load_font(fsz, fwt)
             line_h = max((font.getbbox(ln)[3] - font.getbbox(ln)[1] for ln in lines if ln.strip()), default=fsz)
         else:
-            line_h = max(18, int(round(fsz * 1.55)))
+            line_h = _font_line_h(fsz, fwt)
         if line_h <= 0 or line_gap < 0:
             raise ValueError(f"paragraph '{name}': lineHeight must be positive and lineGap non-negative")
         content_h = max(line_h, len(lines) * line_h + max(0, len(lines) - 1) * line_gap) + para_pt + para_pb
@@ -209,6 +224,12 @@ def measure_node(node, base_dir=None, available_w=None):
         if spacing:
             tw += max((max(0, len(line) - 1) * spacing for line in str(txt).split("\n")), default=0)
         pad_x = 16 if (node.get("fill") or node.get("stroke")) else 0
+        # 采集侧带了盒子左右内边距（padding 的精确值，不是两者平均后取整），
+        # 有就用它算文字盒宽度，否则退回 16 的历史默认。
+        pad_l = node.get("textPaddingLeft")
+        pad_r = node.get("textPaddingRight")
+        if pad_l is not None and pad_r is not None:
+            pad_x = resolve_size(pad_l, 0, "w") + resolve_size(pad_r, 0, "w")
         if is_fill(node.get("w")):
             node["_inline_min_w"] = (math.ceil(tw + pad_x) if not node.get("wrap")
                                     and node.get("h") not in (None, "hug", "auto", "fill") else 0)
@@ -221,9 +242,9 @@ def measure_node(node, base_dir=None, available_w=None):
             )
             and tw + pad_x > available_w
         ):
-            wrap_lines = wrap_text(str(txt), max(1, int(available_w) - pad_x - 4), fsz, fwt)
+            wrap_lines = wrap_text(str(txt), max(1, int(available_w) - pad_x - 1), fsz, fwt)
             if len(wrap_lines) > 1:
-                line_h = resolve_size(node["lineHeight"], 18, "lineHeight") if node.get("lineHeight") is not None else max(18, int(round(fsz * 1.45)))
+                line_h = resolve_size(node["lineHeight"], 18, "lineHeight") if node.get("lineHeight") is not None else _font_line_h(fsz, fwt)
                 th = max(th, len(wrap_lines) * line_h + 2)
                 node["wrap"] = True
         node["_mw"] = int(available_w) if (available_w is not None and is_fill(node.get("w"))) else resolve_size(node.get("w"), tw + pad_x + (2 if is_hug(node.get("w")) else 0), "w")
@@ -422,14 +443,35 @@ def _allocate_row_slots(slots, inner_w, gap):
     return widths, total, fixed, remaining
 
 
+def _snap(v):
+    """坐标取整统一走 floor(v+0.5)：Python 的 round() 是银行家舍入，
+    0.5 的边界会来回跳（round(0.5)=0、round(1.5)=2），同一行的相邻元件因此差 1px。"""
+    try:
+        return int(math.floor(float(v) + 0.5))
+    except (TypeError, ValueError):
+        return int(round(float(v)))
+
+
+def _font_line_h(fsz, fwt):
+    """真实字体行盒高度（ascent+descent），替代 font-size×系数 的估算。
+    中文行高主要是字体的 ascent/descent 决定，乘系数会把 12px 正文算成 18/22px，
+    多行文本因此提前换行、行间距不齐。"""
+    try:
+        font = load_font(int(fsz) or 14, int(fwt) or 400)
+        ascent, descent = font.getmetrics()
+        return max(1, int(ascent + descent))
+    except Exception:
+        return max(18, int(round((fsz or 14) * 1.45)))
+
+
 def layout_node(node, x=0, y=0, w=None, h=None, _abs_pos=False, _stack_pos=False):
     """Pass 2 (Top-Down): 分配 flex/fill 空间、对齐方式并递归赋予确定性整数坐标 (_x, _y, _w, _h)。"""
-    nx = int(round(x if _stack_pos else (node["x"] if (_abs_pos and "x" in node) else (x if _abs_pos else node.get("x", x)))))
-    ny = int(round(y if _stack_pos else (node["y"] if (_abs_pos and "y" in node) else (y if _abs_pos else node.get("y", y)))))
-    nw = int(round(w if w is not None else resolve_size(node.get("w"), node.get("_mw", 0), "w")))
+    nx = _snap(x if _stack_pos else (node["x"] if (_abs_pos and "x" in node) else (x if _abs_pos else node.get("x", x))))
+    ny = _snap(y if _stack_pos else (node["y"] if (_abs_pos and "y" in node) else (y if _abs_pos else node.get("y", y))))
+    nw = _snap(w if w is not None else resolve_size(node.get("w"), node.get("_mw", 0), "w"))
     if node.get("_measured_for_w") != nw:
         measure_node(node, available_w=nw)
-    nh = int(round(h if h is not None else resolve_size(node.get("h"), node.get("_mh", 0), "h")))
+    nh = _snap(h if h is not None else resolve_size(node.get("h"), node.get("_mh", 0), "h"))
     node["_x"], node["_y"], node["_w"], node["_h"] = nx, ny, nw, nh
     all_children = node.get("children", [])
     if not all_children:
@@ -1276,7 +1318,13 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
     def _walk_inner(node, in_modal=False):
         ntype = node.get("type", "box")
         nx, ny, nw, nh = node["_x"], node["_y"], node["_w"], node["_h"]
-        name = unique_emit_name(node.get("name") or f"grp-{ntype}")
+        # HTML 导入的语义容器（nav/aside/header/main/footer/form/列表）：rp/1 前端会把
+        # name 改写成 grp-<id>，原语义名只留在 label/display；组层优先吃语义名，图层面板可读。
+        _sem_label = node.get("label") or node.get("display") or node.get("_display")
+        _has_sem = bool(_sem_label) and is_table_group_node({"name": _sem_label})
+        name = unique_emit_name(_sem_label if _has_sem else (node.get("name") or f"grp-{ntype}"))
+        if is_table_group_node(node) or _has_sem:
+            node["isGroup"] = True
         cur_modal = in_modal or bool(node.get("isModal", False))
         state_fields = {key: copy.deepcopy(node[key]) for key in ("selected", "disabled", "selectionGroup") if key in node}
         state_styles = {state: {key: resolve_color(value, theme_dict) if key in ("fill", "stroke", "color") else value

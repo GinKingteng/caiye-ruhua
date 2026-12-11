@@ -2158,6 +2158,12 @@ class Frontend:
         if kind == "paragraph":
             values["_rp1_single_shape"] = True
         values["name"] = self.register(logical, kind, source, path)
+        # 保留源语义名（HTML 导入的 nav/aside/header/main/footer/form/列表 等）给下游出图层：
+        # 原生 name 必须唯一且被交互/自适应引用，不能直接改；语义名以 "_display" 旁挂，
+        # 与既有 `_rp1_single_shape` 同类（下划线私有键，不写回 rp1 源码属性）。
+        _sym_display = (self.symbols.get(logical) or {}).get("display")
+        if _sym_display:
+            values["_display"] = _sym_display
         if kind in TEXT_INPUT_KINDS and values.get("rotation"):
             self.input_rotations.append((logical, values["name"], values["rotation"], path))
         if "children" in source:
