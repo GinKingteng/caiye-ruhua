@@ -194,6 +194,20 @@ function loadConfig() {
   return c;
 }
 
+// 应用版本：安装包读 Info.plist，源码运行读 package.json（检查更新用）
+function appVersion() {
+  try {
+    const p = join(HERE, '..', '..', 'Info.plist');
+    const m = String(readFileSync(p, 'utf8')).match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+    if (m && m[1]) return m[1].trim();
+  } catch {}
+  try {
+    const pkg = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8'));
+    return String(pkg.version || '');
+  } catch {}
+  return '';
+}
+
 // 取当前要用的那套模型配置；老字段仍然兜底，保证任何情况下都能调通
 function activeModel(cfg) {
   const list = Array.isArray(cfg.models) ? cfg.models : [];
@@ -998,11 +1012,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && path === '/api/update-check') {
+      // 检查更新：读官网版本清单，比较本地版本（只读，不影响转换）
+      try {
+        const apps = await (await fetch('http://www.jianqingteng.com/qingtengfang/api/apps', { signal: AbortSignal.timeout(8000) })).json();
+        const app = (apps && apps.apps ? apps.apps : []).find(a => a && a.slug === 'caiye');
+        const groups = (app && app.versions && typeof app.versions === 'object') ? app.versions : {};
+        const vers = Array.isArray(groups.macos) ? groups.macos : [];
+        const latest = vers.length ? String((vers[0] && vers[0].version) || '') : String((app && app.version) || '');
+        const current = appVersion();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify({ ok: true, current, latest, newer: !!latest && latest !== current, url: 'http://www.jianqingteng.com/qingtengfang/app/caiye?ch=caiye' }));
+      } catch (e) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify({ ok: false, error: String((e && e.message) || e) }));
+      }
+    }
+
     if (req.method === 'GET' && path === '/api/config') {
       const c = loadConfig();
       const mask = k => (k ? '••••' + String(k).slice(-4) : '');
       return send(res, 200, {
         ...c,
+        version: appVersion() || c.version || '',
         // 前端拿到的 models 里 Key 一律打码，明文永不出本机
         models: (c.models || []).map(m => ({ ...m, key: mask(m.key), hasKey: !!m.key })),
         base: c.apiBase || c.base || '',
@@ -1452,7 +1484,7 @@ const server = http.createServer(async (req, res) => {
       }
       const failed = rows.filter(r => r.state === 'fail').length;
       return send(res, 200, {
-        version: APP_VERSION,
+        version: appVersion() || APP_VERSION,
         electron: false,
         outDir: OUT,
         total: rows.length,
