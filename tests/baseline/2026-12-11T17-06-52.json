@@ -1,0 +1,132 @@
+{
+  "stamp": "2026-12-11T17-06-52",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.9615,
+    "avgContentRasterRatio": 0.0015,
+    "avgPlateRasterRatio": 0,
+    "avgImageAreaRatio": 0.0015,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/?",
+    "avgVisualDiff": 5.3,
+    "visualCount": 1,
+    "totalLinks": 0,
+    "totalPages": 1,
+    "textBasis": "dom",
+    "maxElapsedMs": 3935
+  },
+  "warnings": [
+    "icon-vector.html 没有 tests/fixtures/*.expect.json 标注，M5 分母缺失，识别率无法计算",
+    "icon-vector.html：预览图 1920×1400 不是视口整数倍，M7 含版面范围偏差"
+  ],
+  "results": [
+    {
+      "file": "icon-vector.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": null,
+      "multiPageRate": null,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 52,
+      "textEls": 25,
+      "rotatedEls": 0,
+      "imageEls": 1,
+      "bgShotEls": 1,
+      "nativeRatio": 0.9615,
+      "contentRasterRatio": 0.0015,
+      "plateRasterRatio": 0,
+      "rasterUnionRatio": 0.0015,
+      "imageAreaRatio": 0.0015,
+      "bgAreaRatio": 1,
+      "pageAreaPx": 672000,
+      "contentAreaPx": 1024,
+      "plateAreaPx": 0,
+      "textCoverage": 1,
+      "textBasis": "dom",
+      "textUnits": 26,
+      "textUnitsHit": 26,
+      "textMisses": [],
+      "sourceTextCount": 26,
+      "matchedTextCount": 26,
+      "links": 0,
+      "navMarkers": 0,
+      "elapsedMs": 3935,
+      "wallMs": 3944,
+      "rpBytes": 23758,
+      "dir": "html-mxj8nak6",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 960,
+          "h": 700,
+          "els": 52,
+          "contentPx": 1024,
+          "platePx": 0,
+          "contentRatio": 0.0015,
+          "plateRatio": 0
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "img-html_image_36",
+          "w": 32,
+          "h": 32,
+          "kind": "content",
+          "purity": 0.5489,
+          "colors": 19,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "visual": {
+        "mean": 5.3,
+        "blocks": [
+          10.7,
+          8.1,
+          8.3,
+          8.7,
+          6.3,
+          0.5,
+          4,
+          0.7,
+          0.8
+        ],
+        "blockOrder": [
+          "左上",
+          "中上",
+          "右上",
+          "左中",
+          "中中",
+          "右中",
+          "左下",
+          "中下",
+          "右下"
+        ],
+        "srcShot": "/var/folders/76/qlywqjx57079n9t10tmkwl_40000gn/T/proto-studio-vis-shots/html-mxj8nak6-src.png",
+        "preview": "/tmp/r5-out-on/html-mxj8nak6/01-preview.png",
+        "srcSize": [
+          1440,
+          900
+        ],
+        "previewSize": [
+          1920,
+          1400
+        ],
+        "alignSize": [
+          978,
+          701
+        ],
+        "sizeMismatch": true,
+        "note": "预览图不是视口的整数倍（1920×1400），多半是内容包围盒裁剪图；差异里含版面范围偏差，只宜作同级对比"
+      },
+      "rates": {
+        "pages": "1/?",
+        "visual": "5.3%"
+      }
+    }
+  ]
+}

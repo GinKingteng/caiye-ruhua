@@ -333,6 +333,12 @@ function selectTask(id) {
       $('#errActs').innerHTML = '<button class="btn2 pri" data-act="rebuild">重试转原型</button>'
         + '<button class="btn2" data-act="seehtml">先看网页</button>'
         + '<button class="btn2" data-act="regen">改文案重新生成</button>';
+      const _fw = $s('#failPrevWrap'); const _fp = $s('#failPrev');
+      if (_fw && _fp) {
+        // 网页已经生成出来了：失败页也要能把网页摆出来看，而不是留白
+        _fp.src = '/api/html?name=' + encodeURIComponent(t.htmlName) + '&r=' + Date.now();
+        _fw.hidden = false;
+      }
       $('#errActs').querySelectorAll('button').forEach(b => {
         b.onclick = () => {
           const a = b.dataset.act;
@@ -375,6 +381,7 @@ function selectTask(id) {
       show('failed');
       return;
     }
+    { const _fw = $s('#failPrevWrap'); const _fp = $s('#failPrev'); if (_fw) _fw.hidden = true; if (_fp) _fp.removeAttribute('src'); }
     const ex = explain(t.err);
     $('#errTitle').textContent = ex.title;
     $('#errMsg').textContent = ex.text;
@@ -530,9 +537,15 @@ function paintSteps(t, step) {
   const title = $('#runTitle');
   if (!title) return;
   const base = t.kind === 'prompt' ? '正在生成这个页面' : '正在拆这个页面';
-  title.textContent = known
-    ? base + ' · 第 ' + (step + 1) + '/' + names.length + ' 步：' + names[step]
-    : base + '（可能在这几步之间）';
+  if (known) {
+    // AI 生成阶段后端要等模型把网页写完才报下一个点，中途停在「理解需求」看着像卡死。
+    // 这里把真实情况写出来（已用秒数仍由 clock 单独刷新），不假装推进。
+    const waiting = t.kind === 'prompt' && step <= 1;
+    title.textContent = base + ' · 第 ' + (step + 1) + '/' + names.length + ' 步：' + names[step]
+      + (waiting ? '（模型正在写网页，通常 20–60 秒）' : '');
+  } else {
+    title.textContent = base + '（可能在这几步之间）';
+  }
 }
 
 function startClock(t) {
@@ -645,8 +658,6 @@ async function renderDone(t) {
       _s('#cmpBox').hidden = true;
       const notes = _s('#notes');
       notes.className = 'warn';
-      notes.innerHTML = '<b>这个任务的预览目录不在了</b><br>· 可能是被清理过，或产物挪到了别处。'
-        + '<br>· 原始网页还在的话，点下面「重转一次」几秒就能恢复完整预览。';
       // 别覆盖底部按钮组：覆盖一次后，再打开正常任务按钮就没了。操作入口放进提示区
       const acts = document.createElement('div');
       acts.className = 'fa';
@@ -657,7 +668,31 @@ async function renderDone(t) {
       b2.className = 'btn2'; b2.textContent = '换一个网页';
       b2.onclick = () => { const x = $('#btnSwap'); if (x) x.click(); else buildNow(t); };
       acts.appendChild(b1); acts.appendChild(b2);
-      notes.appendChild(acts);
+      // 产物目录没了不代表网页没了：AI 生成/上传的网页都单独存过。
+      // 网页还在就先把网页摆出来（用户 2026-12-12 明确要求：AI 生成的东西本地该有、该能看）。
+      const _cands = [t.htmlName, 'page-' + t.id + '.html', 'import-' + t.id + '.html'].filter(Boolean);
+      let _shown = false;
+      for (const nm of _cands) {
+        if (_shown) break;
+        try {
+          const r = await fetch('/api/html?name=' + encodeURIComponent(nm));
+          if (!r.ok) continue;
+          const panes = $$('#cmpBox .pane');
+          if (panes[1]) panes[1].hidden = true; // 只留「原网页」这一栏
+          const l = _s('#cmpL'); if (l) l.src = '/api/html?name=' + encodeURIComponent(nm) + '&r=' + Date.now();
+          _s('#cmpBox').hidden = false;
+          _s('#shotWrap').hidden = true;
+          notes.innerHTML = '<b>网页保存在本机，原型还没生成</b><br>· 左边就是上次生成的网页。'
+            + '点「重转一次」把 Axure 原型补齐，网页不用重新生成。';
+          notes.appendChild(acts);
+          _shown = true;
+        } catch (e) {}
+      }
+      if (!_shown) {
+        notes.innerHTML = '<b>网页和原型都没有留下</b><br>· 这条任务只有记录，文件已经被清理或挪走。'
+          + '<br>· 点「换一个网页」重新开始。';
+        notes.appendChild(acts);
+      }
       show('done');
       return;
     }
@@ -675,16 +710,25 @@ function renderVersions(t) {
   sel.hidden = false;
   sel.innerHTML = vs.map((v, i) => {
     const cur = (v.rpName === t.rpName) ? ' selected' : '';
-    const tm = new Date(v.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    return `<option value="${i}"${cur}>第 ${i + 1} 版 · ${tm} · ${v.nodes || '?'} 元件</option>`;
+    let tm = '-';
+    try { if (v.time) tm = new Date(v.time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); } catch (e) {}
+    const label = '第 ' + (i + 1) + ' 版 · ' + tm + ' · ' + (v.nodes || '?') + ' 元件';
+    return '<option value="' + i + '"' + cur + '>' + label + '</option>';
   }).join('');
   sel.onchange = async () => {
+    const back = t.rpName;
     const v = vs[Number(sel.value)];
-    if (!v) return;
-    t.rpName = v.rpName; t.previewName = v.previewName || t.previewName;
-    t.nodes = v.nodes; t.pages = v.pages; t.seconds = v.seconds;
+    if (!v) { sel.value = '0'; return; }
+    t.rpName = v.rpName || back;
+    if (v.previewName) t.previewName = v.previewName;
+    t.htmlName = v.htmlName || t.htmlName;
+    if (v.nodes) t.nodes = v.nodes;
+    if (v.pages) t.pages = v.pages;
+    if (v.seconds) t.seconds = v.seconds;
     saveTasks(); renderTasks();
-    await _renderDoneBody(t);
+    // 走完整打开流程（含产物检查/网页预览/失败兜底），不要只重画结果页——
+    // 只重画时旧版本产物缺失会把页面停在半渲染状态，切换器就“没了”
+    try { await selectTask(t); } catch (e) { t.rpName = back; saveTasks(); renderTasks(); await _renderDoneBody(t); toast('这个版本打不开，已切回原来的版本'); }
   };
 }
 
@@ -1440,6 +1484,8 @@ function injectLocalStyles() {
 /* ---------- 新任务：顶栏两个直连按钮，不弹窗 ---------- */
 function openAiPanel() {
   CUR = null;
+  // 新建任务从空白开始；「改文案重新生成」由按钮自己把原文案填回来
+  { const ta = $('#ta'); if (ta) ta.value = ''; }
   show('ai');
   const nt = $('#newTabs');
   if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === 'ai'));

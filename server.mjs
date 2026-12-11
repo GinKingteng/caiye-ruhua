@@ -149,7 +149,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.8';
+const APP_VERSION = '0.9.0-beta.11';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -223,7 +223,9 @@ function activeModel(cfg) {
 // 产物目录：配置文件里的 outDir 生效（必须在 loadConfig 定义之后调用）
 try {
   const _cfg = loadConfig();
-  if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir)) OUT = _cfg.outDir;
+  // 显式环境变量优先：隔离验证/临时实例不写用户正式产物目录
+  if (process.env.PROTO_OUT) OUT = process.env.PROTO_OUT;
+  else if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir)) OUT = _cfg.outDir;
 } catch { /* 首次运行没有配置文件 */ }
 /* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
    有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */

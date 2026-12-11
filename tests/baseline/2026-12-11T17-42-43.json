@@ -1,0 +1,131 @@
+{
+  "stamp": "2026-12-11T17-42-43",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.9796,
+    "avgContentRasterRatio": 0,
+    "avgPlateRasterRatio": 0.1259,
+    "avgImageAreaRatio": 0,
+    "avgTextCoverage": 1,
+    "multiPageRate": "1/?",
+    "avgVisualDiff": 1.9,
+    "visualCount": 1,
+    "totalLinks": 3,
+    "totalPages": 1,
+    "textBasis": "dom",
+    "maxElapsedMs": 3103
+  },
+  "warnings": [
+    "interact-modal.html 没有 tests/fixtures/*.expect.json 标注，M5 分母缺失，识别率无法计算"
+  ],
+  "results": [
+    {
+      "file": "interact-modal.html",
+      "ok": true,
+      "pages": 1,
+      "pagesExpected": null,
+      "multiPageRate": null,
+      "navItemsExpected": null,
+      "navItemsAuto": 0,
+      "viewsAuto": 0,
+      "totalEls": 49,
+      "textEls": 21,
+      "rotatedEls": 0,
+      "imageEls": 1,
+      "bgShotEls": 0,
+      "nativeRatio": 0.9796,
+      "contentRasterRatio": 0,
+      "plateRasterRatio": 0.1259,
+      "rasterUnionRatio": 0.1259,
+      "imageAreaRatio": 0,
+      "bgAreaRatio": 0,
+      "pageAreaPx": 1296000,
+      "contentAreaPx": 0,
+      "plateAreaPx": 163200,
+      "textCoverage": 1,
+      "textBasis": "dom",
+      "textUnits": 18,
+      "textUnitsHit": 18,
+      "textMisses": [],
+      "sourceTextCount": 18,
+      "matchedTextCount": 18,
+      "links": 3,
+      "navMarkers": 0,
+      "elapsedMs": 3103,
+      "wallMs": 3111,
+      "rpBytes": 22561,
+      "dir": "html-mxj9xeix",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 1440,
+          "h": 900,
+          "els": 49,
+          "contentPx": 0,
+          "platePx": 163200,
+          "contentRatio": 0,
+          "plateRatio": 0.1259
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "bg-grp-new-dialog",
+          "w": 480,
+          "h": 340,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "visual": {
+        "mean": 1.9,
+        "blocks": [
+          3.3,
+          0.4,
+          1.2,
+          2,
+          1.2,
+          1.4,
+          3.2,
+          1.9,
+          2.6
+        ],
+        "blockOrder": [
+          "左上",
+          "中上",
+          "右上",
+          "左中",
+          "中中",
+          "右中",
+          "左下",
+          "中下",
+          "右下"
+        ],
+        "srcShot": "/var/folders/76/qlywqjx57079n9t10tmkwl_40000gn/T/proto-studio-vis-shots/html-mxj9xeix-src.png",
+        "preview": "/tmp/judge/html-mxj9xeix/01-preview.png",
+        "srcSize": [
+          1440,
+          900
+        ],
+        "previewSize": [
+          2880,
+          1800
+        ],
+        "alignSize": [
+          960,
+          225
+        ],
+        "sizeMismatch": false,
+        "note": ""
+      },
+      "rates": {
+        "pages": "1/?",
+        "visual": "1.9%"
+      }
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "name": "caiye-ruhua-win",
   "productName": "裁页入画",
-  "version": "0.9.0-beta.8",
+  "version": "0.9.0-beta.11",
   "private": true,
   "description": "裁页入画 · Windows 外壳",
   "main": "main.js",
