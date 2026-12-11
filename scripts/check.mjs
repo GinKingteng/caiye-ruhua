@@ -536,8 +536,11 @@ async function checkOutdirMigration() {
     for (const d of ['public', 'prompt', 'vendor']) {
       fs.cpSync(path.join(ROOT, d), path.join(srv, d), { recursive: true });
     }
-    // 不把真实 Key 带进临时目录
-    const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+    // 不把真实 Key 带进临时目录。
+    // config.json 由用户首次保存设置时才生成，开发实例里可能根本没有 —— 读不到就用空配置，
+    // 不能让整条检查因为「没有配置文件」而失败（那是环境差异，不是产品缺陷）。
+    let cfg = {};
+    try { cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8')); } catch { cfg = {}; }
     cfg.apiKey = '';
     cfg.outDir = out1;
     fs.writeFileSync(path.join(srv, 'config.json'), JSON.stringify(cfg, null, 2));
