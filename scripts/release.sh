@@ -49,3 +49,8 @@ ln -s /Applications /tmp/dmgrel/Applications
 rm -f "$HOME/Documents/青藤原型/裁页入画-$VER.dmg"
 hdiutil create -volname "裁页入画" -srcfolder /tmp/dmgrel -ov -format UDZO "$HOME/Documents/青藤原型/裁页入画-$VER.dmg" >/dev/null
 echo "打包完成：$HOME/Documents/青藤原型/裁页入画-$VER.dmg"
+
+# 第 5 步开头 kill 了客户端，这里把它拉起来 —— 否则发版后用户点图标前，服务是停的
+open "$LIVE"
+sleep 5
+echo "客户端已启动：$(curl -s --max-time 5 http://127.0.0.1:7788/api/about | head -c 60)"
