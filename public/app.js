@@ -55,12 +55,12 @@ function explain(msg) {
   const m = String(msg || '');
   if (/只返回了思考过程|没有返回内容|returned.*no content/i.test(m)) {
     return { title: '模型这次没有输出页面',
-      text: '它只给了思考过程、没给页面内容。这是模型偶发行为：点重试通常就好；如果连着两次，去设置里换一个模型（比如 DeepSeek V4.1 Flash）或用 HTML 转原型。',
+      text: '它把额度花在了思考上，没腾出空间写页面（已自动加长额度重试过一次）。再点重试；还这样就去设置换一个模型，或把需求拆成单页。',
       actions: ['retry', 'edit', 'tofile'] };
   }
   if (/太长|截断|max_tokens|token/i.test(m)) {
     return { title: '这个页面太大了，一次写不完',
-      text: '模型一次能写的内容有上限。把需求拆小一点，或者少写几个区块，成功率会高很多。',
+      text: '模型一次能写的内容有上限（已自动加长额度重试过一次）。把需求拆小：一次一页、少几个区块，成功率会高很多；也可以先用 HTML 转原型。',
       actions: ['retry-lite', 'tofile', 'edit'] };
   }
   if (/401|invalid.*key|api key/i.test(m)) {

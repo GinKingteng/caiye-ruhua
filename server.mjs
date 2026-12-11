@@ -303,7 +303,8 @@ async function callAI(cfg, messages, opts) {
       // 先自动重试一次，仍空就给一句能看懂的话，别把原始 JSON 甩给用户
       const reasoning = String(choice?.message?.reasoning_content || '').trim();
       if (!o._retriedEmpty) {
-        return callAI(cfg, messages, { ...o, _retriedEmpty: true });
+        // 推理模型偶发把额度全花在思考上，content 为空：加长重试一次
+        return callAI(cfg, messages, { ...o, _retriedEmpty: true, maxTokens: 32768 });
       }
       if (reasoning) {
         throw new Error('模型这次只返回了思考过程，没有输出页面内容。请点重试；如果反复这样，去设置里换一个模型（推荐 DeepSeek V4.1 Flash）。');
@@ -311,6 +312,10 @@ async function callAI(cfg, messages, opts) {
       throw new Error('AI 没有返回内容。请点重试；如果反复这样，检查 Key 与模型名是否可用。');
     }
     if (choice.finish_reason === 'length') {
+      if (!o._retriedLong) {
+        // 这个需求不一定太大，可能只是这次把额度花在了思考上：加长重试一次再下结论
+        return callAI(cfg, messages, { ...o, _retriedLong: true, maxTokens: 32768 });
+      }
       const e = new Error('生成的页面太长，超出了模型一次能写完的量。');
       e.truncated = true;
       e.partial = content;
