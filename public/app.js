@@ -452,7 +452,7 @@ function showRunPreview(t) {
   }
   box.removeAttribute('src');
   box.srcdoc = '<!doctype html><meta charset="utf-8"><body style="font:14px -apple-system;color:#8A939B;display:grid;place-items:center;height:100%;margin:0;background:#fff">' +
-    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这个任务没有留存源网页，这里无法预览。重新上传 HTML 或点下方「重新选文件转换」即可。') + '</body>';
+    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这条任务的源网页没有留存（历史任务或已清理），这里无法预览。点「重新选文件转换」重传一个，就能边转边看。') + '</body>';
   // 历史任务 / 续跑任务可能没带 htmlName：按任务 id 探测服务端是否还有源网页，
   // 有就直接渲染——「进到转换页就该看见 HTML」，不能等转完（用户 2026-12-09 明确要求）
   if (t.id) {
@@ -1164,6 +1164,13 @@ async function runQueue() {
   next.stage = '开始';
   next._ac = new AbortController();
   const signal = next._ac.signal;
+  // 超时保护：本地转换超过 6 分钟仍无结果就判定超时，避免界面永久卡在「拆成元件」
+  next._guard = setTimeout(() => {
+    if (next.status === 'running' && !next._timedOut) {
+      next._timedOut = true;
+      try { next._ac.abort(); } catch (e) {}
+    }
+  }, 360000);
   try {
     saveTasks();
     renderTasks();
@@ -1187,6 +1194,10 @@ async function runQueue() {
           const _h = await fetch('/api/html?name=' + encodeURIComponent(next.htmlName));
           if (_h.ok) next._html = await _h.text();
         } catch (e) { LOG.push('refetch html fail ' + ((e && e.message) || e)); }
+      }
+      // 源网页是异步取回的：拿到后立刻重渲染运行页，否则左侧永远停在「没有留存源网页」的占位
+      if (next._html && next.id === CUR && next.status === 'running') {
+        try { show('running'); renderRun(next); } catch (e) {}
       }
       r = await uploadFile(next, signal);
     }
@@ -1235,11 +1246,15 @@ async function runQueue() {
       next.err = '已取消';
     } else {
       next.status = 'failed';
-      next.err = (e && e.message) || String(e);
+      next.err = next._timedOut
+        ? '转换超时（超过 6 分钟），可从任务上「重转一次」'
+        : ((e && e.message) || String(e));
       console.warn('[task fail]', next.title, next.err);
     }
   } finally {
     RUNNING = false;
+    if (next._guard) { clearTimeout(next._guard); delete next._guard; }
+    delete next._timedOut;
     delete next._ac;
     delete next._canceled;
     delete next._html;
@@ -1464,6 +1479,8 @@ function submitFile(file) {
     // 本地规则取名：<title> → 第一个 h1 → 文件名
     const nm = guessNameFromHtml(html) || t.title;
     if (nm && nm !== t.title) { t.title = nm; saveTasks(); try { renderTasks(); } catch (e) {} }
+    // 读文件发生在运行页渲染之后：拿到内容后立刻重渲染，预览不能一直停在占位提示
+    try { if (t.id === CUR) { show('running'); renderRun(t); } } catch (e) {}
     runQueue();
   }).catch(err => {
     t.status = 'failed';
@@ -1808,13 +1825,16 @@ async function applyOutDir(dir) {
 }
 async function saveSet() {
   const rpBtn = $$('#rpSeg button').find(b => b.classList.contains('on'));
-  const _genRp = (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on && Number(on.dataset.rp) === 11 ? 11 : 9; })();
+  // 设置里存的是「设置面板」的选择；以前误读了 AI 面板的临时选择，导致设置永远不生效
+  const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
   const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp };
   try {
     await post('/api/config', body);
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
     $s('#dlgSet').close?.();
     toast('设置已保存');
+    // 保存后立刻刷新本地配置，上传路径才不会拿着旧的默认版本
+    try { CFG = await api('/api/config'); } catch (e) { /* 忽略 */ }
     refreshLive();
     loadSetAbout();
   } catch (e) {
@@ -1992,6 +2012,7 @@ function bind() {
         const nm = guessNameFromHtml(html);
         if (nm) t.title = nm;
         saveTasks(); try { renderTasks(); } catch (e) {}
+        try { if (t.id === CUR) { show('running'); renderRun(t); } } catch (e) {}
         runQueue();
       });
     };
@@ -2101,11 +2122,19 @@ function bind() {
     saveSet();
   };
   $s('#btnSetTest').onclick = async () => {
-    toast('测试中…');
+    // dialog 是 top-layer，toast 永远在它下面：结果必须写进弹窗里，否则用户看不见
+    const out = $s('#modelTestOut');
+    if (out) out.textContent = '测试中…';
     try {
       const r = await api('/api/doctor');
-      toast(r.ok ? '引擎和 AI 都正常' : '有问题：' + friendly(r.error || ''));
-    } catch (e) { toast(friendly(e.message)); }
+      const msg = r.ok ? '引擎和 AI 都正常' : '有问题：' + friendly(r.error || '');
+      if (out) out.textContent = msg;
+      else toast(msg);
+    } catch (e) {
+      const msg = friendly(e.message);
+      if (out) out.textContent = msg;
+      else toast(msg);
+    }
   };
 
   $s('#btnAbout').onclick = openAbout;
