@@ -9,7 +9,8 @@ NODE="$DEV/Contents/Resources/bin/node"
 VER="${1:?用法: scripts/release.sh 1.2.0}"
 
 echo "== 1/5 同步源码到开发实例 =="
-rsync -a --delete "$HERE/server.mjs" "$DEV/Contents/Resources/server/"
+# 单文件同步不需要 --delete（对目录用 --delete 会误删开发实例里的产物与配置）
+rsync -a "$HERE/server.mjs" "$DEV/Contents/Resources/server/"
 rsync -a "$HERE/public/" "$DEV/Contents/Resources/server/public/"
 rsync -a "$HERE/vendor/" "$DEV/Contents/Resources/server/vendor/"
 rsync -a --exclude node_modules --exclude config.json --exclude history.json "$HERE/" "$DEV/Contents/Resources/server/" --exclude 'out' --exclude 'build' --exclude '.git' 2>/dev/null || true
