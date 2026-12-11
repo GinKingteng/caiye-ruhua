@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, s
 import { spawn, execFileSync } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, openUrl, revealPath, IS_WIN } from './platform.mjs';
+import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, openUrl, revealPath, IS_WIN, IS_MAC } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -985,7 +985,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/open-url') {
       const body = await readBody(req);
-      const ok = openUrl(body.url);
+      // 渠道统计要分开 mac / Windows 来源：把前端传的 ch=caiye 补成 ch=caiye-mac / caiye-win
+      const ch = IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux');
+      const url = String(body.url || '').replace(/([?&]ch=)[^&]*/, `$1${ch}`);
+      const ok = openUrl(url);
       return send(res, ok ? 200 : 400, { ok });
     }
     if (req.method === 'GET' && path === '/api/health') {
