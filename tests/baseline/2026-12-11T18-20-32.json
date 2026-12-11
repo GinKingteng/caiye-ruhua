@@ -1,0 +1,718 @@
+{
+  "stamp": "2026-12-11T18-20-32",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.9186,
+    "avgContentRasterRatio": 0.0538,
+    "avgPlateRasterRatio": 0.0478,
+    "avgImageAreaRatio": 0.0538,
+    "avgTextCoverage": 0.2348,
+    "multiPageRate": "6/6=100.0%",
+    "avgVisualDiff": 4.3,
+    "visualCount": 1,
+    "totalLinks": 36,
+    "totalPages": 6,
+    "textBasis": "dom",
+    "maxElapsedMs": 9111
+  },
+  "warnings": [],
+  "results": [
+    {
+      "file": "powergrid.html",
+      "ok": true,
+      "pages": 6,
+      "pagesExpected": 6,
+      "multiPageRate": 1,
+      "navItemsExpected": 6,
+      "navItemsAuto": 6,
+      "viewsAuto": 6,
+      "totalEls": 614,
+      "textEls": 268,
+      "rotatedEls": 0,
+      "imageEls": 50,
+      "bgShotEls": 0,
+      "nativeRatio": 0.9186,
+      "contentRasterRatio": 0.0538,
+      "plateRasterRatio": 0.0478,
+      "rasterUnionRatio": 0.1016,
+      "imageAreaRatio": 0.0538,
+      "bgAreaRatio": 0,
+      "pageAreaPx": 7776000,
+      "contentAreaPx": 418308,
+      "plateAreaPx": 371753,
+      "textCoverage": 0.2348,
+      "textBasis": "dom",
+      "textUnits": 105,
+      "textUnitsHit": 21,
+      "textMisses": [
+        {
+          "text": "搜索功能、设备、告警…",
+          "coverage": 0.29
+        },
+        {
+          "text": "数据更新时间：",
+          "coverage": 0
+        },
+        {
+          "text": "2026-12-12 02:20:31",
+          "coverage": 0
+        },
+        {
+          "text": "· 数据源：SCADA / EMS",
+          "coverage": 0
+        },
+        {
+          "text": "今日",
+          "coverage": 0
+        },
+        {
+          "text": "🔄 刷新数据",
+          "coverage": 0
+        },
+        {
+          "text": "⬇ 导出报表",
+          "coverage": 0
+        },
+        {
+          "text": "当前总负荷",
+          "coverage": 0.25
+        },
+        {
+          "text": "8,642",
+          "coverage": 0
+        },
+        {
+          "text": "MW",
+          "coverage": 0
+        },
+        {
+          "text": "较昨日同期",
+          "coverage": 0
+        },
+        {
+          "text": "今日发电量",
+          "coverage": 0
+        }
+      ],
+      "sourceTextCount": 105,
+      "matchedTextCount": 21,
+      "links": 36,
+      "navMarkers": 0,
+      "elapsedMs": 9111,
+      "wallMs": 9135,
+      "rpBytes": 277714,
+      "dir": "html-mxjb9w5f",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 1440,
+          "h": 900,
+          "els": 35,
+          "contentPx": 382996,
+          "platePx": 9288,
+          "contentRatio": 0.2955,
+          "plateRatio": 0.0072
+        },
+        {
+          "page": 2,
+          "w": 1440,
+          "h": 900,
+          "els": 36,
+          "contentPx": 6256,
+          "platePx": 315496,
+          "contentRatio": 0.0048,
+          "plateRatio": 0.2434
+        },
+        {
+          "page": 3,
+          "w": 1440,
+          "h": 900,
+          "els": 269,
+          "contentPx": 6256,
+          "platePx": 9288,
+          "contentRatio": 0.0048,
+          "plateRatio": 0.0072
+        },
+        {
+          "page": 4,
+          "w": 1440,
+          "h": 900,
+          "els": 35,
+          "contentPx": 6256,
+          "platePx": 18576,
+          "contentRatio": 0.0048,
+          "plateRatio": 0.0143
+        },
+        {
+          "page": 5,
+          "w": 1440,
+          "h": 900,
+          "els": 152,
+          "contentPx": 10288,
+          "platePx": 9817,
+          "contentRatio": 0.0079,
+          "plateRatio": 0.0076
+        },
+        {
+          "page": 6,
+          "w": 1440,
+          "h": 900,
+          "els": 87,
+          "contentPx": 6256,
+          "platePx": 9288,
+          "contentRatio": 0.0048,
+          "plateRatio": 0.0072
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "img-html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-html_button_8",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-chartLoad",
+          "w": 546,
+          "h": 230,
+          "kind": "content",
+          "purity": 0.0324,
+          "colors": 1600,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-chartBar",
+          "w": 546,
+          "h": 230,
+          "kind": "content",
+          "purity": 0.0723,
+          "colors": 1030,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-chartDonut",
+          "w": 546,
+          "h": 230,
+          "kind": "content",
+          "purity": 0.3892,
+          "colors": 474,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p2_html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p2_html_button_8",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p2_html_button_9",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_2-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p2_html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_2-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_2-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-page_2-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-chartAnalysis",
+          "w": 1142,
+          "h": 260,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 0,
+          "reason": "整图透明",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p3_html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p3_html_button_11",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_3-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p3_html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_3-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_3-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-page_3-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p4_html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p4_html_button_8",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p4_html_button_13",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_4-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p4_html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_4-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_4-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-page_4-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p5_html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p5_html_button_14",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_5-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p5_html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_5-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_5-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-page_5-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p5_html_label_39",
+          "w": 23,
+          "h": 23,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p5_html_image_123",
+          "w": 84,
+          "h": 48,
+          "kind": "content",
+          "purity": 0.4167,
+          "colors": 6,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p6_html_image_4",
+          "w": 36,
+          "h": 36,
+          "kind": "content",
+          "purity": 0.0172,
+          "colors": 114,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-btn-p6_html_button_16",
+          "w": 216,
+          "h": 43,
+          "kind": "plate",
+          "purity": 1,
+          "colors": 1,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_6-btnCollapse",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.3143,
+          "colors": 26,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-p6_html_image_22",
+          "w": 16,
+          "h": 21,
+          "kind": "content",
+          "purity": 0.1136,
+          "colors": 140,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_6-btnTheme",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0131,
+          "colors": 151,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "img-page_6-btnBell",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.0081,
+          "colors": 247,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-page_6-btnUser",
+          "w": 34,
+          "h": 34,
+          "kind": "content",
+          "purity": 0.027,
+          "colors": 115,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "visual": {
+        "mean": 4.3,
+        "blocks": [
+          4.8,
+          2.5,
+          3.3,
+          3.6,
+          4.8,
+          4.1,
+          3,
+          4.6,
+          8.1
+        ],
+        "blockOrder": [
+          "左上",
+          "中上",
+          "右上",
+          "左中",
+          "中中",
+          "右中",
+          "左下",
+          "中下",
+          "右下"
+        ],
+        "srcShot": "/var/folders/76/qlywqjx57079n9t10tmkwl_40000gn/T/proto-studio-vis-shots/html-mxjb9w5f-src.png",
+        "preview": "/tmp/p2-out/html-mxjb9w5f/01-preview.png",
+        "srcSize": [
+          1440,
+          900
+        ],
+        "previewSize": [
+          2880,
+          1800
+        ],
+        "alignSize": [
+          1440,
+          900
+        ],
+        "sizeMismatch": false,
+        "note": ""
+      },
+      "rates": {
+        "pages": "6/6=100.0%",
+        "visual": "4.3%"
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "pages": 1,
+  "navItems": 0,
+  "note": "单页长页面样本：无导航/无第二个视图，靠滚动触发懒加载图片与两个隐藏区块（#reveal、#reveal2）。pages=1 是人工看源码确认的；关键判据不是页数，而是采集后能否拿到滚动后出现的内容（见 tests/fixtures/long-page.expect.json 与 /tmp 采集记录）。"
+}

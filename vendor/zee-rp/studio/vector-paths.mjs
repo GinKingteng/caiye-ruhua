@@ -1867,3 +1867,197 @@ export function rp9ControlPointsToSubpaths(controlPoints, width, height) {
       return { closed, points };
     });
 }
+
+// ---------------------------------------------------------------------------
+// 描边 → 填充轮廓（R2v，2026-12-12）
+//
+// Axure 的 VectorShape 只有「填充区域」语义：ControlPoints 描述的是闭合轮廓，
+// 一条开放折线的 stroke 在 Axure 里没有等价物（要么不画，要么被当成闭合区域填满）。
+// 所以纯描边元素（网格线 / 折线 / 圆环）在写 ControlPoints 之前必须先轮廓化成
+// 「有宽度的多边形」，再用自身颜色做 fill。这样 1px 网格线与 2.5px 折线都能 1:1 还原，
+// 并且仍然是可编辑矢量（不是位图）。
+//
+// 轮廓化的三条约束：
+//   · 每个轮廓只产出一条闭环（open path 用「左链行进 + 右链折返」拼成单环），
+//     避免多环重叠时被 Axure 的填充规则打出空洞；
+//   · 闭合环（圆/椭圆描边）产出外环 + 内环两条，内环标 hole，交给
+//     buildRp9ControlPointsForSubpaths 统一反向；
+//   · stroke-dasharray 按真实长度切成多段，各自轮廓化 —— 虚线在 Axure 里就是
+//     一串实心短段，视觉与浏览器一致，而不是被偷偷画成实线。
+// ---------------------------------------------------------------------------
+
+const OL_EPS = 1e-6;
+
+function olDist(a, b) {
+  return Math.hypot((a?.x || 0) - (b?.x || 0), (a?.y || 0) - (b?.y || 0));
+}
+
+function olUnitNormal(p0, p1) {
+  const dx = p1.x - p0.x, dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < OL_EPS) return null;
+  return { x: -dy / len, y: dx / len };
+}
+
+// 每个顶点上的「左法线偏移向量」。拐角用 miter，缩放到 hw/cos(半角)；
+// 尖角（半角余弦 < 0.25，即拐角 > 151°）封顶 4×hw，宁可缺口也不要拖着长刺。
+function olOffsetVectors(points, hw, closed) {
+  const n = points.length;
+  const normals = [];
+  for (let i = 0; i + 1 < n; i++) normals.push(olUnitNormal(points[i], points[i + 1]));
+  if (closed && n > 1) normals.push(olUnitNormal(points[n - 1], points[0]));
+  const ov = new Array(n);
+  for (let i = 0; i < n; i++) {
+    let a, b;
+    if (closed) {
+      a = normals[(i - 1 + n) % n];
+      b = normals[i % normals.length];
+    } else if (i === 0) {
+      b = normals[0];
+    } else if (i === n - 1) {
+      a = normals[normals.length - 1];
+    } else {
+      a = normals[i - 1];
+      b = normals[i];
+    }
+    if (!a && !b) { ov[i] = { x: 0, y: 0 }; continue; }
+    if (!a) { ov[i] = { x: b.x * hw, y: b.y * hw }; continue; }
+    if (!b) { ov[i] = { x: a.x * hw, y: a.y * hw }; continue; }
+    const mx = a.x + b.x, my = a.y + b.y, ml = Math.hypot(mx, my);
+    if (ml < OL_EPS) { ov[i] = { x: a.x * hw, y: a.y * hw }; continue; }
+    const ux = mx / ml, uy = my / ml;
+    const cosHalf = ux * a.x + uy * a.y;
+    const scale = cosHalf > 0.25 ? Math.min(hw / cosHalf, hw * 4) : hw * 4;
+    ov[i] = { x: ux * scale, y: uy * scale };
+  }
+  return ov;
+}
+
+function olOffset(points, hw, sign) {
+  const ov = olOffsetVectors(points, hw, false);
+  return points.map((p, i) => ({ x: p.x + ov[i].x * sign, y: p.y + ov[i].y * sign }));
+}
+
+// 开放折线 → 一条闭环：左链正序 + 右链逆序，两端 butt 相连
+function olOpenOutline(points, hw) {
+  const left = olOffset(points, hw, 1);
+  const right = olOffset(points, hw, -1);
+  return [...left, ...right.reverse()];
+}
+
+function olClosedOutline(points, hw) {
+  const ov = olOffsetVectors(points, hw, true);
+  const outer = points.map((p, i) => ({ x: p.x + ov[i].x, y: p.y + ov[i].y }));
+  const inner = points.map((p, i) => ({ x: p.x - ov[i].x, y: p.y - ov[i].y }));
+  return { outer, inner };
+}
+
+// 按 dash 模式把一条折线切成若干「实段」。长度为 0 的模式直接返回原折线。
+export function dashSplitPolyline(points, pattern) {
+  const pat = (Array.isArray(pattern) ? pattern : []).map(Number).filter(v => Number.isFinite(v) && v > 0);
+  if (pat.length < 1 || points.length < 2) return [points];
+  const patFull = pat.length === 1 ? [pat[0], pat[0]] : pat;
+  const pieces = [];
+  let cur = [{ x: points[0].x, y: points[0].y }];
+  let idx = 0, remain = patFull[0], on = true;
+  for (let i = 0; i + 1 < points.length; i++) {
+    let px = points[i].x, py = points[i].y;
+    const bx = points[i + 1].x, by = points[i + 1].y;
+    let dx = bx - px, dy = by - py;
+    let segLen = Math.hypot(dx, dy);
+    while (segLen > OL_EPS) {
+      const use = Math.min(segLen, remain);
+      const t = use / segLen;
+      const nx = px + dx * t, ny = py + dy * t;
+      if (on) cur.push({ x: nx, y: ny });
+      px = nx; py = ny;
+      dx = bx - px; dy = by - py;
+      const prevLen = segLen;
+      segLen = Math.hypot(dx, dy);
+      remain -= use;
+      if (remain <= OL_EPS) {
+        if (on) {
+          if (cur.length >= 2) pieces.push(cur);
+          cur = [];
+        } else {
+          cur = [{ x: px, y: py }];
+        }
+        idx = (idx + 1) % patFull.length;
+        remain = patFull[idx];
+        on = !on;
+      }
+      if (segLen >= prevLen) break;
+    }
+    if (on && cur.length === 0) cur = [{ x: px, y: py }];
+  }
+  if (on && cur.length >= 2) pieces.push(cur);
+  return pieces.length ? pieces : [points];
+}
+
+// stroke-dashoffset：把点列沿自身长度旋转，让 dash 从 offset 处起算。
+//   SVG 里 dashoffset 正数 = 起点沿路径后退，负数 = 前进；这里等价成「沿点列顺序前进」的
+//   位移量 = -dashoffset mod 周长。闭合环返回首尾重复的点列（便于 dash 切割），开放路径原样返回。
+function olShiftPolyline(points, offset, closed) {
+  const pts = closed ? [...points, points[0]] : [...points];
+  if (!pts || pts.length < 2) return pts;
+  if (!Number.isFinite(offset) || offset === 0) return pts;
+  const segLen = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = olDist(pts[i - 1], pts[i]);
+    segLen.push(d);
+    total += d;
+  }
+  if (total < OL_EPS) return pts;
+  // SVG 语义：offset 正数向后（-offset），负数向前（+|offset|）
+  let off = ((-offset) % total + total) % total;
+  if (off < 1e-9) return pts;
+  let acc = 0, idx = 0;
+  while (idx < segLen.length && acc + segLen[idx] < off) { acc += segLen[idx]; idx++; }
+  if (idx >= segLen.length) return pts;
+  const frac = segLen[idx] > 1e-12 ? (off - acc) / segLen[idx] : 0;
+  const a = pts[idx], b = pts[idx + 1] || pts[0];
+  const start = { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac };
+  const out = [start, ...pts.slice(idx + 1), ...pts.slice(0, idx + 1)];
+  if (closed) out.push({ x: start.x, y: start.y });
+  return out;
+}
+
+// 主入口：把一组描边子路径轮廓化成填充用的闭环。
+//   subpaths    parseSvgPathD 的输出（含贝塞尔控制点，内部会先展平）
+//   strokeWidth 描边宽度（与 viewBox 同单位）
+//   dash        可选，[on, off, ...] 像素长度
+// 返回 [{ closed:true, points:[{x,y}], hole? }]
+export function outlineStrokeSubpaths(subpaths, strokeWidth, dash = null, dashOffset = 0) {
+  const hw = Math.max(0.2, Number(strokeWidth) || 1) / 2;
+  const rings = [];
+  const list = Array.isArray(subpaths) ? subpaths : [];
+  for (const sp of list) {
+    let pts = [];
+    try { pts = flattenSubpath(sp, 12); } catch { pts = []; }
+    if (!pts || pts.length < 2) continue;
+    if (sp.closed) {
+      if (pts.length > 2 && olDist(pts[0], pts[pts.length - 1]) < 1e-4) pts = pts.slice(0, -1);
+      if (pts.length < 3) continue;
+      // 先按 dashoffset 旋转起点（环形图的扇区靠它错开），再切 dash
+      const ring = olShiftPolyline(pts, dashOffset, true);
+      if (dash) {
+        for (const piece of dashSplitPolyline(ring, dash)) {
+          if (piece.length >= 2) rings.push({ closed: true, points: olOpenOutline(piece, hw) });
+        }
+      } else {
+        const base = ring.length > 1 ? ring.slice(0, -1) : ring;
+        const { outer, inner } = olClosedOutline(base, hw);
+        rings.push({ closed: true, points: outer });
+        rings.push({ closed: true, hole: true, points: inner });
+      }
+    } else {
+      const shifted = Number.isFinite(dashOffset) && dashOffset !== 0 ? olShiftPolyline(pts, dashOffset, false) : pts;
+      const pieces = dash ? dashSplitPolyline(shifted, dash) : [shifted];
+      for (const piece of pieces) {
+        if (piece.length >= 2) rings.push({ closed: true, points: olOpenOutline(piece, hw) });
+      }
+    }
+  }
+  return rings;
+}

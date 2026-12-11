@@ -1,0 +1,5 @@
+{
+  "pages": 1,
+  "navItems": 0,
+  "note": "合并单元格样本：thead 两行（rowspan/colspan 混合）、tbody 每组两行（首列 rowspan=2）、tfoot 合计行 colspan=5。用于验证合并格几何与列宽对齐。"
+}

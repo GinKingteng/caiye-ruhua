@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>青藤运维 · 全场景基准</title>
+<style>
+  :root{--bg:#f5f7fa;--card:#fff;--ink:#111827;--ink2:#6b7280;--line:#e5e7eb;--brand:#2f6bff;--brand2:#7c3aed;--ok:#10b981;--warn:#f59e0b;--bad:#ef4444;--nav:#0f172a;}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:14px}
+  .app{display:flex;min-height:100vh}
+  .sidebar{position:fixed;left:0;top:0;bottom:0;width:220px;background:var(--nav);color:#cbd5e1;display:flex;flex-direction:column;z-index:20}
+  .brand{height:56px;display:flex;align-items:center;gap:10px;padding:0 16px;color:#fff;font-weight:700;font-size:15px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .brand .logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:flex;align-items:center;justify-content:center;font-size:14px}
+  .nav{padding:12px 10px;flex:1;overflow-y:auto}
+  .nav-group{padding:10px 8px 6px;font-size:11px;color:#64748b;letter-spacing:.08em}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;color:#cbd5e1;text-decoration:none;font-size:13.5px;margin-bottom:2px;cursor:pointer}
+  .nav-item:hover{background:rgba(255,255,255,.06);color:#fff}
+  .nav-item.active{background:var(--brand);color:#fff}
+  .nav-item .badge{margin-left:auto;background:#ef4444;color:#fff;border-radius:9px;padding:0 6px;font-size:11px;line-height:18px}
+  .nav-sub{margin-left:34px;display:none;flex-direction:column;gap:2px}
+  .nav-sub.open{display:flex}
+  .nav-sub a{padding:6px 8px;border-radius:6px;color:#94a3b8;text-decoration:none;font-size:12.5px}
+  .nav-sub a:hover{background:rgba(255,255,255,.06);color:#fff}
+  .side-foot{padding:12px 16px;border-top:1px solid rgba(255,255,255,.08);font-size:11.5px;color:#64748b}
+  .topbar{position:fixed;left:220px;right:0;top:0;height:56px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px;z-index:19}
+  .crumb{font-size:12.5px;color:var(--ink2)}
+  .search{flex:1;max-width:360px;display:flex;align-items:center;gap:8px;background:#f3f4f6;border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--ink2)}
+  .search input{border:0;outline:0;background:transparent;flex:1;font-size:13px;color:var(--ink)}
+  .top-actions{display:flex;align-items:center;gap:14px;margin-left:auto}
+  .bell{position:relative;cursor:pointer}
+  .bell .dot{position:absolute;top:-3px;right:-5px;background:#ef4444;color:#fff;border-radius:8px;font-size:10px;line-height:16px;padding:0 4px}
+  .user{display:flex;align-items:center;gap:8px;cursor:pointer;position:relative}
+  .avatar{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#f59e0b,#ef4444);display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:700}
+  .dropdown{position:absolute;right:0;top:40px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.12);padding:6px;display:none;min-width:160px;z-index:30}
+  .dropdown.open{display:block}
+  .dropdown a{display:block;padding:8px 10px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px}
+  .dropdown a:hover{background:#f3f4f6}
+  .main{margin-left:220px;padding:74px 20px 40px;flex:1;min-width:0}
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:wrap}
+  .tab{padding:9px 14px;border-radius:8px 8px 0 0;font-size:13.5px;color:var(--ink2);cursor:pointer;border:1px solid transparent;border-bottom:0}
+  .tab.active{color:var(--brand);background:#fff;border-color:var(--line);position:relative;top:1px}
+  .view{display:none}
+  .view.active{display:block}
+  .grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  .kpi{display:flex;flex-direction:column;gap:8px}
+  .kpi .top{display:flex;justify-content:space-between;align-items:center;color:var(--ink2);font-size:12.5px}
+  .kpi .num{font-size:26px;font-weight:700;letter-spacing:-.02em}
+  .kpi .trend{font-size:12px;color:var(--ok)}
+  .kpi .ico{width:34px;height:34px;border-radius:9px;background:#eef2ff;display:flex;align-items:center;justify-content:center}
+  .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11.5px;background:#ecfdf5;color:#047857}
+  .pill.warn{background:#fffbeb;color:#b45309}
+  .pill.bad{background:#fef2f2;color:#b91c1c}
+  .pill.info{background:#eff6ff;color:#1d4ed8}
+  .section-title{display:flex;align-items:center;justify-content:space-between;margin:20px 0 10px}
+  .section-title h2{font-size:15px;margin:0}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer}
+  .btn:hover{background:#f9fafb}
+  .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+  .btn.primary:hover{background:#2559e0}
+  .btn.danger{background:#fff;color:#b91c1c;border-color:#fecaca}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .grid2{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+  .chart{width:100%;height:220px}
+  .mini-table{width:100%;border-collapse:collapse}
+  .mini-table th,.mini-table td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:left;font-size:12.5px}
+  .mini-table th{color:var(--ink2);font-weight:600;background:#f9fafb}
+  .full-table{width:100%;border-collapse:collapse;background:#fff}
+  .full-table th,.full-table td{border:1px solid var(--line);padding:10px 12px;font-size:12.5px;text-align:left}
+  .full-table thead th{background:#f9fafb;color:var(--ink2);font-weight:600}
+  .full-table tbody tr:hover{background:#f9fafb}
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+  .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  .select,.input{height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font-size:13px;background:#fff;outline:0}
+  .input:focus,.select:focus{border-color:var(--brand)}
+  .pager{display:flex;gap:6px;align-items:center;justify-content:flex-end;margin-top:12px;color:var(--ink2);font-size:12.5px}
+  .pager button{width:28px;height:28px;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer}
+  .pager button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+  .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+  .field{display:flex;flex-direction:column;gap:6px}
+  .field label{font-size:12.5px;color:var(--ink2)}
+  .field .hint{font-size:11.5px;color:#9ca3af}
+  .check-row{display:flex;gap:18px;flex-wrap:wrap;margin-top:4px}
+  .check{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+  .check input{width:15px;height:15px}
+  .switch{position:relative;display:inline-block;width:40px;height:22px}
+  .switch input{opacity:0;width:0;height:0}
+  .slider{position:absolute;inset:0;background:#e5e7eb;border-radius:99px;transition:.2s}
+  .slider:before{content:"";position:absolute;width:18px;height:18px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .switch input:checked + .slider{background:var(--brand)}
+  .switch input:checked + .slider:before{transform:translateX(18px)}
+  details.panel{border:1px solid var(--line);border-radius:10px;background:#fff;padding:0;margin-bottom:10px}
+  details.panel summary{cursor:pointer;padding:12px 14px;font-weight:600;font-size:13.5px;list-style:none}
+  details.panel summary::-webkit-details-marker{display:none}
+  details.panel[open] summary{border-bottom:1px solid var(--line)}
+  details.panel .body{padding:12px 14px;font-size:13px;color:var(--ink2)}
+  .modal-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;z-index:40;align-items:center;justify-content:center}
+  .modal-backdrop.open{display:flex}
+  .modal{width:560px;max-width:calc(100vw - 40px);background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(2,6,23,.28);overflow:hidden}
+  .modal-hd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line);font-weight:700;font-size:14px}
+  .modal-hd button{border:0;background:transparent;font-size:18px;cursor:pointer;color:var(--ink2)}
+  .modal-bd{padding:16px}
+  .modal-ft{padding:14px 16px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px}
+  .tooltip-wrap{position:relative;display:inline-block}
+  .tooltip-wrap:hover .tooltip{display:block}
+  .tooltip{display:none;position:absolute;bottom:130%;left:50%;transform:translateX(-50%);white-space:nowrap;background:#111827;color:#fff;font-size:11.5px;padding:5px 8px;border-radius:6px;z-index:50}
+  .hero{background:linear-gradient(135deg,#1d4ed8 0%,#7c3aed 55%,#ec4899 100%);color:#fff;border-radius:14px;padding:20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .hero h1{margin:0 0 6px;font-size:20px}
+  .hero p{margin:0;opacity:.85;font-size:13px}
+  .hero .ghost{border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.12);color:#fff;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer}
+  .progress{height:8px;background:#eef2f7;border-radius:99px;overflow:hidden}
+  .progress i{display:block;height:100%;background:linear-gradient(90deg,#22c55e,#3b82f6);border-radius:99px}
+  .tag-bar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 0}
+  .tag{font-size:11.5px;background:#eef2ff;color:#4338ca;border-radius:6px;padding:3px 8px}
+  .deep-wrap h4{margin:0 0 6px;font-size:13px}
+  .deep-wrap .deep{padding-left:14px;border-left:2px solid #eef2ff}
+  .long-block{height:1600px;background:repeating-linear-gradient(45deg,#f8fafc,#f8fafc 20px,#f1f5f9 20px,#f1f5f9 40px);border:1px dashed #cbd5e1;border-radius:12px;display:flex;align-items:flex-start;justify-content:center;padding-top:20px;color:#64748b;font-size:12.5px}
+  .dark-card{background:#0b1220;color:#e2e8f0;border-radius:12px;padding:16px}
+  .dark-card .muted{color:#94a3b8;font-size:12px}
+  .avatar-sm{width:24px;height:24px;border-radius:50%;background:#e0e7ff;color:#3730a3;font-size:10px;display:inline-flex;align-items:center;justify-content:center;margin-right:6px}
+  .tabs2{display:flex;gap:6px;margin-bottom:12px}
+  .tabs2 .t2{padding:6px 10px;border-radius:8px;background:#f3f4f6;font-size:12.5px;cursor:pointer}
+  .tabs2 .t2.on{background:#111827;color:#fff}
+  @media(max-width:1100px){.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">QT</span>青藤运维平台</div>
+    <nav class="nav">
+      <div class="nav-group">工作台</div>
+      <a class="nav-item active" data-view="overview" href="#overview"><span class="ico">▦</span>概览<span class="badge">7</span></a>
+      <a class="nav-item" data-view="orders" href="#orders"><span class="ico">☰</span>订单管理</a>
+      <div class="nav-sub open">
+        <a data-view="orders" href="#orders">全部订单</a>
+        <a data-view="orders" href="#orders">待处理</a>
+        <a data-view="orders" href="#orders">已完成</a>
+      </div>
+      <a class="nav-item" data-view="customer" href="#customer"><span class="ico">☺</span>客户档案</a>
+      <a class="nav-item" data-view="reports" href="#reports"><span class="ico">↗</span>报表中心</a>
+      <div class="nav-group">系统</div>
+      <a class="nav-item" data-view="settings" href="#settings"><span class="ico">⚙</span>系统设置</a>
+      <a class="nav-item" href="#help" target="_blank">帮助文档</a>
+    </nav>
+    <div class="side-foot">调度系统运行正常 · v3.4.2</div>
+  </aside>
+
+  <header class="topbar">
+    <div class="crumb">工作台 / <span id="crumb">概览</span></div>
+    <div class="search"><span>⌕</span><input placeholder="搜索订单、客户、设备…"></div>
+    <div class="top-actions">
+      <div class="bell tooltip-wrap">🔔<span class="dot">9</span><div class="tooltip">9 条未读通知</div></div>
+      <div class="user"><div class="avatar">张</div><span>张伟</span>▾
+        <div class="dropdown" id="userMenu">
+          <a href="#profile">个人资料</a><a href="#security">安全设置</a><a href="#logout">退出登录</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="hero">
+      <div><h1>早上好，张伟</h1><p>今天有 7 条未处理告警，3 个订单待审核。</p></div>
+      <button class="ghost" id="openNewOrder">快捷新建订单</button>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <div class="tab active" role="tab" data-view="overview" aria-controls="view-overview">概览</div>
+      <div class="tab" role="tab" data-view="orders" aria-controls="view-orders">订单列表</div>
+      <div class="tab" role="tab" data-view="customer" aria-controls="view-customer">客户档案</div>
+      <div class="tab" role="tab" data-view="reports" aria-controls="view-reports">报表</div>
+      <div class="tab" role="tab" data-view="settings" aria-controls="view-settings">设置</div>
+    </div>
+
+    <section class="view active" id="view-overview" role="tabpanel">
+      <div class="grid4">
+        <div class="card kpi"><div class="top"><span>今日订单</span><span class="ico">📦</span></div><div class="num">1,286</div><div class="trend">▲ 12.4% 较昨日</div></div>
+        <div class="card kpi"><div class="top"><span>成交金额</span><span class="ico">💰</span></div><div class="num">¥286,400</div><div class="trend">▲ 8.2% 较昨日</div></div>
+        <div class="card kpi"><div class="top"><span>新增客户</span><span class="ico">👥</span></div><div class="num">342</div><div class="trend">▲ 5.1% 较昨日</div></div>
+        <div class="card kpi"><div class="top"><span>未处理告警</span><span class="ico">⚠</span></div><div class="num">7</div><div class="trend" style="color:#b91c1c">▼ 3 条严重</div></div>
+      </div>
+
+      <div class="section-title"><h2>近半年订单趋势</h2><div class="row"><span class="pill info">实际</span><span class="pill">预测</span></div></div>
+      <div class="card"><svg class="chart" viewBox="0 0 640 220" preserveAspectRatio="none">
+        <g stroke="#e5e7eb" stroke-width="1"><line x1="0" y1="40" x2="640" y2="40"/><line x1="0" y1="90" x2="640" y2="90"/><line x1="0" y1="140" x2="640" y2="140"/><line x1="0" y1="190" x2="640" y2="190"/></g>
+        <polyline fill="none" stroke="#2f6bff" stroke-width="3" points="20,170 120,150 220,120 320,132 420,96 520,86 620,70"/>
+        <polyline fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="6 4" points="20,180 120,164 220,140 320,146 420,120 520,100 620,88"/>
+        <circle cx="420" cy="96" r="4" fill="#2f6bff"/><circle cx="520" cy="86" r="4" fill="#2f6bff"/>
+      </svg></div>
+
+      <div class="grid2" style="margin-top:14px">
+        <div class="card">
+          <div class="section-title" style="margin-top:0"><h2>最近订单</h2><a href="#orders" class="pill info">查看全部</a></div>
+          <div class="table-wrap"><table class="mini-table">
+            <thead><tr><th>订单号</th><th>客户</th><th>金额</th><th>状态</th><th>下单日期</th></tr></thead>
+            <tbody>
+              <tr><td>SO-20240618</td><td>杭州青藤科技有限公司</td><td>¥12,800.00</td><td><span class="pill warn">待审核</span></td><td>2024-06-18</td></tr>
+              <tr><td>SO-20240617</td><td>上海云启网络科技</td><td>¥8,650.00</td><td><span class="pill">已完成</span></td><td>2024-06-17</td></tr>
+              <tr><td>SO-20240616</td><td>深圳市恒达电子有限公司</td><td>¥24,300.00</td><td><span class="pill bad">已取消</span></td><td>2024-06-16</td></tr>
+              <tr><td>SO-20240615</td><td>北京知行教育咨询</td><td>¥9,280.00</td><td><span class="pill info">处理中</span></td><td>2024-06-15</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="section-title" style="margin-top:0"><h2>服务健康度</h2><select class="select" style="height:28px"><option>按类型</option><option>按区域</option></select></div>
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div><div class="row" style="justify-content:space-between;font-size:12.5px"><span>主变压器</span><b>96%</b></div><div class="progress"><i style="width:96%"></i></div></div>
+            <div><div class="row" style="justify-content:space-between;font-size:12.5px"><span>断路器</span><b>92%</b></div><div class="progress"><i style="width:92%"></i></div></div>
+            <div><div class="row" style="justify-content:space-between;font-size:12.5px"><span>电容器组</span><b>63%</b></div><div class="progress"><i style="width:63%"></i></div></div>
+          </div>
+          <div class="dark-card" style="margin-top:14px"><div style="font-weight:600">今日发电量</div><div style="font-size:24px;font-weight:700;margin:4px 0">19,853 <small style="font-size:12px;font-weight:400">MWh</small></div><div class="muted">▲ 1.2% 较昨日同期 · 实时数据</div></div>
+        </div>
+      </div>
+
+      <div class="section-title"><h2>能源结构</h2></div>
+      <div class="card"><svg class="chart" viewBox="0 0 300 200" style="height:180px">
+        <circle cx="150" cy="100" r="80" fill="none" stroke="#3b82f6" stroke-width="40" stroke-dasharray="251 502"/>
+        <circle cx="150" cy="100" r="80" fill="none" stroke="#10b981" stroke-width="40" stroke-dasharray="120 502" stroke-dashoffset="-251"/>
+        <circle cx="150" cy="100" r="80" fill="none" stroke="#f59e0b" stroke-width="40" stroke-dasharray="80 502" stroke-dashoffset="-371"/>
+        <circle cx="150" cy="100" r="80" fill="none" stroke="#7c3aed" stroke-width="40" stroke-dasharray="51 502" stroke-dashoffset="-451"/>
+        <text x="150" y="105" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">100%</text>
+      </svg></div>
+    </section>
+
+    <section class="view" id="view-orders" role="tabpanel">
+      <div class="toolbar">
+        <input class="input" placeholder="按订单号 / 客户搜索" style="width:240px">
+        <select class="select"><option>全部状态</option><option>待审核</option><option>处理中</option><option>已完成</option></select>
+        <select class="select"><option>最近 30 天</option><option>最近 90 天</option></select>
+        <button class="btn">重置</button>
+        <button class="btn primary">导出报表</button>
+        <button class="btn" id="openNewOrder2">新建订单</button>
+        <span style="margin-left:auto;color:#6b7280;font-size:12.5px">共 128 条</span>
+      </div>
+      <div class="table-wrap">
+        <table class="full-table">
+          <thead>
+            <tr><th rowspan="2" style="width:36px"><input type="checkbox" aria-label="全选"></th><th rowspan="2">订单编号</th><th colspan="2">客户信息</th><th rowspan="2">金额</th><th rowspan="2">状态</th><th rowspan="2">下单日期</th><th rowspan="2">操作</th></tr>
+            <tr><th>客户名称</th><th>联系人</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><input type="checkbox"></td><td>SO-20240618</td><td>杭州青藤科技有限公司</td><td>张伟</td><td>¥12,800.00</td><td><span class="pill warn">待审核</span></td><td>2024-06-18</td><td><a href="#detail1">详情</a></td></tr>
+            <tr><td><input type="checkbox" checked></td><td>SO-20240617</td><td>上海云启网络科技</td><td>李静</td><td>¥8,650.00</td><td><span class="pill">已完成</span></td><td>2024-06-17</td><td><a href="#detail2">详情</a></td></tr>
+            <tr><td><input type="checkbox"></td><td>SO-20240616</td><td>深圳市恒达电子有限公司</td><td>王强</td><td>¥24,300.00</td><td><span class="pill bad">已取消</span></td><td>2024-06-16</td><td><a href="#detail3">详情</a></td></tr>
+            <tr><td><input type="checkbox"></td><td>SO-20240615</td><td>北京知行教育咨询</td><td>赵敏</td><td>¥9,280.00</td><td><span class="pill info">处理中</span></td><td>2024-06-15</td><td><a href="#detail4">详情</a></td></tr>
+          </tbody>
+          <tfoot><tr><td colspan="3">合计</td><td colspan="2">¥55,030.00</td><td colspan="3">4 条</td></tr></tfoot>
+        </table>
+      </div>
+      <div class="pager"><button>‹</button><button class="on">1</button><button>2</button><button>3</button><button>›</button><span>共 32 页</span></div>
+    </section>
+
+    <section class="view" id="view-customer" role="tabpanel">
+      <div class="grid2">
+        <div class="card">
+          <div class="section-title" style="margin-top:0"><h2>新增客户</h2><span class="pill">必填项已标注</span></div>
+          <div class="form-grid">
+            <div class="field"><label>客户名称 *</label><input class="input" placeholder="请输入公司全称"></div>
+            <div class="field"><label>联系人 *</label><input class="input" placeholder="姓名"></div>
+            <div class="field"><label>手机号</label><input class="input" type="tel" placeholder="11 位手机号"></div>
+            <div class="field"><label>邮箱</label><input class="input" type="email" placeholder="name@company.com"></div>
+            <div class="field"><label>客户等级</label><select class="select"><option>普通客户</option><option>重点客户</option><option>战略客户</option></select></div>
+            <div class="field"><label>签约日期</label><input class="input" type="date" value="2024-06-18"></div>
+            <div class="field" style="grid-column:span 2"><label>备注</label><textarea class="input" rows="3" style="height:auto;padding:8px 10px" placeholder="补充说明…"></textarea></div>
+            <div class="field" style="grid-column:span 2"><label>推送方式</label>
+              <div class="check-row">
+                <label class="check"><input type="checkbox" checked> 站内消息</label>
+                <label class="check"><input type="checkbox"> 短信通知</label>
+                <label class="check"><input type="checkbox" checked> 邮件通知</label>
+                <label class="check"><input type="radio" name="ch"> 仅工作日</label>
+                <label class="check"><input type="radio" name="ch" checked> 全部时间</label>
+              </div>
+            </div>
+            <div class="field" style="grid-column:span 2"><label>启用合同自动续签</label>
+              <label class="switch"><input type="checkbox" checked><span class="slider"></span></label>
+            </div>
+          </div>
+          <div class="row" style="margin-top:16px"><button class="btn primary">保存客户</button><button class="btn">取消</button><button class="btn danger">删除草稿</button></div>
+        </div>
+
+        <div>
+          <details class="panel" open><summary>基础信息</summary><div class="body">成立于 2016 年，主营工业物联网与智慧能源解决方案，服务 120+ 家制造业客户。</div></details>
+          <details class="panel"><summary>合同与账期</summary><div class="body">合同编号 HT-2024-0618，账期 30 天，当前应收账款 ¥86,400.00。</div></details>
+          <details class="panel"><summary>服务记录</summary><div class="body">最近一次现场巡检：2024-06-12，状态：正常。</div></details>
+          <div class="card" style="margin-top:14px">
+            <div class="section-title" style="margin-top:0"><h2>快捷操作</h2></div>
+            <div class="row">
+              <button class="btn" id="openModalBtn">打开弹窗示例</button>
+              <span class="tooltip-wrap"><button class="btn">悬停查看提示</button><div class="tooltip">这是 tooltip，鼠标悬停显示</div></span>
+            </div>
+          </div>
+          <div class="card" style="margin-top:14px">
+            <div class="section-title" style="margin-top:0"><h2>客户标签</h2></div>
+            <div class="tag-bar"><span class="tag">华东区</span><span class="tag">战略客户</span><span class="tag">年采购 500 万+</span><span class="tag">P0 优先级</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="deep-wrap">
+          <h4>嵌套结构示例（3 层）</h4>
+          <div class="deep"><div class="deep"><div class="deep">第一层 → 第二层 → 第三层内容，用于验证深层容器的分组与命名。</div></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-reports" role="tabpanel">
+      <div class="tabs2"><span class="t2 on">销售报表</span><span class="t2">库存报表</span><span class="t2">客户报表</span></div>
+      <div class="toolbar"><select class="select"><option>2024 年 6 月</option><option>2024 年 5 月</option></select><button class="btn primary">导出 Excel</button><button class="btn">打印</button></div>
+      <div class="table-wrap" style="max-height:420px;overflow-y:auto">
+        <table class="full-table">
+          <thead><tr><th>日期</th><th>订单数</th><th>销售额</th><th>客单价</th><th>退款率</th><th>负责团队</th></tr></thead>
+          <tbody>
+            <tr><td>06-01</td><td>42</td><td>¥96,400</td><td>¥2,295</td><td>1.2%</td><td>华东一组</td></tr>
+            <tr><td>06-02</td><td>38</td><td>¥88,120</td><td>¥2,319</td><td>0.8%</td><td>华东一组</td></tr>
+            <tr><td>06-03</td><td>51</td><td>¥112,300</td><td>¥2,202</td><td>1.5%</td><td>华南二组</td></tr>
+            <tr><td>06-04</td><td>47</td><td>¥101,880</td><td>¥2,167</td><td>1.0%</td><td>华南二组</td></tr>
+            <tr><td>06-05</td><td>33</td><td>¥72,600</td><td>¥2,200</td><td>2.1%</td><td>华北组</td></tr>
+            <tr><td>06-06</td><td>56</td><td>¥128,900</td><td>¥2,301</td><td>0.9%</td><td>华东一组</td></tr>
+            <tr><td>06-07</td><td>61</td><td>¥141,200</td><td>¥2,315</td><td>1.3%</td><td>华东一组</td></tr>
+            <tr><td>06-08</td><td>44</td><td>¥99,800</td><td>¥2,268</td><td>1.1%</td><td>华南二组</td></tr>
+            <tr><td>06-09</td><td>39</td><td>¥86,700</td><td>¥2,223</td><td>1.4%</td><td>华北组</td></tr>
+            <tr><td>06-10</td><td>52</td><td>¥118,600</td><td>¥2,281</td><td>0.7%</td><td>华东一组</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="section-title" style="margin-top:0"><h2>长页面区块（纵向滚动验证）</h2></div>
+        <div class="long-block">此区块高 1600px，用于验证长页面、滚动与纵向截图。</div>
+      </div>
+    </section>
+
+    <section class="view" id="view-settings" role="tabpanel">
+      <div class="tabs2"><span class="t2 on">个人资料</span><span class="t2">安全</span><span class="t2">通知</span></div>
+      <div class="card">
+        <div class="form-grid">
+          <div class="field"><label>显示名称</label><input class="input" value="张伟"></div>
+          <div class="field"><label>工号</label><input class="input" value="QT-0288" disabled></div>
+          <div class="field"><label>角色</label><select class="select"><option>运营管理员</option><option>只读成员</option></select></div>
+          <div class="field"><label>主题</label><select class="select"><option>浅色</option><option>深色</option><option>跟随系统</option></select></div>
+          <div class="field" style="grid-column:span 2"><label>界面缩放</label><input type="range" min="80" max="140" value="100"></div>
+          <div class="field" style="grid-column:span 2"><label>通知偏好</label>
+            <div class="check-row">
+              <label class="check"><input type="checkbox" checked> 系统告警</label>
+              <label class="check"><input type="checkbox" checked> 订单变更</label>
+              <label class="check"><input type="checkbox"> 营销消息</label>
+            </div>
+          </div>
+          <div class="field" style="grid-column:span 2"><label>夜间免打扰</label><label class="switch"><input type="checkbox"><span class="slider"></span></label></div>
+        </div>
+        <div class="row" style="margin-top:16px"><button class="btn primary">保存设置</button><button class="btn">恢复默认</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="modalNew">
+  <div class="modal">
+    <div class="modal-hd"><span>新建订单</span><button id="closeModal">×</button></div>
+    <div class="modal-bd">
+      <div class="form-grid">
+        <div class="field"><label>客户名称 *</label><input class="input" placeholder="选择或输入客户"></div>
+        <div class="field"><label>订单金额 *</label><input class="input" type="number" placeholder="0.00"></div>
+        <div class="field"><label>交付日期</label><input class="input" type="date"></div>
+        <div class="field"><label>优先级</label><select class="select"><option>普通</option><option>加急</option></select></div>
+        <div class="field" style="grid-column:span 2"><label>备注</label><textarea class="input" rows="2"></textarea></div>
+      </div>
+    </div>
+    <div class="modal-ft"><button class="btn" id="cancelModal">取消</button><button class="btn primary">创建订单</button></div>
+  </div>
+</div>
+
+<script>
+  function showView(v){
+    document.querySelectorAll('.view').forEach(function(el){el.classList.toggle('active', el.id === 'view-' + v)});
+    document.querySelectorAll('.tab').forEach(function(el){el.classList.toggle('active', el.dataset.view === v)});
+    document.querySelectorAll('.nav-item').forEach(function(el){el.classList.toggle('active', el.dataset.view === v)});
+    var names={overview:'概览',orders:'订单列表',customer:'客户档案',reports:'报表',settings:'设置'};
+    var c=document.getElementById('crumb'); if(c) c.textContent=names[v]||v;
+  }
+  document.querySelectorAll('[data-view]').forEach(function(el){el.addEventListener('click',function(e){ if(e.currentTarget.tagName==='A' && e.currentTarget.getAttribute('target')) return; e.preventDefault(); showView(el.dataset.view); })});
+  var modal=document.getElementById('modalNew');
+  function openModal(){ if(modal) modal.classList.add('open'); }
+  function closeModal(){ if(modal) modal.classList.remove('open'); }
+  ['openNewOrder','openNewOrder2','openModalBtn'].forEach(function(id){ var b=document.getElementById(id); if(b) b.addEventListener('click',openModal); });
+  ['closeModal','cancelModal'].forEach(function(id){ var b=document.getElementById(id); if(b) b.addEventListener('click',closeModal); });
+  if(modal) modal.addEventListener('click',function(e){ if(e.target===modal) closeModal(); });
+  var menu=document.getElementById('userMenu');
+  var user=document.querySelector('.user');
+  if(user) user.addEventListener('mouseenter',function(){ if(menu) menu.classList.add('open'); });
+  if(user) user.addEventListener('mouseleave',function(){ if(menu) menu.classList.remove('open'); });
+</script>
+</body>
+</html>

@@ -1,0 +1,227 @@
+{
+  "stamp": "2026-12-11T18-24-34",
+  "total": {
+    "files": 1,
+    "failed": 0,
+    "avgNativeRatio": 0.9887,
+    "avgContentRasterRatio": 0.1971,
+    "avgPlateRasterRatio": 0,
+    "avgImageAreaRatio": 0.1971,
+    "avgTextCoverage": 0.9849,
+    "multiPageRate": "5/?",
+    "avgVisualDiff": 18,
+    "visualCount": 1,
+    "totalLinks": 57,
+    "totalPages": 5,
+    "textBasis": "dom",
+    "maxElapsedMs": 13552
+  },
+  "warnings": [
+    "baseline-full.html 没有 tests/fixtures/*.expect.json 标注，M5 分母缺失，识别率无法计算",
+    "baseline-full.html：预览图 2880×2608 不是视口整数倍，M7 含版面范围偏差"
+  ],
+  "results": [
+    {
+      "file": "baseline-full.html",
+      "ok": true,
+      "pages": 5,
+      "pagesExpected": null,
+      "multiPageRate": null,
+      "navItemsExpected": null,
+      "navItemsAuto": 13,
+      "viewsAuto": 0,
+      "totalEls": 622,
+      "textEls": 323,
+      "rotatedEls": 0,
+      "imageEls": 6,
+      "bgShotEls": 1,
+      "nativeRatio": 0.9887,
+      "contentRasterRatio": 0.1971,
+      "plateRasterRatio": 0,
+      "rasterUnionRatio": 0.1971,
+      "imageAreaRatio": 0.1971,
+      "bgAreaRatio": 0.3807,
+      "pageAreaPx": 9324000,
+      "contentAreaPx": 1838100,
+      "plateAreaPx": 0,
+      "textCoverage": 0.9849,
+      "textBasis": "dom",
+      "textUnits": 85,
+      "textUnitsHit": 84,
+      "textMisses": [
+        {
+          "text": "搜索订单、客户、设备…",
+          "coverage": 0.29
+        }
+      ],
+      "sourceTextCount": 85,
+      "matchedTextCount": 84,
+      "links": 57,
+      "navMarkers": 0,
+      "elapsedMs": 13552,
+      "wallMs": 13572,
+      "rpBytes": 184598,
+      "dir": "html-mxjbezo8",
+      "pageSource": "spec",
+      "perPage": [
+        {
+          "page": 1,
+          "w": 1440,
+          "h": 1304,
+          "els": 144,
+          "contentPx": 900,
+          "platePx": 0,
+          "contentRatio": 0.0005,
+          "plateRatio": 0
+        },
+        {
+          "page": 2,
+          "w": 1440,
+          "h": 900,
+          "els": 142,
+          "contentPx": 900,
+          "platePx": 0,
+          "contentRatio": 0.0007,
+          "plateRatio": 0
+        },
+        {
+          "page": 3,
+          "w": 1440,
+          "h": 906,
+          "els": 91,
+          "contentPx": 900,
+          "platePx": 0,
+          "contentRatio": 0.0007,
+          "plateRatio": 0
+        },
+        {
+          "page": 4,
+          "w": 1440,
+          "h": 2465,
+          "els": 184,
+          "contentPx": 1834500,
+          "platePx": 0,
+          "contentRatio": 0.5168,
+          "plateRatio": 0
+        },
+        {
+          "page": 5,
+          "w": 1440,
+          "h": 900,
+          "els": 61,
+          "contentPx": 900,
+          "platePx": 0,
+          "contentRatio": 0.0007,
+          "plateRatio": 0
+        }
+      ],
+      "imageBreakdown": [
+        {
+          "name": "bg-box-txt-html_label_29",
+          "w": 30,
+          "h": 30,
+          "kind": "content",
+          "purity": 0.0201,
+          "colors": 124,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p2_html_label_29",
+          "w": 30,
+          "h": 30,
+          "kind": "content",
+          "purity": 0.0201,
+          "colors": 124,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p3_html_label_29",
+          "w": 30,
+          "h": 30,
+          "kind": "content",
+          "purity": 0.0201,
+          "colors": 124,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p4_html_label_30",
+          "w": 30,
+          "h": 30,
+          "kind": "content",
+          "purity": 0.0201,
+          "colors": 124,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p4_html_label_131",
+          "w": 1146,
+          "h": 1600,
+          "kind": "content",
+          "purity": 0.2142,
+          "colors": 16,
+          "reason": "",
+          "inCanvas": true
+        },
+        {
+          "name": "bg-box-txt-p5_html_label_29",
+          "w": 30,
+          "h": 30,
+          "kind": "content",
+          "purity": 0.0201,
+          "colors": 124,
+          "reason": "",
+          "inCanvas": true
+        }
+      ],
+      "visual": {
+        "mean": 18,
+        "blocks": [
+          41.1,
+          14.6,
+          13.3,
+          41.1,
+          4.4,
+          5.1,
+          7.3,
+          7.3,
+          27.9
+        ],
+        "blockOrder": [
+          "左上",
+          "中上",
+          "右上",
+          "左中",
+          "中中",
+          "右中",
+          "左下",
+          "中下",
+          "右下"
+        ],
+        "srcShot": "/var/folders/76/qlywqjx57079n9t10tmkwl_40000gn/T/proto-studio-vis-shots/html-mxjbezo8-src.png",
+        "preview": "/tmp/r2v/html-mxjbezo8/01-preview.png",
+        "srcSize": [
+          1440,
+          900
+        ],
+        "previewSize": [
+          2880,
+          2608
+        ],
+        "alignSize": [
+          994,
+          900
+        ],
+        "sizeMismatch": true,
+        "note": "预览图不是视口的整数倍（2880×2608），多半是内容包围盒裁剪图；差异里含版面范围偏差，只宜作同级对比"
+      },
+      "rates": {
+        "pages": "5/?",
+        "visual": "18%"
+      }
+    }
+  ]
+}
