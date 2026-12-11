@@ -126,6 +126,8 @@ function startServer() {
       PROTO_LOCAL: '1',
       // 空串时 server 回退到内置浏览器（开发机没这层也没关系）
       CAIYE_CDP_ENDPOINT: cdpEndpoint,
+      // Windows 没有 Info.plist：把外壳版本传给 server，关于页/检查更新才能显示真实版本
+      CAIYE_VERSION: app.getVersion(),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

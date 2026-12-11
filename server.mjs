@@ -196,6 +196,8 @@ function loadConfig() {
 
 // 应用版本：安装包读 Info.plist，源码运行读 package.json（检查更新用）
 function appVersion() {
+  // Windows 壳没有 Info.plist：由宿主在启动 server 时通过环境变量传真实版本。
+  if (process.env.CAIYE_VERSION) return String(process.env.CAIYE_VERSION).trim();
   try {
     const p = join(HERE, '..', '..', 'Info.plist');
     const m = String(readFileSync(p, 'utf8')).match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
