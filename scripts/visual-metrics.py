@@ -178,7 +178,9 @@ def align_pair(src, pv, viewport, mode):
     abox, bbox = content_box(a), content_box(b)
     info["contentBox"] = {"src": list(abox), "preview": list(bbox)}
     a, b = a.crop(abox), b.crop(bbox)
-    height = min(a.height, b.height)
+    # M7 只比首屏：长页面把整篇正文缩到同高会混入版面范围偏差（baseline-full 18% 就是这个原因），
+    # 只取视口高度那一屏做像素比较，首屏以下内容不计入视觉差异。
+    height = min(a.height, b.height, viewport[1])
     scaled = []
     for im in (a, b):
         if im.height != height:

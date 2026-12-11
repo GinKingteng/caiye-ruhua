@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>账号设置</title>
+<style>
+body{font:14px "PingFang SC",sans-serif;background:#f5f6f8;margin:0;padding:32px;color:#1f2a37}
+.hd{width:760px;margin:0 auto 16px}
+.hd h1{font-size:20px;margin:0 0 6px}
+.hd p{font-size:12px;color:#6b7280;margin:0}
+.list{width:760px;margin:0 auto}
+details{background:#fff;border:1px solid #e5e7eb;border-radius:10px;margin-bottom:12px}
+summary{padding:14px 18px;font-size:14px;font-weight:600;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary .arw{color:#9ca3af;font-size:12px}
+.body{padding:4px 18px 18px;border-top:1px solid #f1f3f5}
+.row{display:flex;justify-content:space-between;padding:10px 0;font-size:13px;border-bottom:1px dashed #eef0f3}
+.row:last-child{border-bottom:0}
+.row .k{color:#6b7280}
+.row .v{color:#111827}
+.tip{font-size:12px;color:#6b7280;line-height:1.7;margin:10px 0 0}
+</style></head><body>
+<div class="hd"><h1>账号设置</h1><p>点击标题展开或收起对应设置项</p></div>
+<div class="list">
+<details id="d-profile">
+<summary id="s-profile"><span>个人资料</span><span class="arw">展开</span></summary>
+<div class="body" id="p-profile">
+<div class="row"><span class="k">用户名</span><span class="v">liuyang</span></div>
+<div class="row"><span class="k">手机号</span><span class="v">138****6620</span></div>
+<div class="row"><span class="k">所属部门</span><span class="v">产品设计部</span></div>
+<p class="tip">修改手机号需要通过短信验证，验证后 24 小时内生效。</p>
+</div>
+</details>
+<details id="d-notify" open>
+<summary id="s-notify"><span>通知偏好</span><span class="arw">收起</span></summary>
+<div class="body" id="p-notify">
+<div class="row"><span class="k">站内消息</span><span class="v">全部开启</span></div>
+<div class="row"><span class="k">邮件摘要</span><span class="v">每日 09:00</span></div>
+<div class="row"><span class="k">免打扰时段</span><span class="v">22:00 - 08:00</span></div>
+</div>
+</details>
+<details id="d-security">
+<summary id="s-security"><span>安全设置</span><span class="arw">展开</span></summary>
+<div class="body" id="p-security">
+<div class="row"><span class="k">登录密码</span><span class="v">90 天前修改</span></div>
+<div class="row"><span class="k">两步验证</span><span class="v">已开启</span></div>
+<div class="row"><span class="k">登录设备</span><span class="v">3 台</span></div>
+<p class="tip">建议每季度更换一次登录密码，并定期检查登录设备列表。</p>
+</div>
+</details>
+</div></body></html>

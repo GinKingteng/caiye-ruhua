@@ -303,6 +303,35 @@ async function extractInBrowserDom() {
       }
     };
 
+    // SVG 的 stroke-dasharray → 数字数组；"6 4" / "6,4" / 单值（= [v,v]）都认
+    const parseDashPattern = raw => {
+      const nums = String(raw || '').trim().split(/[\s,]+/).map(Number).filter(v => Number.isFinite(v) && v > 0);
+      if (!nums.length) return null;
+      if (nums.length === 1) return [nums[0], nums[0]];
+      return nums;
+    };
+
+    // 图表 SVG 按「画法」分组：每个 VectorShape 只能有一种填充，
+    // 所以按 fill 色（实心图形）/ stroke 色+线宽+虚实（描边图形）各归一组。
+    // 饼图的三个扇区 = 三组；网格线 + 折线 = 各自一组；不再因为「多色」整张图退回位图。
+    const groupByPaint = list => {
+      const by = new Map();
+      for (const o of list) {
+        // dashOffset 参与 key：两个同色同虚线的圆弧若 offset 不同，是两段不同的弧，
+        // 合并成一组会让它们叠在同一段上（能源结构环形图的 4 个扇区就是这样）。
+        const matKey = o.mat ? `:m${o.mat.join(',')}` : '';
+        const key = o.fill ? `f:${o.fill}${matKey}` : `s:${o.stroke}:${o.sw}${o.dash ? ':d' : ''}:o${o.dashOffset || 0}${matKey}`;
+        if (!by.has(key)) by.set(key, []);
+        by.get(key).push(o);
+      }
+      return [...by.values()].map(items => {
+        const fill = items[0].fill || null;
+        return fill
+          ? { paths: items, fill, stroke: null, sw: 0 }
+          : { paths: items, fill: null, stroke: items[0].stroke || null, sw: items[0].sw || 1, dashOffset: items[0].dashOffset || 0 };
+      });
+    };
+
     // SVG → 矢量路径（真可编辑）。
     //   图表模式（默认）：尺寸 ≥120×80 的图表 SVG 直通，图标仍走 svgToDataUrl 贴图。
     //   图标模式（opts.icon，需 window.__ICON_VECTOR__，默认关）：单色/双色、路径 ≤60、
@@ -320,6 +349,21 @@ async function extractInBrowserDom() {
         const vb = svgEl.viewBox && svgEl.viewBox.baseVal;
         const vbW = vb && vb.width > 0 ? vb.width : w;
         const vbH = vb && vb.height > 0 ? vb.height : h;
+        // preserveAspectRatio：默认 xMidYMid meet —— viewBox 等比缩放后居中，
+        // 直接把 viewBox 坐标拉满元素会把圆环拉成椭圆（实测 baseline-full 的能源结构）。
+        // 约定：mat = [ax,bx,cy,dy]，x' = ax*x+bx，y' = cy*y+dy（作用于 viewBox 坐标）。
+        const parParts = String(svgEl.getAttribute('preserveAspectRatio') || '').trim().split(/\s+/);
+        const stretch = parParts[0] === 'none';
+        let mat = null;
+        if (!stretch && (Math.abs(w / vbW - h / vbH) > 1e-6)) {
+          const s = Math.min(w / vbW, h / vbH);
+          const offX = (w - vbW * s) / 2, offY = (h - vbH * s) / 2;
+          const ax = vbW * s / w, bx = vbW * offX / w;
+          const cy2 = vbH * s / h, dy = vbH * offY / h;
+          if (Math.abs(ax - 1) > 1e-6 || Math.abs(bx) > 1e-6 || Math.abs(cy2 - 1) > 1e-6 || Math.abs(dy) > 1e-6) {
+            mat = [ax, bx, cy2, dy];
+          }
+        }
         if (iconMode) {
           // 图标：超大尺寸的不是图标（背景插画/图表交给贴图或图表模式）；
           // 铺满半个页面以上的也不是图标，避免把整页背景 SVG 拆成一堆路径。
@@ -350,11 +394,13 @@ async function extractInBrowserDom() {
               d = `M${k.getAttribute('x1')},${k.getAttribute('y1')}L${k.getAttribute('x2')},${k.getAttribute('y2')}`;
             } else if (tn === 'circle') {
               const cx = Number(k.getAttribute('cx')), cy = Number(k.getAttribute('cy')), rr = Number(k.getAttribute('r'));
-              if (rr > 0) d = `M${cx - rr},${cy}A${rr},${rr} 0 1,0 ${cx + rr},${cy}A${rr},${rr} 0 1,0 ${cx - rr},${cy}Z`;
+              // 起点必须与 SVG 一致（3 点钟、顺时针）：dashoffset 是沿路径计量的，
+              // 起点错半圈，环形图的扇区就会整体转 180°（实测）。
+              if (rr > 0) d = `M${cx + rr},${cy}A${rr},${rr} 0 1,1 ${cx - rr},${cy}A${rr},${rr} 0 1,1 ${cx + rr},${cy}Z`;
             } else if (tn === 'ellipse') {
               const cx = Number(k.getAttribute('cx')), cy = Number(k.getAttribute('cy'));
               const rx = Number(k.getAttribute('rx')), ry = Number(k.getAttribute('ry'));
-              if (rx > 0 && ry > 0) d = `M${cx - rx},${cy}A${rx},${ry} 0 1,0 ${cx + rx},${cy}A${rx},${ry} 0 1,0 ${cx - rx},${cy}Z`;
+              if (rx > 0 && ry > 0) d = `M${cx + rx},${cy}A${rx},${ry} 0 1,1 ${cx - rx},${cy}A${rx},${ry} 0 1,1 ${cx + rx},${cy}Z`;
             } else if (tn === 'rect') {
               const rx0 = Number(k.getAttribute('x')) || 0, ry0 = Number(k.getAttribute('y')) || 0;
               const rw = Number(k.getAttribute('width')), rh = Number(k.getAttribute('height'));
@@ -363,11 +409,23 @@ async function extractInBrowserDom() {
           }
           // 图标的路径常常很短（feather 的 "M12 2L2 7" 只有 9 个字符），门槛按模式放宽
           if (!d || d.length < (iconMode ? 4 : 12)) continue;
-          const fill = cs.fill && cs.fill !== 'none' ? toHex6(cs.fill) : null;
+          // fill 是否真的生效：SVG 的 computedStyle.fill 对没写 fill 的元素也会返回默认黑，
+          // 但 <line>/开放折线没有面积，那个黑不会画出东西。硬当填充会得到一条黑线（实测：
+          // 网格线整组变黑）。所以只有「闭合图形」或「显式写了 fill」才认这个填充。
+          const explicitFill = k.getAttribute('fill') || (k.style && k.style.fill) || '';
+          const closedShape = tn === 'circle' || tn === 'ellipse' || tn === 'rect' || tn === 'polygon'
+            || (tn === 'path' && /[zZ]\s*$/.test(String(d || '')));
+          let fill = cs.fill && cs.fill !== 'none' ? toHex6(cs.fill) : null;
+          if (!explicitFill && !closedShape) fill = null;
           const stroke = cs.stroke && cs.stroke !== 'none' ? toHex6(cs.stroke) : null;
           const sw = stroke ? Math.max(0.5, parseFloat(cs.strokeWidth) || 1) : 0;
           if (!fill && !stroke) continue;
-          out.push({ d, fill, stroke, sw });
+          // R2v：描边细节必须带下去 —— dasharray 决定是不是虚线，transform 决定 d 坐标还准不准
+          const dash = stroke ? parseDashPattern(k.getAttribute('stroke-dasharray') || cs.strokeDasharray) : null;
+          // stroke-dashoffset：环形图靠它把 4 个扇区错开，不实现就会全叠在 path 起点
+          const dashOffset = stroke ? (parseFloat(k.getAttribute('stroke-dashoffset') || cs.strokeDashoffset) || 0) : 0;
+          const tf = k.getAttribute('transform');
+          out.push({ d, fill, stroke, sw, ...(dash ? { dash } : {}), ...(dashOffset ? { dashOffset } : {}), ...(mat ? { mat } : {}), ...(tf ? { tf } : {}) });
           if (iconMode) {
             if (out.length > 40) return null;            // 图标最多 40 条路径，再多就不是图标
           } else if (out.length >= 60) break;            // 再多就不是图表了
@@ -391,13 +449,15 @@ async function extractInBrowserDom() {
           });
           return { w, h, vbW, vbH, paths: out, groups, icon: true };
         }
-        // 多色实心图形（饼图/环形图/多色柱）一个节点只能承载一种填充，硬合会变成色块/单色，
-        // 视觉不可接受（2026-12-12 交叉测试实测：折线/饼图被拆成 bbox 矩形、网格线变黑）。
-        // 退回整块贴图，视觉优先；单色/纯描边图形（折线、网格、面积）仍走矢量。
-        // 图标（ICON_VECTOR=1）走上面的 byColor 分支，不受这里影响。
-        const solidFills = new Set(out.filter(o => o.fill).map(o => o.fill));
-        if (solidFills.size >= 2) return null;
-        return { w, h, vbW, vbH, paths: out };
+        // R2v（2026-12-12）：不再因为「多色」退回贴图。多色图形按画法分组，
+        // 每组一个 VectorShape —— 饼图 = 3 个扇区 + 1 个圆心，网格线/折线各自一组。
+        // 唯一还会退回贴图的情况：
+        //   · 元素带 transform：d 里的坐标不是 viewBox 坐标，硬转会错位；
+        //   · 分组超过 10 组：那是照片式插画，拆成几十个形状比一张位图更糟。
+        if (out.some(o => o.tf)) return null;
+        const groups = groupByPaint(out);
+        if (!groups.length || groups.length > 10) return null;
+        return { w, h, vbW, vbH, paths: out, groups };
       } catch { return null; }
     };
 
@@ -1177,10 +1237,10 @@ async function extractInBrowserDom() {
       }
       if (tag === 'SVG') {
         // 默认只直通图表级 SVG（尺寸门槛在 svgToPaths 里）；图标要显式开 ICON_VECTOR 才转路径
-        // stroke-dasharray 画的环形图（饼图/进度环）无法用 VectorShape 表达（Axure 无虚线+圆环组合），
-        // 硬转矢量会变成只剩轮廓的椭圆——基准页实测。这类 SVG 走位图，视觉优先。
-        const _dashy = el.querySelector && el.querySelector('[stroke-dasharray]');
-        const vec = _dashy ? null : (svgToPaths(el) || (window.__ICON_VECTOR__ ? svgToPaths(el, { icon: true }) : null));
+        // R2v：stroke-dasharray 不再让整张图退回位图 —— 虚线元素在 Node 侧按真实长度切成
+        // 实心短段再轮廓化（见 vector-paths.mjs 的 outlineStrokeSubpaths），
+        // 这样「一条虚线折线」不会拖累同一张图里所有实心图形变成位图。
+        const vec = svgToPaths(el) || (window.__ICON_VECTOR__ ? svgToPaths(el, { icon: true }) : null);
         if (vec) {
           // 图标少色分组（≤2 色，见 svgToPaths）：每组单独一个 vector，各自带自己的填充/描边；
           // 按色分组（图表 R2 多色拆分 / 图标 R5 ≤2 色）：每组一个 vector，各自带自己的填充/描边；
@@ -2229,15 +2289,49 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   if (cur.opacity !== undefined) out.opacity = cur.opacity;
 
   // 图表级 SVG：把精确路径挂到 out.paths，交给 native-scene 写成 Axure 自定义形状
-  // （Shape:300 + ControlPoints），不 return，位置/尺寸/颜色继续走正常 box 流程
+  // （Shape:300 + ControlPoints），不 return，位置/尺寸/颜色继续走正常 box 流程。
+  // R2v：每个 vector 节点只承载「一组同画法」的路径（浏览器侧已按 fill/stroke 分组）；
+  // 纯描边路径先轮廓化成填充多边形，Axure 才画得出 1px 网格线与 2.5px 折线。
   if (cur.kind === 'vector' && Array.isArray(cur.paths) && cur.paths.length && state.vectorImporter) {
     const vbW = cur.vbW || cur.w || 1, vbH = cur.vbH || cur.h || 1;
     const subpaths = [];
-    let vFill = null, vStroke = null, vSw = 0;
+    let vFill = null, vStroke = null, vSw = 0, outlined = 0, flattened = 0;
+    const pushRing = (ring, closed, hole, mat) => {
+      const mf = mat
+        ? q => ({ x: q.x * mat[0] + mat[1], y: q.y * mat[2] + mat[3] })
+        : q => ({ x: q.x, y: q.y });
+      const pts = (ring || []).map(pt => {
+        const m = mf(pt);
+        const o = { x: Math.round((m.x / vbW) * 10000) / 10000, y: Math.round((m.y / vbH) * 10000) / 10000 };
+        if (pt.in) { const mi = mf(pt.in); o.in = { x: mi.x / vbW, y: mi.y / vbH }; }
+        if (pt.out) { const mo = mf(pt.out); o.out = { x: mo.x / vbW, y: mo.y / vbH }; }
+        return o;
+      }).filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+      if (pts.length < 2) return false;
+      subpaths.push({ closed: Boolean(closed), hole: Boolean(hole), points: pts });
+      return true;
+    };
     for (const pth of cur.paths.slice(0, 40)) {
       let sp = [];
       try { sp = state.vectorImporter(pth.d) || []; } catch { sp = []; }
-      // 弧线/贝塞尔先展平成折线点，否则圆环会退化成一个六边形
+      if (!sp.length) continue;
+
+      const strokeOnly = !pth.fill && pth.stroke;
+      if (strokeOnly) {
+        // 描边 → 填充轮廓。轮廓器内部先展平贝塞尔，输出的点列已经是折线。
+        let rings = [];
+        if (state.strokeOutliner) {
+          try { rings = state.strokeOutliner(sp, pth.sw || 1, pth.dash || null, pth.dashOffset || 0) || []; } catch { rings = []; }
+        }
+        if (!rings.length) continue;          // 轮廓化失败：这条描边宁可不画，也不能画成错的多边形
+        outlined++;
+        for (const ring of rings) pushRing(ring.points, true, Boolean(ring.hole), pth.mat);
+        if (!vFill) vFill = pth.stroke;
+        if (!vStroke) { vStroke = pth.stroke; vSw = pth.sw || 1; }
+        if (subpaths.length >= 200) break;
+        continue;
+      }
+      // 实心图形：弧线/贝塞尔先展平成折线点，否则圆环会退化成一个六边形
       if (state.vectorFlattener) {
         sp = sp.map(one => {
           try {
@@ -2246,28 +2340,24 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
           } catch {}
           return one;
         });
+        flattened++;
       }
       for (const one of sp) {
-        const pts = (one.points || []).map(pt => {
-          const o = { x: Math.round((pt.x / vbW) * 10000) / 10000, y: Math.round((pt.y / vbH) * 10000) / 10000 };
-          if (pt.in) o.in = { x: pt.in.x / vbW, y: pt.in.y / vbH };
-          if (pt.out) o.out = { x: pt.out.x / vbW, y: pt.out.y / vbH };
-          return o;
-        }).filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y));
-        if (pts.length < 2) continue;
-        subpaths.push({ closed: Boolean(one.closed), hole: Boolean(one.hole), points: pts });
+        pushRing(one.points, one.closed, one.hole, pth.mat);
         if (!vFill && pth.fill) vFill = pth.fill;
         if (!vStroke && pth.stroke) { vStroke = pth.stroke; vSw = pth.sw || 1; }
       }
-      if (subpaths.length >= 80) break;
+      if (subpaths.length >= 200) break;
     }
-    if (process.env.PROTO_DEBUG) console.error('[vector] built', subpaths.length, 'subpaths for', cur.name || '?');
+    if (process.env.PROTO_DEBUG) console.error('[vector] built', subpaths.length, 'subpaths (outlined', outlined, 'flattened', flattened, ') for', cur.name || '?');
     if (subpaths.length) {
       out.type = 'box';            // 浏览器侧给的是 kind:'vector'，这里必须落回合法组件类型
       out.layout = 'stack';
       out.paths = subpaths;
       delete out.children;          // 路径已经代表整张图，子孙节点不再单独出（否则会被 group 化吞掉 paths）
-      if (vFill) { out.fill = vFill; delete out.stroke; }
+      // 轮廓化之后颜色一律走 fill：描边色已经变成多边形自己的面积颜色
+      const paintColor = vFill || vStroke;
+      if (paintColor) { out.fill = paintColor; delete out.stroke; delete out.strokeWidth; }
       else if (vStroke) { out.stroke = vStroke; out.strokeWidth = vSw; delete out.fill; }
     }
   }
@@ -2294,6 +2384,14 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (!out.src) {
       out.type = 'box';
       out.fill = out.fill || '#E2E8F0';
+    } else {
+      // RP/1 的 image 属性白名单不含 fill / stroke / strokeWidth / borderSides（Axure 图片没有
+      // 底色与描边概念）：图片铺满框后底色本来就看不见，描边由外层容器画即可。
+      // 留着会让编译报 E_PROPERTY —— 长页面里带 background / border 的 img 一定会踩到。
+      delete out.fill;
+      delete out.stroke;
+      delete out.strokeWidth;
+      delete out.borderSides;
     }
   } else if (cur.kind === 'divider') {
     out.color = cur.color || '#CBD5E1';
@@ -2498,6 +2596,132 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
   return { detected: items.length, converted, dropped: items.length - converted, items };
 }
 
+/**
+ * R7 动态页面预热：滚动到底再回顶。
+ *
+ * 为什么要有它：1440×900 视口只截首屏、extract 只读初始 DOM，
+ * 长页面的下半截、IntersectionObserver 懒加载图片、滚动后才插入的区块会整块漏采。
+ *
+ * 做法（只滚动，不点击、不改内容）：
+ *   1. 以 0.8 屏为步长多步滚到底（最多 60 步、内容高 8000px 上限）；
+ *   2. 每一步等「资源请求数 + DOM 变更数」不再变化、且没有未完成图片 —— 自适应等待，
+ *      单步最多 900ms（页面一直在动的就等满，不动的立刻继续，不再固定白等）；
+ *   3. 回顶后再等一次稳定（最多 900ms），sticky/固定元素与首屏按顶部状态采集；
+ *   4. 整个预热有 3s 总预算，超预算就停在当前位置，不会把带动画的长页拖住。
+ *
+ * 返回滚动统计（步数 / 内容高度 / 是否到底 / 资源数），失败不阻断转换。
+ */
+async function warmupDynamicPage(page, { viewport = null, budgetMs = 3000, timeoutMs = 90000 } = {}) {
+  const vh = Math.max(320, Math.round(viewport?.height || 900));
+  const started = Date.now();
+  const script = `(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const t0 = Date.now();
+    const MAX_H = 8000;
+    const BUDGET = ${Math.max(600, Number(budgetMs) || 3000)};
+    const vh = ${vh};
+    let mut = 0, mo = null;
+    try {
+      mo = new MutationObserver(ls => { mut += ls.length; });
+      mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    } catch (e) {}
+    const net = () => { try { return performance.getEntriesByType('resource').length; } catch (e) { return 0; } };
+    const imgsPending = () => {
+      let n = 0;
+      try { for (const im of document.images) { if (!im.complete || !im.naturalWidth) n++; } } catch (e) {}
+      return n;
+    };
+    const contentH = () => Math.min(MAX_H, Math.max(
+      document.documentElement ? document.documentElement.scrollHeight : 0,
+      document.body ? document.body.scrollHeight : 0,
+      window.innerHeight || vh
+    ));
+    // 自适应稳定：网络计数、DOM 变更计数都不再变化，且没有未完成的图片
+    const settle = async (maxMs) => {
+      const end = Math.min(t0 + BUDGET, Date.now() + Math.max(120, maxMs));
+      let lastNet = net(), lastMut = mut;
+      while (Date.now() < end) {
+        await sleep(100);
+        const n = net(), m = mut;
+        if (n === lastNet && m === lastMut && imgsPending() === 0) return true;
+        lastNet = n; lastMut = m;
+      }
+      return false;
+    };
+    await settle(600);                    // 首屏先稳定（替代原先固定 900ms 的白等）
+    let y = 0, steps = 0;
+    const MAX_STEPS = 60;
+    while (steps < MAX_STEPS && Date.now() < t0 + BUDGET) {
+      const h = contentH();
+      if (y >= h - 2) break;
+      y = Math.min(h, y + Math.max(200, Math.floor(vh * 0.8)));
+      window.scrollTo(0, y);
+      steps++;
+      await sleep(60);
+      await settle(900);
+    }
+    const atBottom = y >= contentH() - 2;
+    window.scrollTo(0, 0);
+    await settle(900);
+    try { mo && mo.disconnect(); } catch (e) {}
+    return {
+      steps,
+      scrollHeight: contentH(),
+      atBottom,
+      mutations: mut,
+      resources: net(),
+      atTop: (window.scrollY || 0) === 0,
+      elapsedMs: Date.now() - t0,
+      budgetExhausted: Date.now() - t0 >= BUDGET,
+    };
+  })()`;
+  try {
+    const out = await page.evaluate(script, { timeoutMs: Math.min(20000, Math.max(8000, timeoutMs)) });
+    return { ok: true, ...(out || {}), ms: Date.now() - started };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e), ms: Date.now() - started };
+  }
+}
+
+/**
+ * R7 整页截图：采集完成后的视觉基准。
+ * 视口高度按内容扩展到最长（上限 8000px），再用 captureBeyondViewport 截整页。
+ * 固定的 8000px 上限：超过就截到 8000，避免一张截图几百 MB 把内存打爆。
+ * 截完必须把视口还原成 1440×900，后面的 pageBg 处理仍按原视口算。
+ */
+async function captureFullPage(page, { viewport = null, pageH = 0, assetsDir = null, maxH = 8000 } = {}) {
+  const started = Date.now();
+  const w = Math.max(320, Math.round(viewport?.width || 1440));
+  const vh = Math.max(320, Math.round(viewport?.height || 900));
+  const dpr = Number(viewport?.dpr || 1);
+  const h = Math.min(maxH, Math.max(vh, Math.round(Number(pageH) || 0)));
+  const out = { ok: false, w, h };
+  try {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: dpr, mobile: false });
+    await new Promise(r => setTimeout(r, 140));
+    const shot = await page.screenshot({ clip: { x: 0, y: 0, w, h, scale: 1 }, captureBeyondViewport: true });
+    out.bytes = shot.length;
+    if (assetsDir && shot && shot.length > 200) {
+      mkdirSync(assetsDir, { recursive: true });
+      const name = `fullpage-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.png`;
+      const p = join(assetsDir, name);
+      writeFileSync(p, shot);
+      out.path = p;
+      out.name = name;
+    }
+    out.ok = true;
+  } catch (e) {
+    out.error = String((e && e.message) || e);
+  } finally {
+    // 复原视口：后续 pageBg 截图仍在原视口下进行
+    try {
+      await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: vh, deviceScaleFactor: dpr, mobile: false });
+    } catch (e) {}
+  }
+  out.ms = Date.now() - started;
+  return out;
+}
+
 export async function importHtmlToRp1Spec(input, {
   viewport = null,
   cwd = null,
@@ -2515,6 +2739,10 @@ export async function importHtmlToRp1Spec(input, {
   beforeExtract = null,
   settleMs = 120,
   runScript = false,
+  // R7：是否截整页视觉基准。多视图页只截第一视图（其余视图同尺寸整页图只增内存）
+  captureFullPageShot = true,
+  // R8 性能：调用方可以传一个已启动的浏览器复用（多视图/多页采集时省掉每次重开 Chromium）
+  browser: sharedBrowser = null,
 } = {}) {
   findChromeExecutable();
   const rawInput = String(input).trim();
@@ -2549,19 +2777,35 @@ export async function importHtmlToRp1Spec(input, {
     dpr: viewport?.dpr ?? 1,
   };
 
-  let browser = null;
+  let browser = sharedBrowser || null;
+  // 自己启动的浏览器才自己关；外部复用的由调用方统一关闭
+  const ownsBrowser = !sharedBrowser;
+  let page = null;
+  // R8 性能诊断：ZEE_DEBUG=1 时打印每段耗时，定位慢在哪一段（默认零开销、不输出）
+  const _t = { start: Date.now() };
+  const _mark = k => { if (process.env.ZEE_DEBUG) _t[k] = Date.now(); };
   try {
-    browser = await launchChrome({ headless: true, width: vp.width, height: vp.height, dpr: vp.dpr });
-    const page = await browser.openPage('about:blank');
+    if (!browser) browser = await launchChrome({ headless: true, width: vp.width, height: vp.height, dpr: vp.dpr });
+    page = await browser.openPage('about:blank');
+    _mark('launch');
     await page.send('Emulation.setScriptExecutionDisabled', { value: !runScript });
     await page.navigate(targetUrl, timeoutMs);
     await page.send('Emulation.setScriptExecutionDisabled', { value: false });
+    _mark('nav');
     await page.evaluate('document.fonts ? document.fonts.ready.catch(() => {}) : Promise.resolve()');
-    await new Promise(r => setTimeout(r, settleMs));
+    // 首屏不再固定白等 900ms：先给最多 150ms 让布局落地，紧随其后的滚动预热会用
+    // 自适应 settle（网络/DOM 稳定就继续，页面一直在动才等满，总预算 3s）把首屏与
+    // 视图切换后的内容补稳 —— 固定 900ms 是纯白等，实际 150~600ms 就稳定了。
+    await new Promise(r => setTimeout(r, Math.min(settleMs, 150)));
     if (beforeExtract) {
       try { await page.evaluate(beforeExtract, timeoutMs); } catch (e) { /* 预处理失败不阻断 */ }
-      await new Promise(r => setTimeout(r, settleMs));
+      await new Promise(r => setTimeout(r, Math.min(settleMs, 150)));
     }
+    _mark('preBefore');
+    // R7：滚动到底再回顶（多步 + 自适应等待，上限 3s），懒加载/滚动后出现的内容进入 DOM
+    const dynamic = await warmupDynamicPage(page, { viewport: vp, budgetMs: 3000, timeoutMs });
+    _mark('warmup');
+    if (process.env.ZEE_DEBUG) console.error('[dbg] warmup', JSON.stringify(dynamic));
     // 实验开关从 Node 环境透到页面（浏览器里没有 process）
     if (process.env.SVG_VECTOR !== '0') {
       await page.evaluate('window.__SVG_VECTOR__ = true').catch(() => {});
@@ -2572,10 +2816,31 @@ export async function importHtmlToRp1Spec(input, {
       await page.evaluate('window.__ICON_VECTOR__ = true').catch(() => {});
     }
     const extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
+    _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
     if (!extracted || !extracted.root) {
       throw Object.assign(new Error('这个页面里没有提取到可见元素。常见原因：页面内容是脚本运行时才生成的、整个页面套在一个 iframe 里，或者文件本身几乎是空的。换一个有实际内容的 HTML 再试。'), { code: 'E_HTML_EXTRACT_EMPTY' });
     }
+    // R7：采集完成后截整页作为视觉基准（窗口高度按内容扩展到最长，上限 8000px）
+    const fullPageShot = captureFullPageShot ? await captureFullPage(page, {
+      viewport: vp,
+      pageH: Math.max(Number(extracted.pageH) || 0, Number(dynamic?.scrollHeight) || 0),
+      assetsDir,
+      maxH: 8000,
+    }) : null;
+    _mark('shot');
+    if (process.env.ZEE_DEBUG) console.error('[dbg] fullpage', fullPageShot ? (fullPageShot.ok + ' ' + fullPageShot.w + 'x' + fullPageShot.h) : 'skipped', (fullPageShot && (fullPageShot.bytes || fullPageShot.error)) || '');
+    const _phases = () => ({
+      launch: _t.launch - _t.start,
+      nav: _t.nav - _t.launch,
+      preBefore: _t.preBefore - _t.nav,
+      warmup: _t.warmup - _t.preBefore,
+      extract: _t.extract - _t.warmup,
+      shot: _t.shot - _t.extract,
+      bg: (_t.bgDone || 0) ? _t.bgDone - _t.shot : 0,
+      dsl: (_t.dslDone || 0) ? _t.dslDone - (_t.bgDone || _t.shot) : 0,
+      total: (_t.dslDone || _t.shot) - _t.start,
+    });
 
     // 页面级渐变/背景图 → 单独截一张纯背景垫底（先隐藏 body 子元素），视觉接近 100%
     if (assetsDir && extracted.pageBg && (extracted.pageBg.hasGradient || extracted.pageBg.hasImage)) {
@@ -2623,12 +2888,16 @@ export async function importHtmlToRp1Spec(input, {
         if (process.env.ZEE_DEBUG) console.error('[dbg] bg capture failed:', e.message);
       }
     }
+    _t.bgDone = Date.now();
 
     const state = {
       rootRef: extracted.root,
       seq: 0,
       vectorImporter: (await import('../studio/vector-paths.mjs')).parseSvgPathD,
       vectorFlattener: (await import('../studio/vector-paths.mjs')).flattenSubpath,
+      // R2v：描边轮廓化。Axure 的 VectorShape 没有「开放路径描边」语义，
+      // 网格线/折线必须先变成有宽度的填充多边形（虚线按 dash 切段）。
+      strokeOutliner: (await import('../studio/vector-paths.mjs')).outlineStrokeSubpaths,
       usedIds: new Set(['root']),
       assetsDir,
       savedAssets: [],
@@ -2699,6 +2968,7 @@ export async function importHtmlToRp1Spec(input, {
       ],
     };
 
+    const _tDsl = Date.now();
     const dslProc = spawnPythonSync(['-B', '-c', `
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -2709,6 +2979,8 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
     });
+    _t.dslDone = Date.now();
+    if (process.env.ZEE_DEBUG) console.error('[dbg] phases', JSON.stringify(_phases()));
     if (dslProc.status !== 0) {
       throw Object.assign(new Error(`HTML 转 RP/1 源码失败：${dslProc.stderr || dslProc.stdout || dslProc.error?.message}`), { code: 'E_HTML_TO_RP1' });
     }
@@ -2723,6 +2995,9 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         title: extracted.title || null,
         pageW,
         pageH,
+        // R7：滚动预热统计（步数/内容高度/是否到底）与整页截图基准（路径/尺寸）
+        dynamic,
+        fullPageShot,
         nodeCount: state.nodeCount,
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
@@ -2730,7 +3005,9 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       },
     };
   } finally {
-    try { await browser?.close(); } catch {}
+    // 复用外部浏览器时只关自己这一页，不关整个浏览器
+    try { if (page && !ownsBrowser) await page.close(); } catch {}
+    if (ownsBrowser) { try { await browser?.close(); } catch {} }
     try { server?.close(); server?.closeAllConnections?.(); } catch {}
   }
 }

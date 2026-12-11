@@ -149,7 +149,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.11';
+const APP_VERSION = '0.9.0-beta.12';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -562,6 +562,7 @@ function flattenRootGroups(outDir) {
 }
 
 async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride) {
+  const tCompile0 = Date.now();
   const outDir = join(OUT, jobId);
   mkdirSync(outDir, { recursive: true });
   if (onStage) onStage('compile');
@@ -576,7 +577,9 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
   }
   if (!existsSync(planPath)) throw new Error('编译没有产出 compile-plan.json');
   flattenRootGroups(outDir);
+  const msCompile = Date.now() - tCompile0;
 
+  const tPack0 = Date.now();
   if (onStage) onStage('pack');
   const { buildInteractiveRp } = await importPath(join(VENDOR, 'scripts', 'proto.mjs'));
   const rpPath = join(OUT, jobId + '.rp');
@@ -608,6 +611,8 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
     sha: r?.rpSha256 || '',
     rpVersionUsed,
     rpWarning,
+    // R8 性能分段：compile（proto.py 编排 + 计划生成）与 pack（proto.mjs 打 .rp）各自耗时
+    timings: { compile: msCompile, pack: Date.now() - tPack0 },
   };
 }
 
@@ -1165,6 +1170,10 @@ const server = http.createServer(async (req, res) => {
       const stage = k => { if (jobId) stageOf(jobId, k); };
       const guard = () => { if (jobId) throwIfCanceled(jobId); };
       const t0 = Date.now();
+      // R8 性能分段：read / first / detectViews / views（多视图采集）/ compile / pack。
+      // 每段单独计时，报告与 /api/import-html 响应里都能看到真实构成，不用猜。
+      // parallel = 首屏采集 + 视图探测并行段的实际耗时（first/detectViews 是各自完成时间）
+      const timings = { read: 0, first: 0, detectViews: 0, views: 0, merge: 0, compile: 0, pack: 0, total: 0 };
       try {
         const { writeFileSync, mkdirSync } = await import('node:fs');
         // 有 jobId 就用它做目录名：任务 id 与产物目录一致，前端才能按 html-<id> 找回来
@@ -1172,6 +1181,7 @@ const server = http.createServer(async (req, res) => {
         const htmlPath = join(OUT, `import-${stamp}.html`);
         writeFileSync(htmlPath, html, 'utf8');
         stage('read');
+        timings.read = Date.now() - t0;
         guard();
 
         const { importHtmlToRp1Spec } = await importPath(join(VENDOR, 'scripts', 'html-import.mjs'));
@@ -1188,7 +1198,9 @@ const server = http.createServer(async (req, res) => {
         };
 
         // 先把所有 [data-view] 按钮的标签抓出来，决定要采几个视图
+        const _tFirst = Date.now();
         const first = await importHtmlToRp1Spec(htmlPath, baseOpts);
+        timings.first = Date.now() - _tFirst;
         guard();
         // 页面里一个元件都提不出来 —— 这是输入的问题，不是服务器的问题，返 400 让前端说人话
         {
@@ -1202,7 +1214,9 @@ const server = http.createServer(async (req, res) => {
           }
         }
         stage('extract');
+        const _tDetect = Date.now();
         const views = await detectViews(htmlPath, baseOpts);
+        timings.detectViews = Date.now() - _tDetect;
         guard();
 
         const pages = [];
@@ -1216,6 +1230,8 @@ const server = http.createServer(async (req, res) => {
             const i = _viewNext++;
             const v = views[i];
             const opts = { ...baseOpts };
+            // 整页基准只截第一视图：同一页面 6 张整页图占内存又不增加信息量
+            opts.captureFullPageShot = i === 0;
             if (i > 0) {
               const vpath = String(v.path || '').replace(/'/g, "\\'");
               opts.beforeExtract = `(() => {
@@ -1229,7 +1245,8 @@ const server = http.createServer(async (req, res) => {
                   el = cands[0] || null;
                 }
                 if (el) { el.setAttribute('data-zi-nav', '${v.key}'); el.click(); }
-                return new Promise(r => setTimeout(r, 900));
+                // 不再固定白等 900ms：紧随其后的 R7 滚动预热会自适应等到网络/DOM 稳定
+                return new Promise(r => setTimeout(r, 260));
               })()`;
             }
             if (i === 0) {
@@ -1238,15 +1255,19 @@ const server = http.createServer(async (req, res) => {
                 let el = null;
                 try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
                 if (el) { el.setAttribute('data-zi-nav', 'v0'); el.click(); }
-                return new Promise(r => setTimeout(r, 700));
+                // 同上：内容稳定由后面的滚动预热兜底
+                return new Promise(r => setTimeout(r, 240));
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
             _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec };
             guard();
           }};
-          // 视图之间互不依赖，两路并发渲染能把 powergrid 这类多视图页的耗时再压一截
-          await Promise.all([_importOneView(), _importOneView(), _importOneView()]);
+          // 视图之间互不依赖：按视图数并发（上限 6），powergrid 这类 6 视图页一轮就能采完
+          const _tViews = Date.now();
+          const _lanes = Math.min(6, Math.max(1, views.length));
+          await Promise.all(Array.from({ length: _lanes }, () => _importOneView()));
+          timings.views = Date.now() - _tViews;
           for (const it of _viewResults) if (it) pages.push(it);
         }
 
@@ -1265,10 +1286,13 @@ const server = http.createServer(async (req, res) => {
         guard();
         if (!rp1) return send(res, 422, { ok: false, error: '这个 HTML 里没提取到可见内容' });
         rp1 = sanitizeRp1(rp1).text;
+        timings.merge = Date.now() - t0 - timings.read - timings.first - timings.detectViews - timings.views;
 
         const specPath = join(OUT, `import-${stamp}.rp1`);
         writeFileSync(specPath, rp1, 'utf8');
         const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage, body.rpVersion);
+        timings.compile = built.timings?.compile || 0;
+        timings.pack = built.timings?.pack || 0;
         // 可读名只发布一次：以前这里算了两遍，同一次转换会落「名字.rp」和「名字-2.rp」两份
         const sm = first.summary || {};
         const readableName = built.rpPath
@@ -1277,6 +1301,17 @@ const server = http.createServer(async (req, res) => {
         const previewB64 = built.previewPath && existsSync(built.previewPath)
           ? 'data:image/png;base64,' + readFileSync(built.previewPath).toString('base64')
           : null;
+        // R7：整页视觉基准留档到产物目录（html-<stamp>/fullpage.png），与 01-preview.png 并排
+        let fullPageName = null;
+        try {
+          const fps = first.summary?.fullPageShot;
+          if (fps?.path && existsSync(fps.path)) {
+            const destDir = join(OUT, `html-${stamp}`);
+            mkdirSync(destDir, { recursive: true });
+            copyFileSync(fps.path, join(destDir, 'fullpage.png'));
+            fullPageName = 'fullpage.png';
+          }
+        } catch { /* 基准截图不是转换必需，失败不阻断 */ }
         pushHistory({
           id: stamp,
           kind: 'html',
@@ -1291,9 +1326,15 @@ const server = http.createServer(async (req, res) => {
           pages: pages.length,
           nodes: sm.nodeCount || 0,
           images: sm.imageCount || 0,
+          fullPage: fullPageName,
+          scroll: sm.dynamic ? { steps: sm.dynamic.steps, h: sm.dynamic.scrollHeight, atBottom: sm.dynamic.atBottom } : null,
           seconds: Math.round((Date.now() - t0) / 100) / 10,
           time: new Date().toISOString(),
         });
+        timings.total = Date.now() - t0;
+        console.log(`[timing] ${basename(htmlPath)} total=${timings.total}ms ` +
+          `read=${timings.read} first=${timings.first} detectViews=${timings.detectViews} ` +
+          `views=${timings.views} merge=${timings.merge} compile=${timings.compile} pack=${timings.pack}`);
         send(res, 200, {
           ok: true,
           auditOk: built.ok,
@@ -1308,8 +1349,16 @@ const server = http.createServer(async (req, res) => {
             w: sm.pageW, h: sm.pageH,
             pages: pages.length,
             images: sm.imageCount || 0,
+            // R7：整页基准与滚动统计（长页面/懒加载是否完整采到可以直接看这两个）
+            fullPage: fullPageName,
+            scroll: sm.dynamic ? {
+              steps: sm.dynamic.steps, scrollHeight: sm.dynamic.scrollHeight,
+              atBottom: sm.dynamic.atBottom, atTop: sm.dynamic.atTop,
+            } : null,
           },
           elapsedMs: Date.now() - t0,
+          timings,
+          fullPageShot: first.summary?.fullPageShot || null,
         });
         // 留几秒让前端把「已完成」读走，再清掉这条进度记录
         if (jobId) setTimeout(() => JOBS.delete(jobId), 5000);
@@ -1549,18 +1598,23 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
 });
 
-async function detectViews(htmlPath, baseOpts) {
+async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
   // 通用探测：找同构可点击兄弟组 → 点它 → 看它自己是否变成「选中态」→ 内容是否跟着换。
   // 选中态用 active/selected/aria-selected 等通用标记判断，不依赖任何具体属性名。
   // 多个组都像导航时，取最靠上的那一个（主视图导航通常在页面顶部）。
   const { launchChrome } = await importPath(join(VENDOR, 'studio', 'cdp.mjs'));
   const { pathToFileURL } = await import('node:url');
-  const browser = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
+  const ownsBrowser = !sharedBrowser;
+  const browser = sharedBrowser || await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let page = null;
   try {
-    const page = await browser.openPage('about:blank');
+    page = await browser.openPage('about:blank');
     await page.navigate(pathToFileURL(htmlPath).href, 60000);
-    await sleep(1200);
+    // 等 DOM 就绪（最多 1.2s 兜底），再给 200ms 让脚本把导航组渲染出来
+    await sleep(200);
+    await page.waitForFunction('document.readyState === "complete"', { timeoutMs: 1200 }).catch(() => {});
+    await sleep(150);
 
     const raw = await page.evaluate(`(() => {
       const groups = [];
@@ -1606,7 +1660,7 @@ async function detectViews(htmlPath, baseOpts) {
       for (let i = 0; i < grp.n; i++) {
         const sel = `[data-zi-g="${grp.g}"][data-zi-k="${i}"]`;
         await clickSel(sel).catch(() => {});
-        await sleep(220);
+        await sleep(150);
         const active = await isActive(sel);
         const info = await page.evaluate(`(() => {
           const el = document.querySelector(${JSON.stringify(sel)});
@@ -1643,7 +1697,10 @@ async function detectViews(htmlPath, baseOpts) {
     }
     return views;
   } catch { return []; }
-  finally { await browser.close().catch(() => {}); }
+  finally {
+    try { if (page && !ownsBrowser) await page.close(); } catch {}
+    if (ownsBrowser) await browser.close().catch(() => {});
+  }
 }
 
 // 页面名净化：emoji/零宽/控制字符会让 Axure 保存时报「Exception has been thrown by the target of an invocation」

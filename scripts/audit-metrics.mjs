@@ -982,4 +982,39 @@ if (ok.length) {
   console.log('  已存 ' + outFile.replace(ROOT + '/', ''));
 }
 
+// ── R8 视觉门禁：M7 超过阈值就 fail，并把逐样本结果写到 /tmp 便于发布判据留档 ──
+{
+  const VISUAL_GATE_PCT = Number(process.env.VISUAL_GATE_PCT || 3);
+  const samples = results
+    .filter(r => r.ok)
+    .map(r => ({
+      file: r.file,
+      visualDiff: r.visual && Number.isFinite(r.visual.mean) ? r.visual.mean : null,
+      thresholdPct: VISUAL_GATE_PCT,
+      over: r.visual && Number.isFinite(r.visual.mean) ? r.visual.mean > VISUAL_GATE_PCT : null,
+    }));
+  const over = samples.filter(s => s.over === true);
+  const unknown = samples.filter(s => s.visualDiff == null);
+  const gate = {
+    generatedAt: new Date().toISOString(),
+    metric: 'M7 视觉差异（源页截图 vs Axure 渲染，mean %，越低越好）',
+    thresholdPct: VISUAL_GATE_PCT,
+    ok: over.length === 0,
+    total: samples.length,
+    failedCount: over.length,
+    unknownCount: unknown.length,
+    samples,
+    failed: over.map(s => s.file),
+    unknown: unknown.map(s => s.file),
+  };
+  const gatePath = '/tmp/p2-visual-gate.json';
+  try { writeFileSync(gatePath, JSON.stringify(gate, null, 2), 'utf8'); } catch (e) { warn(`视觉门禁结果写不到 ${gatePath}：${e.message}`); }
+  const detail = over.length
+    ? `超阈值：${over.map(s => `${s.file} ${s.visualDiff}%>${VISUAL_GATE_PCT}%`).join('、')}`
+    : (unknown.length ? `无可用样本：${unknown.map(s => s.file).join('、')}` : '全部样本在阈值内');
+  console.log(`  M7 门禁 ${gate.ok ? 'PASS' : 'FAIL'}（阈值 ${VISUAL_GATE_PCT}%）：${detail}`);
+  console.log(`  门禁结果已写 ${gatePath}`);
+  if (!gate.ok) process.exitCode = 1;
+}
+
 if (results.some(r => !r.ok)) process.exitCode = 1;
