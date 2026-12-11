@@ -2110,6 +2110,8 @@ function bind() {
 
   $s('#btnAbout').onclick = openAbout;
   $s('#btnAboutClose').onclick = () => $s('#dlgAbout').close?.();
+  const _site = $s('#btnOpenSite');
+  if (_site) _site.onclick = () => post('/api/open-url', { url: 'http://www.jianqingteng.com/qingtengfang/?ch=caiye' }).catch(() => toast('打不开官网'));
   $s('#btnLogs').onclick = openLogs;
   $s('#btnLogsClose').onclick = () => $s('#dlgLogs').close?.();
 }

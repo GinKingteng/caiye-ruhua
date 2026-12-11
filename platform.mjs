@@ -83,6 +83,22 @@ export function killTree(pid) {
 }
 
 /** 用系统默认程序打开一个文件或目录 */
+/**
+ * 用系统默认浏览器打开一个 http(s) 链接；只放行 http/https，避免被当成文件路径执行。
+ * 统一跳「青藤坊」官网，渠道参数 ch 用来区分来源应用。
+ */
+export function openUrl(url) {
+  const u = String(url || '');
+  if (!/^https?:\/\//i.test(u)) return false;
+  try {
+    if (IS_WIN) execFileSync('cmd', ['/c', 'start', '', u], { stdio: 'ignore' });
+    else execFileSync(IS_MAC ? 'open' : 'xdg-open', [u], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function openPath(p) {
   try {
     if (IS_WIN) {
