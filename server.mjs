@@ -149,7 +149,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.6';
+const APP_VERSION = '0.9.0-beta.8';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
