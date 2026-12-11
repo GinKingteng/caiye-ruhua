@@ -2140,7 +2140,28 @@ function bind() {
   $s('#btnAbout').onclick = openAbout;
   $s('#btnAboutClose').onclick = () => $s('#dlgAbout').close?.();
   const _site = $s('#btnOpenSite');
-  if (_site) _site.onclick = () => post('/api/open-url', { url: 'http://www.jianqingteng.com/qingtengfang/?ch=caiye' }).catch(() => toast('打不开官网'));
+  const _chk = $s('#btnCheckUpdate');
+  const _chkTip = $s('#updTip');
+  if (_chk) _chk.addEventListener('click', async () => {
+    const site = 'http://www.jianqingteng.com/qingtengfang/app/caiye?ch=caiye';
+    if (_chkTip) _chkTip.textContent = '检查中…';
+    try {
+      const r = await api('/api/update-check');
+      if (r && r.ok && r.latest) {
+        if (r.newer) {
+          if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '（当前 ' + r.current + '），点这里去官网下载';
+          api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: r.url }) }).catch(() => {});
+        } else {
+          if (_chkTip) _chkTip.textContent = '已是最新版本 ' + r.current;
+        }
+        return;
+      }
+      if (_chkTip) _chkTip.textContent = '暂时连不上版本服务器，去官网看最新版本';
+    } catch (e) {
+      if (_chkTip) _chkTip.textContent = '暂时连不上版本服务器，去官网看最新版本';
+    }
+    api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: site }) }).catch(() => {});
+  });  if (_site) _site.onclick = () => post('/api/open-url', { url: 'http://www.jianqingteng.com/qingtengfang/?ch=caiye' }).catch(() => toast('打不开官网'));
   $s('#btnLogs').onclick = openLogs;
   $s('#btnLogsClose').onclick = () => $s('#dlgLogs').close?.();
 }

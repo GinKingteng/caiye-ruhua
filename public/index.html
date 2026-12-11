@@ -558,6 +558,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
   .seg button{padding:5px 14px;border-radius:5px;font-size:12px;color:var(--ink2);background:transparent}
   .seg button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
 @media (max-width:1080px){.ai-ft #pTime{display:none}}
+.upd-tip{font-size:12px;color:var(--muted);line-height:1.2;margin-right:8px}
 </style>
 </head>
 <body>
@@ -805,7 +806,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
               <p class="slab">关于</p>
               <p class="shint">把网页裁成一幅能改的原型，产出 Axure 能直接打开的稿。</p>
             </div>
-            <div class="sctl"><button class="btn2" id="btnOpenSite">青藤坊官网</button></div>
+            <div class="sctl"><span class="upd-tip" id="updTip"></span><button class="btn2" id="btnCheckUpdate">检查更新</button><button class="btn2" id="btnOpenSite">青藤坊官网</button></div>
           </div>
           <div id="setAbout"><div class="kv"><span>版本</span><span>读取中…</span></div></div>
           <div class="tip">本地转换不联网；AI 生成只把需求发给你配置的服务商。</div>
