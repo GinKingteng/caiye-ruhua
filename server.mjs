@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, s
 import { spawn, execFileSync } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, revealPath, IS_WIN } from './platform.mjs';
+import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, openUrl, revealPath, IS_WIN } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -977,6 +977,11 @@ const server = http.createServer(async (req, res) => {
       if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个文件已经不在了，可能被移动或删除' });
       openPath(f);
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/open-url') {
+      const body = await readBody(req);
+      const ok = openUrl(body.url);
+      return send(res, ok ? 200 : 400, { ok });
     }
     if (req.method === 'GET' && path === '/api/health') {
       const body = JSON.stringify({ ok: true, app: '裁页入画', pid: process.pid, uptime: Math.round(process.uptime()) });
