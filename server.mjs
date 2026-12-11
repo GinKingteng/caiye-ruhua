@@ -1015,7 +1015,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/api/update-check') {
       // 检查更新：读官网版本清单，比较本地版本（只读，不影响转换）
       try {
-        const apps = await (await fetch('http://www.jianqingteng.com/qingtengfang/api/apps', { signal: AbortSignal.timeout(8000) })).json();
+        // 官网 API 对 Node 原生 fetch 返回 502（WAF 拦截未知客户端），改用系统 curl 拉起，失败再回退 fetch
+        const { spawnSync } = await import('node:child_process');
+        let apps = null;
+        const cr = spawnSync('curl', ['-sS', '--max-time', '8', 'http://www.jianqingteng.com/qingtengfang/api/apps'], { encoding: 'utf8' });
+        if (cr.status === 0 && cr.stdout) { try { apps = JSON.parse(cr.stdout); } catch {} }
+        if (!apps) {
+          apps = await (await fetch('http://www.jianqingteng.com/qingtengfang/api/apps', { signal: AbortSignal.timeout(8000) })).json();
+        }
         const app = (apps && apps.apps ? apps.apps : []).find(a => a && a.slug === 'caiye');
         const groups = (app && app.versions && typeof app.versions === 'object') ? app.versions : {};
         const vers = Array.isArray(groups.macos) ? groups.macos : [];
