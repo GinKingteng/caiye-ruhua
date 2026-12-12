@@ -38,12 +38,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pillow jsonschema
 
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+
       - name: Smoke test
         shell: pwsh
         env:
           ZEE_PYTHON: python
           PORT: '7788'
           PROTO_OUT: ${{ runner.temp }}\out
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
         run: |
           New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
           $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
