@@ -40,6 +40,8 @@ const CHROME_CANDIDATES = [
 ].filter(Boolean);
 
 export function findChromeExecutable() {
+  // CI / 无系统 Chrome 的环境用 CHROME_PATH 指定（workflow 里 setup-chrome 提供）
+  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
   for (const cand of CHROME_CANDIDATES) {
     if (existsSync(cand)) return cand;
   }
