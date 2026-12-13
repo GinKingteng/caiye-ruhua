@@ -489,6 +489,17 @@ function showRunPreview(t) {
     // 先用任务记录的 htmlName（服务端就按这个名字存），再按 id 试两种常见命名
     const tryNames = [...new Set([t.htmlName, 'import-' + t.id + '.html', 'page-' + t.id + '.html'].filter(Boolean))];
     (async () => {
+      // 兜底：本地记录没带 htmlName（旧版本任务）时，按任务 id 去服务端历史里找
+      try {
+        if (!t.htmlName && t.id) {
+          const hr = await fetch('/api/history?page=1&size=300');
+          if (hr.ok) {
+            const hd = await hr.json();
+            const hit = (hd.items || []).find(x => x && x.id === t.id && x.htmlName);
+            if (hit) { t.htmlName = hit.htmlName; tryNames.unshift(hit.htmlName); saveTasks(); }
+          }
+        }
+      } catch (e) {}
       for (const nm of tryNames) {
         try {
           const r = await fetch('/api/html?name=' + encodeURIComponent(nm));
