@@ -1172,7 +1172,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/import-html') {
       const body = await readBody(req);
       const html = (body.html || '').trim();
-      if (!html) return send(res, 400, { ok: false, error: '没有收到 HTML 内容' });
+      if (!html || !String(html).trim()) return send(res, 400, { ok: false, error: '没有收到网页内容' });
+      // 纯文本/日志/代码片段不是网页：浏览器会把它渲染成一段文字，转出来就是 1 个元件的空白原型。
+      // 在入口拒绝，给出能照做的提示，而不是产出一个假成功。
+      if (!/<(?:!doctype|html|head|body|div|section|article|main|header|footer|nav|table|h[1-6]|p|span|a|ul|ol|li|button|form|input|select|img|svg)\b/i.test(String(html))) {
+        return send(res, 400, { ok: false, error: '这看起来不是网页文件（没有 HTML 结构）。如果只有几行文字，请先用任意 HTML 模板包起来再上传。' });
+      }
       // 前端把自己的任务 id 传上来，就能在 /api/progress 里查到真进度、也能被取消
       const jobId = String(body.jobId || url.searchParams.get('id') || '').slice(0, 64);
       const job = jobId ? beginJob(jobId) : null;

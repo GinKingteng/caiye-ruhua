@@ -1345,6 +1345,9 @@ async function uploadFile(t, signal) {
   LOG.push('uploadFile html=' + (t._html ? t._html.length : 'null'));
   if (!t._html) throw new Error('文件内容没读到。重新拖一次这个文件就行。');
   LOG.push('posting...');
+  // 防重入：连点「生成」不会建两条任务；120 秒兜底自动放开
+  if (window.__submitting) { toast('上一次还在转换中，稍等一下'); return; }
+  window.__submitting = true; setTimeout(() => { window.__submitting = false; }, 120000);
   const r = await post('/api/import-html', {
     html: t._html,
     name: t.title || 'page.html',
@@ -1429,6 +1432,8 @@ function mergeServerHistory() {
           time: it.time ? (Date.parse(it.time) || Date.now()) : Date.now(),
           onServer: true,
         });
+  window.__submitting = false;
+
         added++;
       }
       if (added) {
