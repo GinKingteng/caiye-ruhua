@@ -349,6 +349,11 @@ function selectTask(id) {
             const _p = t.prompt || (t.source && t.source !== '网页文件' ? t.source : '') || '';
             // 先覆盖成该任务的原文案（输入框里有残留内容也覆盖，避免拿上一个任务的文案去生成）
             if (ta && _p) ta.value = _p;
+            if (ta && !_p && t.title) {
+              // 旧任务/历史任务没存完整文案：用标题兜底，别让输入框空着
+              ta.value = t.title;
+              toast('这条任务没存完整文案，已用标题填回，可补充后生成');
+            }
             // 再从本地历史里取一次（更准确），取到就覆盖
             try {
               fetch('/api/history?id=' + encodeURIComponent(t.id)).then(r => r.json()).then(d => {
@@ -459,7 +464,9 @@ function showRunPreview(t) {
   }
   box.removeAttribute('src');
   box.srcdoc = '<!doctype html><meta charset="utf-8"><body style="font:14px -apple-system;color:#8A939B;display:grid;place-items:center;height:100%;margin:0;background:#fff">' +
-    (t.kind === 'prompt' ? '网页还在生成，出来以后这里会显示' : '这条任务的源网页没有留存（历史任务或已清理），这里无法预览。点「重新选文件转换」重传一个，就能边转边看。') + '</body>';
+    (t.kind === 'prompt'
+      ? '<style>html,body{height:100%;margin:0}</style><div style="display:grid;place-items:center;height:100%;margin:0;background:#fff"><div style="text-align:center;color:#57606a;font:13px -apple-system,BlinkMacSystemFont,\'PingFang SC\',sans-serif"><div style="width:34px;height:34px;margin:0 auto 12px;border:3px solid #e3e7ec;border-top-color:#4c8dff;border-radius:50%;animation:__spin 1s linear infinite"></div><div style="font-size:13.5px">AI 正在写这个网页…</div><div style="margin-top:6px;color:#8a939b;font-size:12px">写完后这里会出现网页预览，不用等转完</div></div></div><style>@keyframes __spin{to{transform:rotate(360deg)}}</style>'
+      : '这条任务的源网页没有留存（历史任务或已清理），这里无法预览。点「重新选文件转换」重传一个，就能边转边看。') + '</body>';
   // 历史任务 / 续跑任务可能没带 htmlName：按任务 id 探测服务端是否还有源网页，
   // 有就直接渲染——「进到转换页就该看见 HTML」，不能等转完（用户 2026-12-09 明确要求）
   if (t.id) {
@@ -556,6 +563,17 @@ function startClock(t) {
     const s = Math.floor((Date.now() - t0) / 1000);
     const el = $('#runClock');
     if (el) el.textContent = `已用 ${s} 秒`;
+    // 模型响应偏慢时给明确出路，别让人对着「理解需求」干等不知道能不能停
+    if (t.kind === 'prompt' && s >= 60) {
+      let h = document.getElementById('runHint');
+      if (!h && el && el.parentNode) {
+        h = document.createElement('div');
+        h.id = 'runHint';
+        h.style.cssText = 'margin-top:8px;font-size:12px;line-height:1.6;color:#8a6d3b;background:#fff8e1;border:1px solid #ffe0a3;border-radius:8px;padding:7px 11px;';
+        el.parentNode.insertBefore(h, el.nextSibling);
+      }
+      if (h) h.textContent = '模型响应偏慢。超过 3 分钟还没出网页时，可以点「取消这个任务」再重试，或先用「先出网页看」出网页。';
+    }
   };
   tick();
   clockTimer = setInterval(tick, 500);
@@ -728,7 +746,8 @@ function renderVersions(t) {
     saveTasks(); renderTasks();
     // 走完整打开流程（含产物检查/网页预览/失败兜底），不要只重画结果页——
     // 只重画时旧版本产物缺失会把页面停在半渲染状态，切换器就“没了”
-    try { await selectTask(t); } catch (e) { t.rpName = back; saveTasks(); renderTasks(); await _renderDoneBody(t); toast('这个版本打不开，已切回原来的版本'); }
+    // selectTask 只接受任务 id；传对象会找不到任务并落到空态（版本切换白屏的根因）
+    try { await selectTask(t.id); } catch (e) { t.rpName = back; saveTasks(); renderTasks(); await _renderDoneBody(t); toast('这个版本打不开，已切回原来的版本'); }
   };
 }
 
@@ -1185,6 +1204,11 @@ function guessNameFromHtml(html) {
 }
 
 function newTask(kind, title) {
+  // 新任务不继承上一次的生成模式（拖 HTML 进来就不该还停在上一次的「一步出原型」）
+  if (kind === 'html') {
+    const mb = document.querySelector('#mode > button[data-mode="html"]');
+    if (mb) mb.click();
+  }
   const t = {
     id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     kind, title: title || (kind === 'prompt' ? 'AI 生成' : 'HTML 转原型'),
@@ -1197,11 +1221,12 @@ function newTask(kind, title) {
 }
 
 async function runQueue() {
-  if (RUNNING) return;
+  // 并发：默认同时跑 2 个（可在控制台 localStorage.setItem('cyrh.conc','3') 调整，上限 3）
+  const CONC = Math.max(1, Math.min(3, Number(localStorage.getItem('cyrh.conc') || 2)));
+  if (TASKS.filter(t => t.status === 'running').length >= CONC) return;
   // 队列按提交顺序跑：TASKS 是 unshift 的，所以从尾部找最早的 queued
   const next = [...TASKS].reverse().find(t => t.status === 'queued');
   if (!next) return;
-  RUNNING = true;
   LOG.push('runQueue start ' + next.title);
   next.status = 'running';
   next._t0 = Date.now();
@@ -1296,7 +1321,6 @@ async function runQueue() {
       console.warn('[task fail]', next.title, next.err);
     }
   } finally {
-    RUNNING = false;
     if (next._guard) { clearTimeout(next._guard); delete next._guard; }
     delete next._timedOut;
     delete next._ac;
@@ -1940,6 +1964,10 @@ function bindDrop() {
     e.preventDefault(); dragDepth++; veil.classList.add('on');
   });
   window.addEventListener('dragover', e => e.preventDefault());
+  // 拖拽被 Esc / 窗口失焦 / 系统取消时不会有 dragleave，遮罩会常驻把界面挡死
+  window.addEventListener('dragend', () => { dragDepth = 0; veil.classList.remove('on'); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && dragDepth > 0) { dragDepth = 0; veil.classList.remove('on'); } });
+  window.addEventListener('blur', () => { dragDepth = 0; veil.classList.remove('on'); });
   window.addEventListener('dragleave', e => {
     dragDepth = Math.max(0, dragDepth - 1);
     if (!dragDepth) veil.classList.remove('on');
@@ -2012,11 +2040,24 @@ function bind() {
   // 生成按钮常亮可点：空输入时点它给提示，不再把按钮置灰（置灰后浅色背景上几乎看不见）
   $s('#ta').oninput = () => { const g = $('#btnAiGo'); if (g) g.disabled = false; };
 
-  $$('#mode button').forEach(b => b.onclick = () => {
-    // 按钮值是 html/rp，接口认 html/axure
+  // 只绑模式按钮；#genSeg 的版本按钮是独立开关，不能共用选中态
+  // 版本选择只在「一步出原型」下才有意义：先出网页看时禁用，避免选了却不生效
+  const syncGenSeg = () => {
+    const seg = $s('#genSeg');
+    if (!seg) return;
+    seg.classList.toggle('is-off', MODE !== 'axure');
+    seg.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「一步出原型」时生效';
+  };
+  $$('#mode > button[data-mode]').forEach(b => b.onclick = () => {
     MODE = b.dataset.mode === 'rp' ? 'axure' : 'html';
-    $$('#mode button').forEach(x => x.classList.toggle('on', x === b));
+    $$('#mode > button[data-mode]').forEach(x => x.classList.toggle('on', x === b));
+    syncGenSeg();
   });
+  $$('#genSeg button[data-rp]').forEach(b => b.onclick = () => {
+    if (MODE !== 'axure') return;
+    $$('#genSeg button[data-rp]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  syncGenSeg();
 
   $$('.vt3 button').forEach(b => b.onclick = () => setView(b.dataset.v));
 
@@ -2038,7 +2079,18 @@ function bind() {
     try { await post('/api/reveal', { file: t.rpName }); }
     catch (e) { toast(friendly(e.message)); }
   };
-  $s('#btnRetry').onclick = () => { toast('这条不能直接重试，重新拖一次文件更快'); };
+  $s('#btnRetry').onclick = () => {
+    const t = TASKS.find(x => x.id === CUR);
+    if (!t) { toast('找不到这条任务，重新拖一次文件更快'); return; }
+    if (t.kind === 'prompt') {
+      openAiPanel();
+      $s('#ta').value = t._p || t.prompt || t.title || '';
+      toast('文案已填回，改完再点生成');
+      return;
+    }
+    if (t._html) { t.status = 'queued'; t.error = ''; saveTasks(); renderTasks(); buildNow(t); return; }
+    openFilePicker();
+  };
   $s('#btnBack').onclick = openFilePicker;
   // 原地换一个网页重转（不新建任务）
   $s('#btnSwap').onclick = () => {
@@ -2050,17 +2102,19 @@ function bind() {
       const f = inp.files && inp.files[0];
       if (!f) return;
       if (!/\.html?$/i.test(f.name)) { toast('只支持 .html / .htm'); return; }
-      t.status = 'queued'; t.stage = null; t.err = null; t.seconds = null;
-      t.rpName = null; t.previewName = null; t.nodes = null; t.pages = null;
-      saveTasks(); renderTasks(); show('running'); renderRun(t);
+      // 先把文件读进来再渲染运行页：否则运行面板会先闪一下「源网页没有留存」
+      show('running');
+      $('#runTitle').textContent = '正在读取这个文件…';
       f.text().then(html => {
         t._html = html;
         const nm = guessNameFromHtml(html);
         if (nm) t.title = nm;
+        t.status = 'queued'; t.stage = null; t.err = null; t.seconds = null;
+        t.rpName = null; t.previewName = null; t.nodes = null; t.pages = null;
         saveTasks(); try { renderTasks(); } catch (e) {}
         try { if (t.id === CUR) { show('running'); renderRun(t); } } catch (e) {}
         runQueue();
-      });
+      }).catch(() => { toast('这个文件没读出来，换一个试试'); });
     };
     inp.click();
   };

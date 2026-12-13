@@ -1,0 +1,49 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>数据中心</title>
+<style>
+body{font:14px "PingFang SC",sans-serif;background:#f5f6f8;margin:0;padding:32px;color:#1f2a37}
+.hd{width:960px;margin:0 auto 16px}
+.hd h1{font-size:20px;margin:0}
+.tabs{width:960px;margin:0 auto;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.tabbar{display:flex;gap:8px;padding:14px 18px 0;border-bottom:1px solid #eef0f3}
+.tab{border:0;background:transparent;font-size:14px;color:#6b7280;padding:10px 14px;cursor:pointer;border-bottom:2px solid transparent}
+.tab[aria-expanded="true"]{color:#1a56db;font-weight:600;border-bottom-color:#2563eb}
+.panel{padding:20px 18px 24px}
+.panel[hidden],.panel.off{display:none}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.kpi{background:#f8fafc;border:1px solid #eef0f3;border-radius:8px;padding:14px}
+.kpi .n{font-size:22px;font-weight:700;color:#111827}
+.kpi .l{font-size:12px;color:#6b7280;margin-top:4px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:#6b7280;font-weight:500;padding:10px 8px;border-bottom:1px solid #eef0f3;background:#fafbfc}
+td{padding:10px 8px;border-bottom:1px solid #f3f4f6;color:#1f2a37}
+.log{font-size:13px;color:#374151;line-height:2}
+.log b{color:#1a56db;font-weight:600}
+</style></head><body>
+<div class="hd"><h1>数据中心</h1></div>
+<div class="tabs">
+<div class="tabbar" id="tabbar" role="tablist">
+<button class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-expanded="true">总览</button>
+<button class="tab" id="tab-detail" role="tab" aria-controls="panel-detail" aria-expanded="false">明细</button>
+<button class="tab" id="tab-log" role="tab" aria-controls="panel-log" aria-expanded="false">变更日志</button>
+</div>
+<div class="panel" id="panel-overview">
+<div class="kpis">
+<div class="kpi"><div class="n">1,284</div><div class="l">今日请求（万）</div></div>
+<div class="kpi"><div class="n">99.97%</div><div class="l">接口可用率</div></div>
+<div class="kpi"><div class="n">186ms</div><div class="l">平均响应</div></div>
+</div>
+</div>
+<div class="panel off" id="panel-detail">
+<table>
+<tr><th>接口</th><th>调用量</th><th>错误率</th><th>P99</th></tr>
+<tr><td>GET /orders</td><td>412,880</td><td>0.12%</td><td>320ms</td></tr>
+<tr><td>POST /orders</td><td>98,204</td><td>0.31%</td><td>410ms</td></tr>
+<tr><td>GET /users</td><td>75,610</td><td>0.05%</td><td>180ms</td></tr>
+</table>
+</div>
+<div class="panel off" id="panel-log">
+<div class="log"><b>2026-12-10 14:20</b> 调整订单接口限流阈值至 2000 QPS</div>
+<div class="log"><b>2026-12-09 10:05</b> 新增 GET /reports 接口并发布</div>
+<div class="log"><b>2026-12-08 18:40</b> 回滚 1.4.2 版本，恢复至 1.4.1</div>
+</div>
+</div></div></body></html>

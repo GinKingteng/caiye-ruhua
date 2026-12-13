@@ -109,7 +109,14 @@ function throwIfCanceled(id) {
 // 杀掉本次转换新拉起的子进程（Chrome 是独立进程组，先杀组再杀进程）
 function killJobChildren(job) {
   const now = descendantPids();
-  const fresh = [...now].filter(p => !job.children.has(p));
+  // 并行任务都在同一个 node 下：另一个任务开工后新起的进程也会出现在差集里。
+  // 先把「其它仍在跑的任务开工后新起的进程」排除，避免取消 A 把 B 的 Chrome/解释器杀掉。
+  const ownedByOthers = new Set();
+  for (const [jid, j] of JOBS) {
+    if (jid === job.id || j.canceled || j.doneMs) continue;
+    for (const p of now) if (!j.children.has(p)) ownedByOthers.add(p);
+  }
+  const fresh = [...now].filter(p => !job.children.has(p) && !ownedByOthers.has(p));
   for (const p of fresh) killTree(p);
 
   // Chrome 的真身会从 detached 启动器里 fork 出来、被 launchd 收养（ppid=1），
@@ -1156,9 +1163,11 @@ const server = http.createServer(async (req, res) => {
       if (!j) return send(res, 404, { ok: false, error: '这个任务已经结束了' });
       if (j.canceled) return send(res, 200, { ok: true, already: true, killed: 0 });
       j.canceled = true;
-      // 立刻杀掉它拉起的浏览器/解释器，不等下一次打点
-      const killed = killJobChildren(j);
-      return send(res, 200, { ok: true, killed });
+      // 只标记取消，由 throwIfCanceled 在下一个打点中止。
+      // 不在这里杀子进程：并行任务同在一个 node 下，按「差集 + Chrome profile」杀会误伤
+      // 另一个任务刚拉起的 Chrome（实测取消 A 会让并行的 B 转换失败）。残留的 Chrome 由
+      // 下次任务启动前的清理负责，稳定优先。
+      return send(res, 200, { ok: true, killed: 0, deferred: true });
     }
     if (req.method === 'POST' && path === '/api/import-html') {
       const body = await readBody(req);
