@@ -2,6 +2,22 @@
 
 /* ---------- 小工具 ---------- */
 const $ = s => document.querySelector(s);
+// 把接口原始报错翻成人话：不把英文/JSON 直接甩给用户，原始信息折叠在括号里
+function friendly(msg) {
+  const raw = String(msg || '');
+  if (!raw) return '出了点问题，重试一次试试';
+  const pairs = [
+    [/timeout|Timed out|ETIMEDOUT/i, '等得太久，没等到结果'],
+    [/ENOTFOUND|getaddrinfo|ECONNREFUSED/i, '连不上服务'],
+    [/not found|ENOENT|不存在/i, '文件不在了'],
+    [/rgba|E_NODE_TYPE|property|Invalid JSON/i, '转换时碰到不支持的写法'],
+    [/Unsupported/i, '这个格式暂不支持'],
+    [/spawn|python/i, '转换引擎没启动起来'],
+  ];
+  for (const [re, zh] of pairs) if (re.test(raw)) return zh + '（' + raw.slice(0, 80) + '）';
+  if (/^[{[]/.test(raw.trim()) || /^[A-Za-z_]+Error/.test(raw.trim())) return '转换没成功（' + raw.slice(0, 80) + '）';
+  return raw.length > 100 ? raw.slice(0, 100) + '…' : raw;
+}
 const $s = sel => $(sel) || document.createElement('div');
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
