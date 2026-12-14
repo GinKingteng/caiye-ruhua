@@ -732,6 +732,45 @@ async function extractInBrowserDom() {
     let tableSeq = 0;
     let tableRowSeq = 0;
 
+    // 原生 Table 模型（开关 tableNative + Axure 11 时才采集）：文本/行列几何/表头样式/合并范围。
+    // 直接读取 DOM 实测值，和 tableGeom 共用同一套边界，避免和 walk 生成的组坐标漂移。
+    const nativeTableModels = [];
+    const collectNativeTable = (tableEl, geom, name) => {
+      const rowHeights = [], columnWidths = [];
+      for (let r = 0; r < geom.rowCount; r++) rowHeights.push(geom.rowEdge[r + 1] - geom.rowEdge[r]);
+      for (let c = 0; c < geom.cols; c++) columnWidths.push(geom.colEdge[c + 1] - geom.colEdge[c]);
+      if (!rowHeights.length || !columnWidths.length || rowHeights.some(h => !h || h < 1) || columnWidths.some(w => !w || w < 1)) return;
+      const cells = Array.from({ length: geom.rowCount }, () => Array(geom.cols).fill(''));
+      const visualMerges = [];
+      for (const [cell, g] of geom.byCell) {
+        const cs = getComputedStyle(cell);
+        const raw = String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
+        const style = {};
+        const weight = parseInt(cs.fontWeight, 10);
+        if (geom.headerRows[g.r] || (Number.isFinite(weight) && weight >= 600)) style.weight = 700;
+        const px = parseFloat(cs.fontSize);
+        if (Number.isFinite(px) && px > 0) style.size = Math.round(px * 0.75 * 100) / 100;
+        const color = toHex(cs.color);
+        if (color && color !== '#000000') style.color = color;
+        if (raw) cells[g.r][g.c] = { runs: [{ text: raw, ...(Object.keys(style).length ? { style } : {}) }] };
+        if (g.cs > 1 || g.rs > 1) {
+          // 合并单元格的文字由覆盖层承载，锚点格必须留空，否则 set-native-table 拒绝多 run 覆盖
+          if (raw) visualMerges.push({ row: g.r, column: g.c, rowSpan: g.rs, columnSpan: g.cs, text: raw });
+          cells[g.r][g.c] = '';
+          for (let rr = g.r; rr < g.r + g.rs; rr++) for (let cc = g.c; cc < g.c + g.cs; cc++) {
+            if (rr !== g.r || cc !== g.c) cells[rr][cc] = '';
+          }
+        }
+      }
+      nativeTableModels.push({
+        kind: 'table', name,
+        x: geom.table.left, y: geom.table.top,
+        rowHeights, columnWidths, cells, visualMerges,
+        // 表头行标记：Repeater 用它区分表头（提升为页级 Layer）与数据行（DataSet 行）
+        headerRows: geom.headerRows,
+      });
+    };
+
     // ── 交互采集（R4）──────────────────────────────────────────────
     // 只认 DOM 里静态可判定的四类交互：details/summary、aria 标签页、role=dialog 弹窗、
     // :hover 下拉菜单。它们在网页里靠浏览器行为工作，Axure 里必须变成显式交互，
@@ -1120,6 +1159,7 @@ async function extractInBrowserDom() {
           if (tag === 'TABLE') {
             groupName = `表格 ${++tableSeq}`;
             tableRect = geom.table;
+            if (typeof window !== 'undefined' && window.__ZI_NATIVE_TABLES__) collectNativeTable(el, geom, groupName);
           } else if (tag === 'TR') {
             const r = el.rowIndex;
             if (r >= 0 && r < geom.rowCount) {
@@ -2068,6 +2108,7 @@ async function extractInBrowserDom() {
       behaviors,
       interactions: ixInteractions,
       interactionsSkipped: ixSkipped,
+      nativeTables: nativeTableModels,
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
       pageBg: (() => {
@@ -2472,6 +2513,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     out.children = cur.children
       .map(ch => normalizeImportedTree(ch, cur.absX, cur.absY, state))
       .filter(Boolean);
+    if (state.parentOf) for (const ch of out.children) state.parentOf.set(ch.id, out);
   }
   state.nodeCount++;
   if (process.env.PROTO_DEBUG && out.paths) console.error('[out.paths]', out.id, out.type, 'n=', out.paths.length);
@@ -2481,7 +2523,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 // R4：把交互采集结果写成 RP/1 的显式交互（show/hide/toggle + 悬停显隐），
 // 并给「初始不可见」的目标节点打 hidden —— 不打的话打开原型会看到所有面板与弹窗同时铺在页面上。
 // 只做静态可判定的四类（details / aria 标签页 / 弹窗 / :hover 菜单），推不出来的由采集端记入 skipped。
-function applyImportedInteractions(interactions, state) {
+function applyImportedInteractions(interactions, state, { panels = false } = {}) {
   const report = { detected: 0, converted: 0, dropped: 0, items: [] };
   if (!Array.isArray(interactions) || !interactions.length) return report;
   const nodeOf = id => (id ? state.nodesByDomId.get(String(id)) || null : null);
@@ -2491,6 +2533,68 @@ function applyImportedInteractions(interactions, state) {
     if (!node.on[event]) node.on[event] = [];
     node.on[event].push(action);
   };
+  // panels 开关（仅 Axure 11 产物，由调用方决定）：把「一组标签页的互斥 show/hide」折叠成
+  // 一个动态面板 + 每标签页一个状态，交互改写成 set-panel-state。
+  // 只在这组目标都能定位、同父容器、互不重叠时启用；任何一条不满足就整组回退原方案。
+  const panelByTarget = new Map(); // 目标节点 id -> { panelId, stateId }
+  if (panels) {
+    const groups = new Map();
+    for (const ix of interactions) {
+      if (ix.kind !== 'tabs') continue;
+      const key = [...(ix.targetIds ?? []), ...(ix.otherTargetIds ?? [])].map(String).sort().join('|');
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(ix);
+    }
+    for (const [, entries] of groups) {
+      const skip = reason => {
+        for (const e of entries) report.items.push({ kind: 'tabs', trigger: e.triggerId || null,
+          status: 'panel-skipped', reason });
+      };
+      const entryNodes = entries.map(e => (e.targetIds ?? []).map(nodeOf));
+      if (entryNodes.some(ns => !ns.length || ns.some(n => !n))) { skip('标签页内容里有元件被塌陷合并，无法放进面板状态'); continue; }
+      const all = [...new Map(entryNodes.flat().map(n => [n.id, n])).values()];
+      if (all.length !== entryNodes.flat().length) { skip('同一个内容被多个标签页共用，无法拆成互斥状态'); continue; }
+      if (all.some(n => n.type === 'dynamic-panel')) { skip('标签页内容本身是动态面板，嵌套面板不自动折叠'); continue; }
+      const parent = state.parentOf?.get(all[0].id);
+      if (!parent || all.some(n => state.parentOf?.get(n.id) !== parent)) { skip('标签页内容不在同一个容器里'); continue; }
+      const triggers = new Set(entries.map(e => e.triggerId).filter(Boolean));
+      if (all.some(n => triggers.has(n.id))) { skip('标签页内容包含触发按钮本身'); continue; }
+
+      const minX = Math.min(...all.map(n => n.x ?? 0));
+      const minY = Math.min(...all.map(n => n.y ?? 0));
+      const w = Math.max(32, Math.max(...all.map(n => (n.x ?? 0) + (n.w ?? 0))) - minX);
+      const h = Math.max(32, Math.max(...all.map(n => (n.y ?? 0) + (n.h ?? 0))) - minY);
+      let panelId = `panel_${all[0].id}`.replace(/[^A-Za-z0-9_-]/g, '_');
+      let k = 2;
+      while (state.usedIds?.has(panelId)) panelId = `panel_${all[0].id}_${k++}`;
+      state.usedIds?.add(panelId);
+
+      const states = [];
+      entries.forEach((e, i) => {
+        const stateId = `s${i + 1}`;
+        const kids = (e.targetIds ?? []).map(nodeOf);
+        states.push({ id: stateId, name: `状态${i + 1}`, root: {
+          id: `${panelId}_${stateId}_root`, type: 'box', x: 0, y: 0, w, h,
+          children: kids.map(n => {
+            const copy = { ...n, x: (n.x ?? 0) - minX, y: (n.y ?? 0) - minY };
+            delete copy.hidden;
+            // 后续交互若仍引用这个内容，应该指向状态里的拷贝，而不是已移出树的原节点
+            for (const [dom, nd] of state.nodesByDomId) if (nd === n) state.nodesByDomId.set(dom, copy);
+            return copy;
+          }),
+        } });
+        for (const n of kids) panelByTarget.set(n.id, { panelId, stateId });
+      });
+
+      const at = parent.children.indexOf(all[0]);
+      parent.children = parent.children.filter(ch => !all.includes(ch));
+      parent.children.splice(at < 0 ? parent.children.length : at, 0, {
+        id: panelId, type: 'dynamic-panel', name: panelId, x: minX, y: minY, w, h, states,
+      });
+      report.items.push({ kind: 'tabs-panel', panel: panelId, states: states.map(s => s.id),
+        targets: all.map(n => n.id) });
+    }
+  }
   for (const ix of interactions) {
     report.detected++;
     const trigger = nodeOf(ix.triggerId);
@@ -2507,13 +2611,21 @@ function applyImportedInteractions(interactions, state) {
       });
       continue;
     }
-    if (ix.initiallyHidden) for (const t of targets) t.hidden = true;
+    // 已折进面板状态的内容由面板负责显隐，不再打 hidden（否则状态内容会整块不可见）
+    const panelMapped = targets.length && targets.every(t => t && panelByTarget.has(t.id));
+    if (ix.initiallyHidden && !panelMapped) for (const t of targets) t.hidden = true;
     if (ix.kind === 'details') {
       // 展开/收起：Axure 的「切换显示」正好对应 summary 的折叠语义
       push(trigger, 'click', { type: 'toggle', target: targets[0].id });
     } else if (ix.kind === 'tabs') {
-      push(trigger, 'click', { type: 'show', target: targets[0].id });
-      for (const o of others) if (o) push(trigger, 'click', { type: 'hide', target: o.id });
+      const mapped = targets.map(t => panelByTarget.get(t.id));
+      if (mapped.length === targets.length && mapped.every(m => m && m.panelId === mapped[0].panelId && m.stateId === mapped[0].stateId)) {
+        // panels 开关：互斥显隐 → 动态面板状态切换
+        push(trigger, 'click', { type: 'set-panel-state', target: mapped[0].panelId, state: mapped[0].stateId });
+      } else {
+        push(trigger, 'click', { type: 'show', target: targets[0].id });
+        for (const o of others) if (o) push(trigger, 'click', { type: 'hide', target: o.id });
+      }
       // 按钮选中态：自己选中、同组其余取消（Axure 的 set-selected = 设置选中状态）
       push(trigger, 'click', { type: 'set-selected', target: trigger.id, selected: true });
       for (const id of ix.groupButtonIds || []) {
@@ -2764,6 +2876,8 @@ export async function importHtmlToRp1Spec(input, {
   runScript = false,
   // R7：是否截整页视觉基准。多视图页只截第一视图（其余视图同尺寸整页图只增内存）
   captureFullPageShot = true,
+  // 原生 Table 采集开关（仅 Axure 11 生效）：{tables:true}
+  nativeWidgets = null,
   // R8 性能：调用方可以传一个已启动的浏览器复用（多视图/多页采集时省掉每次重开 Chromium）
   browser: sharedBrowser = null,
 } = {}) {
@@ -2838,6 +2952,8 @@ export async function importHtmlToRp1Spec(input, {
     if (process.env.ICON_VECTOR === '1') {
       await page.evaluate('window.__ICON_VECTOR__ = true').catch(() => {});
     }
+    // 原生 Table 模型采集开关：与页面提取同一次 evaluate 完成
+    if (nativeWidgets?.tables || nativeWidgets?.repeaters) await page.evaluate('window.__ZI_NATIVE_TABLES__ = true').catch(() => {});
     const extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
@@ -2929,6 +3045,8 @@ export async function importHtmlToRp1Spec(input, {
       imageCount: 0,
       svgCount: 0,
       nodesByDomId: new Map(),
+      // panels 开关：父容器索引，用于把一组标签页内容折叠进同一个动态面板
+      parentOf: new Map(),
       // R4：交互涉及的 DOM id（触发 + 目标），用于阻止「单子容器塌陷」把它们合并掉
       interactionIds: new Set(),
       bgHistogram: new Map(),
@@ -2958,7 +3076,8 @@ export async function importHtmlToRp1Spec(input, {
     }
     const behaviorReport = importHtmlBehaviors(extracted.behaviors, state, localHtmlPath ? pathToFileURL(localHtmlPath).href : extracted.url);
     // R4：细节/标签页/弹窗/悬停菜单 → 显式 Axure 交互（与上面的 DOM 行为接管互不覆盖）
-    const interactionReport = applyImportedInteractions(extracted.interactions, state);
+    const interactionReport = applyImportedInteractions(extracted.interactions, state,
+      { panels: !!(nativeWidgets && nativeWidgets.panels) });
     rootNode.fill = rootNode.fill || extracted.bodyFill || '#FFFFFF';
 
     const topSolidColor = map => [...map.entries()].find(([c]) => /^#[0-9A-Fa-f]{6}$/.test(c))?.[0];
@@ -3010,6 +3129,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
 
     return {
       spec,
+      nativeModels: { tables: Array.isArray(extracted.nativeTables) ? extracted.nativeTables : [] },
       rp1Text: `# HTML 行为接管：发现 ${behaviorReport.detected}，转换 ${behaviorReport.converted}，未转换 ${behaviorReport.dropped}。\n${dslProc.stdout}`,
       assets: state.savedAssets,
       summary: {

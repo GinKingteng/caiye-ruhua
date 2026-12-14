@@ -175,6 +175,9 @@ const DEFAULT_CONFIG = {
   // 生成哪个版本的 .rp：11 = Axure RP 11（当前主流），9 = Axure RP 9（老项目）。
   // 默认 11——生成 9 的包在 Axure 11 里打开后一编辑就报错（用户实测）。
   rpVersion: 11,
+  // Axure 11 原生高级元件开关（默认全关：关着时产物与旧版完全一致）。
+  // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
+  nativeWidgets: { tables: true, panels: true, repeaters: true, iconVector: false },
 };
 function loadConfig() {
   let c;
@@ -568,7 +571,7 @@ function flattenRootGroups(outDir) {
   }
 }
 
-async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride) {
+async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride, nativeModels = null) {
   const tCompile0 = Date.now();
   const outDir = join(OUT, jobId);
   mkdirSync(outDir, { recursive: true });
@@ -595,9 +598,16 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride)
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
   const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 9 ? 9 : 11);
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
+  // 原生高级元件模型（仅 11 且该页面有模型时才有文件）：表格等元件的克隆/替换交给 proto.mjs
+  let nativeWidgetsPath = null;
+  if (nativeModels && Array.isArray(nativeModels) && nativeModels.some(p => p && Array.isArray(p.tables) && p.tables.length)) {
+    nativeWidgetsPath = join(outDir, 'native-models.json');
+    writeFileSync(nativeWidgetsPath, JSON.stringify(nativeModels), 'utf8');
+  }
+  const _nwBuild = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
   let r, rpVersionUsed = rpVersion, rpWarning = '';
   try {
-    r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion });
+    r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion, nativeWidgetsPath: rpVersion === 11 ? nativeWidgetsPath : null, nativeRepeaters: rpVersion === 11 && !!_nwBuild.repeaters });
   } catch (e) {
     // Axure 11 格式不支持原生表单控件（input/select/textarea）；遇到就自动降级到 9，
     // 并把原因带回前端提示，别让用户对着一个失败的任务猜
@@ -1115,6 +1125,14 @@ const server = http.createServer(async (req, res) => {
       for (const k of ['maxRetry', 'python', 'rpVersion']) {
         if (body[k] !== undefined) merge[k] = body[k];
       }
+      if (body.nativeWidgets && typeof body.nativeWidgets === 'object') {
+        const cur = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
+        merge.nativeWidgets = {
+          tables: body.nativeWidgets.tables === undefined ? !!(cur.tables) : !!body.nativeWidgets.tables,
+          panels: body.nativeWidgets.panels === undefined ? !!(cur.panels) : !!body.nativeWidgets.panels,
+          repeaters: body.nativeWidgets.repeaters === undefined ? !!(cur.repeaters) : !!body.nativeWidgets.repeaters,
+        };
+      }
       const c = saveConfig({ ...cfg, ...merge });
       const am = activeModel(c);
       return send(res, 200, { ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9 });
@@ -1202,8 +1220,20 @@ const server = http.createServer(async (req, res) => {
         const assetsDir = join(OUT, 'assets');
         mkdirSync(assetsDir, { recursive: true });
 
+        // 只有目标版本是 11 且用户打开了原生元件开关才采集；9 永远走旧方案，行为不变
+        const _cfgForNative = loadConfig();
+        const _targetRpVersion = Number(body.rpVersion) === 9 ? 9 : Number(body.rpVersion) === 11 ? 11 : (Number(_cfgForNative.rpVersion) === 9 ? 9 : 11);
+        const _nw = _cfgForNative.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
+        // nativeWidgets.panels：把标签页的互斥 show/hide 折叠成动态面板状态（仅 11 产物）。
+        // 默认 off，9 产物永远走旧方案，行为不变。
+        // nativeWidgets.repeaters：把表格物化成原生 Repeater（11 的中继器，行模板 + DataSet 可批量编辑）。
+        // 默认 off，9 产物永远走旧方案，行为不变。
+        const nativeWidgetsOpt = _targetRpVersion === 11
+          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters }
+          : null;
         const baseOpts = {
           viewport: { width: 1440, height: 900, dpr: 1 },
+          nativeWidgets: nativeWidgetsOpt,
           runScript: true,
           // 1200ms 对多数页面是白等：首屏 DOM 就绪后 900ms 已足够，复杂页仍由 beforeExtract 的 900ms 兜底。
           settleMs: 900,
@@ -1235,7 +1265,7 @@ const server = http.createServer(async (req, res) => {
 
         const pages = [];
         if (views.length <= 1) {
-          pages.push({ name: safePageName(first.summary?.title || '页面'), rp1: first.rp1Text, spec: first.spec });
+          pages.push({ name: safePageName(first.summary?.title || '页面'), rp1: first.rp1Text, spec: first.spec, nativeModels: first.nativeModels && nativeWidgetsOpt ? first.nativeModels : null });
         } else {
           const _viewResults = [];
           let _viewNext = 0;
@@ -1274,7 +1304,7 @@ const server = http.createServer(async (req, res) => {
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
-            _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec };
+            _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec, nativeModels: r.nativeModels && nativeWidgetsOpt ? r.nativeModels : null };
             guard();
           }};
           // 视图之间互不依赖：按视图数并发（上限 6），powergrid 这类 6 视图页一轮就能采完
@@ -1304,7 +1334,9 @@ const server = http.createServer(async (req, res) => {
 
         const specPath = join(OUT, `import-${stamp}.rp1`);
         writeFileSync(specPath, rp1, 'utf8');
-        const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage, body.rpVersion);
+        // 多视图拼页后页序与 pages 一致；没采到模型的页面补空表，保证下标对齐
+        const _nativeModels = pages.map(p => p.nativeModels || { tables: [] });
+        const built = await compileAndBuild(loadConfig(), specPath, `html-${stamp}`, stage, body.rpVersion, _nativeModels);
         timings.compile = built.timings?.compile || 0;
         timings.pack = built.timings?.pack || 0;
         // 可读名只发布一次：以前这里算了两遍，同一次转换会落「名字.rp」和「名字-2.rp」两份

@@ -21,3 +21,7 @@ config.json
 
 # macOS
 .DS_Store
+
+# 运行时数据（每次转换都会变，不进仓库）
+history.json
+tests/baseline/*.json

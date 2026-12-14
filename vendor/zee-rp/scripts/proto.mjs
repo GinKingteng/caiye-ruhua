@@ -22,6 +22,8 @@ import { pythonInvocation } from './python.mjs';
 import { createNativeRepeater } from './native-repeater.mjs';
 import { writeNativeScene } from './native-scene.mjs';
 import { materializeNativeControlBuffer, applyNativeWidgetStyles } from './native-forms.mjs';
+import { applyNativeTableModels } from './native-table.mjs';
+import { applyRepeaterTableModels } from './native-repeater-table.mjs';
 import { createBlankProject } from './create-blank-project.mjs';
 import { readBlankTemplate } from './blank-template.mjs';
 import { cacheDirectory, touchCache } from './build-cache.mjs';
@@ -390,7 +392,7 @@ export function buildInteractiveRp(
   planPath,
   outputRpPath,
   { cacheDir = DEFAULT_CACHE_DIR, backend, noInteractions = false, verbose = false, skipBaseline = false, sourcePath = null,
-    buildCacheRoot = null, pageCompileKeys = {}, captureNativeSummary, includeNativeUsage = false, compiledPlan, rpVersion = 9 } = {}
+    buildCacheRoot = null, pageCompileKeys = {}, captureNativeSummary, includeNativeUsage = false, compiledPlan, rpVersion = 9, nativeWidgetsPath = null, nativeRepeaters = false } = {}
 ) {
   const buildT0 = Date.now();
   const absOut = resolve(outputRpPath);
@@ -414,6 +416,9 @@ export function buildInteractiveRp(
   const stageInfo = ({ buffer, ...info }) => info;
   const pagesList = Array.isArray(plan.pages) && plan.pages.length > 0 ? plan.pages : [plan];
   const staticMode = Boolean(noInteractions || plan.static || plan.noInteractions);
+  const nativeTableModels = nativeWidgetsPath && existsSync(nativeWidgetsPath) ? JSON.parse(readFileSync(nativeWidgetsPath, 'utf8')) : null;
+  const nativeTableReports = [];
+  const nativeRepeaterReports = [];
 
   const stageReport = [];
   const panelReports = [];
@@ -424,7 +429,10 @@ export function buildInteractiveRp(
   const reusedNativePages = [];
   const nativeCache = backend === 'native' && buildCacheRoot && Object.keys(pageCompileKeys).length
     ? cacheDirectory(buildCacheRoot, 'native') : null;
-  const flatProject = backend === 'native' && !nativeCache && supportsFlatNativeProject(plan, pagesList)
+  // 原生 Table 走「克隆 .rp 实例 + 序列化改写」的缓冲流程，共享图（flat）路径不支持；
+  // 仅在开关真有表格模型时才退到 package-merge 路径，默认（开关关）行为与性能不变。
+  const wantsNativeTables = Boolean(nativeTableModels?.some(page => page?.tables?.length));
+  const flatProject = backend === 'native' && !nativeCache && !wantsNativeTables && supportsFlatNativeProject(plan, pagesList)
     ? openFlatNativeProject(rpVersion) : null;
   let cacheSalt;
   if (nativeCache) {
@@ -485,7 +493,7 @@ export function buildInteractiveRp(
       buffer = createPanel(buffer, {pageName:'Page 1',name:dp.name,states:dp.states.map(s=>s.name),x:dp.x,y:dp.y,width:dp.w,height:dp.h}).file;
       for (const state of dp.states) {
         const source = assemble(state,`${label}/${dp.name}/${state.name}`,state.prefix ?? state.name);
-        const filled = fillPanelState(source,buffer,{sourcePage:'Page 1',targetPage:'Page 1',panel:dp.name,state:state.name,version:9});
+        const filled = fillPanelState(source,buffer,{sourcePage:'Page 1',targetPage:'Page 1',panel:dp.name,state:state.name,version:rpVersion});
         buffer = filled.file;
       }
       panelReports.push({page:label,panel:dp.name,states:dp.states.map(s=>s.name)});
@@ -546,6 +554,27 @@ export function buildInteractiveRp(
           renameSync(staging, cacheEntry);
         } catch { /* A cache miss cannot change the assembly result. */ }
         finally { if (staging) rmSync(staging, { recursive: true, force: true }); }
+      }
+    }
+
+    // 原生 Table（仅 11 且开关打开）：按页索引取模型，失败时保留原组并记录原因。
+    // nativeWidgets.repeaters（默认 off）：先把表格物化成原生 Repeater（中继器，行模板 + DataSet），
+    // 成功替换的表格不再走原生 Table；Repeater 失败的表保留原组，仍然交给原生 Table 处理。
+    if (nativeTableModels && pageBuf) {
+      const models = nativeTableModels[pIdx]?.tables ?? [];
+      if (models.length) {
+        let tableModels = models;
+        if (nativeRepeaters) {
+          const repeaterResult = applyRepeaterTableModels(pageBuf, models, { rpVersion });
+          pageBuf = repeaterResult.buffer;
+          nativeRepeaterReports.push(...repeaterResult.reports.map(r => ({ ...r, page: targetPageName })));
+          tableModels = models.filter((_, index) => !repeaterResult.reports[index]?.ok);
+        }
+        if (tableModels.length) {
+          const tableResult = applyNativeTableModels(pageBuf, tableModels, { rpVersion });
+          pageBuf = tableResult.buffer;
+          nativeTableReports.push(...tableResult.reports.map(r => ({ ...r, page: targetPageName })));
+        }
       }
     }
 
@@ -780,7 +809,7 @@ export function buildInteractiveRp(
     }));
     let res;
     try {
-      res = interactionWriter.add(trig, normEvents, { replaceEvent: true, version: 9 });
+      res = interactionWriter.add(trig, normEvents, { replaceEvent: true, version: rpVersion });
     } catch (cause) {
       if (!ix.sourcePointer) throw cause;
       const error = new Error(cause.message);
@@ -996,6 +1025,8 @@ export function buildInteractiveRp(
     stages: stageReport,
     panels: panelReports,
     nativeInputs: inputReports,
+    nativeTables: nativeTableReports,
+    nativeRepeaters: nativeRepeaterReports,
     interactions: interactionReports,
   };
 }

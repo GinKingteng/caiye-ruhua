@@ -7,13 +7,8 @@ import { parsePayload, encodePayload, field, walkNodes } from './parse-payload.m
 import { cloneInto, closureOf } from './clone-closure.mjs';
 import { encodeStyleEntry } from './set-widget-richtext.mjs';
 
-const [input, output, specPath] = process.argv.slice(2);
-if (!input || !output || !specPath) {
-  console.error('Usage: node set-native-table.mjs input.rp output.rp table.json');
-  console.error('Optional table.json fields: visualMergeTemplateWidgetId and visualMerges');
-  process.exit(2);
-}
-const spec = JSON.parse(readFileSync(specPath, 'utf8'));
+export function setNativeTable(input, output, spec) {
+if (typeof input !== 'string' || typeof output !== 'string') throw new Error('setNativeTable expects input/output paths');
 const rows = spec.cells;
 const isRunsCell = cell => cell !== null && typeof cell === 'object' && !Array.isArray(cell);
 if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0]) || !rows[0].length ||
@@ -82,7 +77,9 @@ for (const [index, merge] of visualMerges.entries()) {
   if (merge.text !== undefined && isRunsCell(rows[row][column]))
     throw new Error(`visualMerges[${index}].text cannot replace a multi-run cell; keep the cell empty or a plain string`);
   if (merge.text !== undefined) rows[row][column] = merge.text;
-  for (const previous of mergeRanges) {
+  // 邻边相接的合并（HTML 里极常见：表头两行跨列 + 行合并）在 Axure 里表现为相邻覆盖层，
+  // 结构合法、只是交界处边框会重叠；调用方显式 allowTouchingMerges 时放行。
+  for (const previous of !spec.allowTouchingMerges ? mergeRanges : []) {
     const rowsOverlap=row<previous.row+previous.rowSpan && previous.row<row+rowSpan;
     const columnsOverlap=column<previous.column+previous.columnSpan && previous.column<column+columnSpan;
     if ((rowsOverlap && (column===previous.column+previous.columnSpan || column+columnSpan===previous.column)) ||
@@ -235,6 +232,11 @@ for (const [index,merge] of visualMerges.entries()) {
   // cloneInto remaps every GUID reference, including the cloned shape's Page parent.
   // Point the overlay back to the table's actual Page diagram so Axure renders it.
   overlayParent.value=tableParentId.value;
+  // 覆盖层是从单元格形状克隆来的，名字会全是同一个文本（审计判重名）；按覆盖层序号重命名。
+  if (spec.overlayNamePrefix) {
+    const nameNode=field(field(overlay.body,'name-block'),'text');
+    if (nameNode) { const name=spec.overlayNamePrefix+' '+(index+1); nameNode.text=name; nameNode.value=intern(name); }
+  }
   const overlayStyle=graph.objects.get(field(overlay.body,'MyStyle').value);
   const props=field(overlayStyle.body,'PropList').items;
   const position=field(props.find(p=>field(p,'DOAName')?.value===3221225573),'Value');
@@ -253,12 +255,14 @@ for (const [index,merge] of visualMerges.entries()) {
   }});
   if (runs!==1) throw new Error(`visualMergeTemplateWidgetId ${mergeTemplateId} has ${runs} text runs; exactly one is supported`);
   const richProperties=field(rich,'property-dictionary');
+  if(!richProperties) throw new Error(`visualMerges[${index}] overlay ${overlay.id} RichTextBlock lacks property-dictionary`);
   field(richProperties,'text-object-id').value=overlay.id;
   const richParent=field(richProperties,'parent-diagram-id');
   if (!richParent || richParent.tag!==0x11)
     throw new Error(`visualMergeTemplateWidgetId ${mergeTemplateId} needs a valid RichTextBlock Page parent id`);
   richParent.value=tableParentId.value;
   const pageDiagram=graph.objects.get(tableParentId.value);
+  if (!pageDiagram) throw new Error(`tableParentId ${tableParentId.value} missing: the table clone has no parent page diagram`);
   const diagramChildren=field(pageDiagram?.body,'diagram-objects');
   if (!diagramChildren?.items)
     throw new Error('The Page diagram needs a diagram-objects list before visual merges can be added');
@@ -269,3 +273,18 @@ graph.roots.splice(graph.roots.findIndex(node=>node.tag===28),0,...created);
 const changed=replaceRecord(file,record,encodeRecord(record,strings,encodePayload(graph.roots)));
 writeFileSync(output,changed,{flag:'wx'});
 console.log(JSON.stringify({table:table.id,rows:rowCount,columns:columnCount,cells:cells.length,visualMerges:visualMerges.length,output}));
+
+return { table: table.id, rows: rowCount, columns: columnCount, cells: cells.length, visualMerges: visualMerges.length };
+}
+
+// CLI 入口：被 proto.mjs import 时 process.argv[1] 是 proto.mjs，不会走到这里。
+if (process.argv[1] && process.argv[1].endsWith('set-native-table.mjs')) {
+  const [input, output, specPath] = process.argv.slice(2);
+  if (!input || !output || !specPath) {
+    console.error('Usage: node set-native-table.mjs input.rp output.rp table.json');
+    console.error('Optional table.json fields: visualMergeTemplateWidgetId and visualMerges');
+    process.exit(2);
+  }
+  const result = setNativeTable(input, output, JSON.parse(readFileSync(specPath, 'utf8')));
+  console.log(JSON.stringify({ ...result, output }));
+}

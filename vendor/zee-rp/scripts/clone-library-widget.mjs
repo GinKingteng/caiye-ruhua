@@ -15,7 +15,10 @@ const uniquePage = (summary, name, role) => {
 };
 
 export function cloneLibraryWidget(sourceFile, targetFile, outputFile, {
-  sourcePageName, sourceWidget, targetPageName, name, x, y, width, height, inputStyle, placeholder, maxLength
+  sourcePageName, sourceWidget, targetPageName, name, x, y, width, height, inputStyle, placeholder, maxLength,
+  // 原生 Table 的单元格在模板页里是「兄弟顶层控件」，闭包合法但不能算依赖错误：
+  // 调用方显式声明 allowTopLevelDependencies=true 时放行（单元格仍随闭包克隆进图，只是不进 diagram-objects）。
+  allowTopLevelDependencies = false
 }) {
   if (!sourcePageName || !targetPageName || !name) throw new Error('sourcePageName, targetPageName, and name are required');
   assertNotProtected(sourceFile);
@@ -52,7 +55,7 @@ export function cloneLibraryWidget(sourceFile, targetFile, outputFile, {
   const targetPageObject = [...targetGraph.objects.values()].find(object => object.className === 'Axure:Page');
   const diagram = targetGraph.objects.get(field(targetPageObject.body, 'diagram').value);
   const closure = closureOf(sourceGraph, sourceObject.id);
-  if (sourcePageMeta.widgets.some(widget => widget.id !== sourceObject.id && closure.has(widget.id))) {
+  if (!allowTopLevelDependencies && sourcePageMeta.widgets.some(widget => widget.id !== sourceObject.id && closure.has(widget.id))) {
     throw new Error('Source widget depends on other top-level widgets; use clone-library-page-content');
   }
   const clone = cloneInto({
