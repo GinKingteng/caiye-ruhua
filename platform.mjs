@@ -90,8 +90,15 @@ export function killTree(pid) {
 export function openUrl(url) {
   const u = String(url || '');
   if (!/^https?:\/\//i.test(u)) return false;
+  if (/["\r\n]/.test(u)) return false;
   try {
-    if (IS_WIN) execFileSync('cmd', ['/c', 'start', '', u], { stdio: 'ignore' });
+    if (IS_WIN) {
+      // 不走 cmd 的 start：URL 里的 & 会被 cmd 当成命令分隔符（链接带查询参数就打不开），
+      // %xx 也会被 cmd 展开。rundll32 直接走 ShellExecute，参数原样传给默认浏览器。
+      execFileSync('rundll32', ['url.dll,FileProtocolHandler', u], {
+        stdio: 'ignore', windowsHide: true, timeout: 5000,
+      });
+    }
     else execFileSync(IS_MAC ? 'open' : 'xdg-open', [u], { stdio: 'ignore' });
     return true;
   } catch {
@@ -102,7 +109,15 @@ export function openUrl(url) {
 export function openPath(p) {
   try {
     if (IS_WIN) {
-      execFileSync('cmd', ['/c', 'start', '', toLocalPath(p)], { windowsHide: true, timeout: 5000 });
+      // 同上，避开 cmd 对 & | % ( ) 的特殊解析：经环境变量把路径交给 PowerShell，
+      // 由 Start-Process（ShellExecute）用默认程序打开文件/目录。
+      execFileSync('powershell', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'Start-Process -FilePath $env:CAIYE_OPEN_PATH',
+      ], {
+        env: { ...process.env, CAIYE_OPEN_PATH: toLocalPath(p) },
+        stdio: 'ignore', windowsHide: true, timeout: 10000,
+      });
     } else if (IS_MAC) {
       execFileSync('open', [p], { timeout: 5000 });
     } else {

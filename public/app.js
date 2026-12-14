@@ -29,8 +29,15 @@ function toast(msg) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.remove('on'), 2600);
 }
+function authHeaders() {
+  return window.__CAIYE_TOKEN ? { 'X-Caiye-Token': window.__CAIYE_TOKEN } : {};
+}
 async function api(path, opt = {}) {
-  const r = await fetch(path, opt);
+  const opts = { credentials: 'same-origin', ...opt };
+  const h = new Headers(opt.headers || {});
+  if (window.__CAIYE_TOKEN) h.set('X-Caiye-Token', window.__CAIYE_TOKEN);
+  opts.headers = h;
+  const r = await fetch(path, opts);
   const ct = r.headers.get('content-type') || '';
   const body = ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) {
@@ -385,7 +392,7 @@ function selectTask(id) {
             }
             // 再从本地历史里取一次（更准确），取到就覆盖
             try {
-              fetch('/api/history?id=' + encodeURIComponent(t.id)).then(r => r.json()).then(d => {
+              fetch('/api/history?id=' + encodeURIComponent(t.id), { headers: authHeaders() }).then(r => r.json()).then(d => {
                 const it = (d.items || [])[0];
                 if (it && it.prompt && ta) ta.value = it.prompt;
               }).catch(() => {});
@@ -505,7 +512,7 @@ function showRunPreview(t) {
       // 兜底：本地记录没带 htmlName（旧版本任务）时，按任务 id 去服务端历史里找
       try {
         if (!t.htmlName && t.id) {
-          const hr = await fetch('/api/history?page=1&size=300');
+          const hr = await fetch('/api/history?page=1&size=300', { headers: authHeaders() });
           if (hr.ok) {
             const hd = await hr.json();
             const hit = (hd.items || []).find(x => x && x.id === t.id && x.htmlName);
@@ -515,7 +522,7 @@ function showRunPreview(t) {
       } catch (e) {}
       for (const nm of tryNames) {
         try {
-          const r = await fetch('/api/html?name=' + encodeURIComponent(nm));
+          const r = await fetch('/api/html?name=' + encodeURIComponent(nm), { headers: authHeaders() });
           if (r.ok) {
             t.htmlName = nm;
             const txt = await r.text();
@@ -784,7 +791,7 @@ async function renderDone(t) {
       for (const nm of _cands) {
         if (_shown) break;
         try {
-          const r = await fetch('/api/html?name=' + encodeURIComponent(nm));
+          const r = await fetch('/api/html?name=' + encodeURIComponent(nm), { headers: authHeaders() });
           if (!r.ok) continue;
           const panes = $$('#cmpBox .pane');
           if (panes[1]) panes[1].hidden = true; // 只留「原网页」这一栏
@@ -906,6 +913,16 @@ function _renderDoneBody(t) {
         + (t.coverage.skipped ? ' · ' + t.coverage.skipped + ' 条未核验' : '')]);
     }
     if (t.design) rows.push(['设计设定', designLine(t.design)]);
+    if (t.genVisual && t.genVisual.ok) {
+      const _loc = t.genVisual.localization;
+      let _vt = '平均差异 ' + t.genVisual.mean + '%';
+      if (_loc && _loc.ok) {
+        const _wp = _loc.worstPage, _wb = _loc.worstBlock;
+        if (_wp) _vt += ' · 差异最高页：第 ' + _wp.page + ' 页「' + _wp.title + '」' + (_wp.mean != null ? ' ' + _wp.mean + '%' : '');
+        if (_wb) _vt += ' · 差异最高区块：第 ' + _wb.page + ' 页' + (_wb.section ? '「' + _wb.section.title + '」' : '') + '（' + _wb.grid + '，' + _wb.value + '%）';
+      } else if (_loc && _loc.error) _vt += ' · 定位失败：' + _loc.error;
+      rows.push(['视觉定位', _vt]);
+    }
     if (t.reqRepairs && t.reqRepairs.length) {
       rows.push(['需求回炉', t.reqRepairs.map(x => x.error ? ('失败：' + x.error) : ('第 ' + x.round + ' 轮 → ' + (x.ok ? '已补齐' : ('仍缺 ' + x.missing + ' 条')))).join('；')]);
     }
@@ -1280,7 +1297,7 @@ async function loadSrc() {
   if (!t || !t.htmlName) { box.textContent = '这条没有留存网页源文件。'; return; }
   box.textContent = '读取中…';
   try {
-    const r = await fetch('/api/html?name=' + encodeURIComponent(t.htmlName));
+    const r = await fetch('/api/html?name=' + encodeURIComponent(t.htmlName), { headers: authHeaders() });
     if (!r.ok) throw new Error('读不到');
     const txt = await r.text();
     box.textContent = prettyHtml(txt);
@@ -1372,6 +1389,8 @@ async function runQueue() {
     if (next.status === 'running' && !next._timedOut) {
       next._timedOut = true;
       try { next._ac.abort(); } catch (e) {}
+      // 前端中止等待不代表后端停了：同时通知服务端取消对应任务
+      post('/api/cancel', { id: next.id }).catch(() => {});
     }
   }, 360000);
   try {
@@ -1388,6 +1407,8 @@ async function runQueue() {
         mode: next._mode || 'html',
         rpVersion: (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on ? Number(on.dataset.rp) === 11 ? 11 : 9 : undefined; })(),
         jobId: next.id,
+        // 单次上限拦截后用户确认改用规格模式时，只对这一次任务覆盖 aiMode
+        aiMode: next._genMode || undefined,
         // 用户在设计设定行改过的令牌/布局（没改就是 undefined，后端按模型规划走）
         designOverrides: (window._designPref && window._designPref()) || undefined,
         stage: (next._mode || 'html') === 'html' ? 'html' : undefined
@@ -1396,7 +1417,7 @@ async function runQueue() {
       // 再转一次/重转：页面刷新后 _html 已不在内存，从服务端取回上次保存的网页
       if (!next._html && next.htmlName) {
         try {
-          const _h = await fetch('/api/html?name=' + encodeURIComponent(next.htmlName));
+          const _h = await fetch('/api/html?name=' + encodeURIComponent(next.htmlName), { headers: authHeaders() });
           if (_h.ok) next._html = await _h.text();
         } catch (e) { LOG.push('refetch html fail ' + ((e && e.message) || e)); }
       }
@@ -1405,6 +1426,7 @@ async function runQueue() {
         try { show('running'); renderRun(next); } catch (e) {}
       }
       r = await uploadFile(next, signal);
+      if (!r) throw new Error('这个任务正在转换中，请稍后再试');
     }
     if (r && r.canceled) throw Object.assign(new Error('已取消'), { canceled: true });
     const src = r.source || {};
@@ -1436,6 +1458,7 @@ async function runQueue() {
       coverage: r.coverage || null,
       reqRepairs: r.reqRepairs || [],
       design: r.design || null,
+      genVisual: r.visual || null,
     });
     try {
       const plan = await api('/api/tree?name=' + encodeURIComponent(next.previewName || r.htmlName || ''));
@@ -1458,15 +1481,16 @@ async function runQueue() {
     }
   } catch (e) {
     LOG.push('FAIL ' + ((e && e.message) || e));
-    if (next._canceled || (e && (e.canceled || e.name === 'AbortError'))) {
+    if (next._timedOut) {
+      next.status = 'failed';
+      next.err = '转换超时（超过 6 分钟），可从任务上「重转一次」';
+    } else if (next._canceled || (e && (e.canceled || e.name === 'AbortError'))) {
       next.status = 'canceled';
       next.stage = '已取消';
       next.err = '已取消';
     } else {
       next.status = 'failed';
-      next.err = next._timedOut
-        ? '转换超时（超过 6 分钟），可从任务上「重转一次」'
-        : ((e && e.message) || String(e));
+      next.err = (e && e.message) || String(e);
       console.warn('[task fail]', next.title, next.err);
     }
   } finally {
@@ -1494,20 +1518,25 @@ async function uploadFile(t, signal) {
   LOG.push('uploadFile html=' + (t._html ? t._html.length : 'null'));
   if (!t._html) throw new Error('文件内容没读到。重新拖一次这个文件就行。');
   LOG.push('posting...');
-  // 防重入：连点「生成」不会建两条任务；120 秒兜底自动放开
-  if (window.__submitting) { toast('上一次还在转换中，稍等一下'); return; }
-  window.__submitting = true; setTimeout(() => { window.__submitting = false; }, 120000);
-  const r = await post('/api/import-html', {
-    html: t._html,
-    name: t.title || 'page.html',
-    jobId: t.id,
-    // 上传路径用「设置里的默认版本」实时值（CFG），不看 AI 面板的临时选择，
-    // 否则设置改成 11 之后上传仍可能带着旧面板的 9
-    rpVersion: (() => { try { return Number(CFG && CFG.rpVersion) === 9 ? 9 : 11; } catch (e) { return undefined; } })()
-  }, signal ? { signal } : undefined);
-  LOG.push('posted rp=' + (r && r.rpName));
-  return r;
+  // 防重入：按任务单独加锁（并发 2 个任务时不能互相挡住）；请求结束即释放，不靠固定超时
+  if (_uploadInFlight.has(t.id)) { toast('这个任务正在转换中，稍等一下'); return; }
+  _uploadInFlight.add(t.id);
+  try {
+    const r = await post('/api/import-html', {
+      html: t._html,
+      name: t.title || 'page.html',
+      jobId: t.id,
+      // 上传路径用「设置里的默认版本」实时值（CFG），不看 AI 面板的临时选择，
+      // 否则设置改成 11 之后上传仍可能带着旧面板的 9
+      rpVersion: (() => { try { return Number(CFG && CFG.rpVersion) === 9 ? 9 : 11; } catch (e) { return undefined; } })()
+    }, signal ? { signal } : undefined);
+    LOG.push('posted rp=' + (r && r.rpName));
+    return r;
+  } finally {
+    _uploadInFlight.delete(t.id);
+  }
 }
+const _uploadInFlight = new Set();
 
 /* ---------- 取消 ---------- */
 // 先让界面立刻停下来（不计入队列、状态变灰），再告诉后端杀掉它 spawn 出去的
@@ -1581,8 +1610,6 @@ function mergeServerHistory() {
           time: it.time ? (Date.parse(it.time) || Date.now()) : Date.now(),
           onServer: true,
         });
-  window.__submitting = false;
-
         added++;
       }
       if (added) {
@@ -1713,14 +1740,72 @@ function submitFile(file) {
     if (t.id === CUR) selectTask(CUR);
   });
 }
+/* 单次 HTML 生成的上限预判（与后端 parsePromptScale 同口径的轻量版）：
+ * 单次生成只有一次模型输出，多页/每页多区块/大表格/多图表/长需求都会漏页或被截断。
+ * 命中上限时在提交前拦下来，建议并可直接改用规格渲染模式。 */
+function parsePromptScaleLite(text) {
+  const s = String(text || '');
+  const zhNum = (t) => {
+    if (/^\d+$/.test(t)) return Number(t);
+    const map = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+    if (t === '十') return 10;
+    if (t.length === 2 && map[t[0]] && map[t[1]]) return map[t[0]] * 10 + map[t[1]];
+    if (t.length === 3 && t[1] === '十' && map[t[0]] && map[t[2]]) return map[t[0]] * 10 + map[t[2]];
+    return map[t] || NaN;
+  };
+  let pages = 0;
+  const rePage = /(\d+|[一二两三四五六七八九十]+)\s*(?:个|张)?\s*页(?:面)?/g;
+  let m;
+  while ((m = rePage.exec(s))) {
+    const before = s.slice(Math.max(0, m.index - 2), m.index);
+    if (/每\s*$/.test(before) || /第\s*$/.test(before)) continue;
+    const n = zhNum(m[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 50) pages = Math.max(pages, n);
+  }
+  if (/多页|多页面|多个页面|页面之间|页面切换|每个页面|各页面/.test(s)) pages = Math.max(pages, 2);
+  let perPage = 0;
+  const mSec = /每\s*页\s*(\d+|[一二两三四五六七八九十]+)\s*个?\s*(?:内容)?\s*区块/.exec(s);
+  if (mSec) { const n = zhNum(mSec[1]); if (Number.isFinite(n) && n > 0) perPage = n; }
+  let tableRows = 0;
+  const mRows = /(?:表格|列表|数据)[^，。；\n]{0,12}?(\d+)\s*行/.exec(s) || /(\d+)\s*行的?(?:表格|列表)/.exec(s);
+  if (mRows) { const n = Number(mRows[1]); if (Number.isFinite(n) && n > 0) tableRows = n; }
+  let charts = 0;
+  const mCh = /(\d+|[一二两三四五六七八九十]+)\s*个?\s*(?:图表|折线图|柱状图|饼图)/.exec(s);
+  if (mCh) { const n = zhNum(mCh[1]); if (Number.isFinite(n)) charts = n; }
+  return { pages: Math.max(1, pages), perPage, tableRows, charts, chars: s.length };
+}
+function singleLimitReasons(text) {
+  if (!(CFG.aiMode === 'single' || CFG.aiChunked === false)) return [];
+  const sc = parsePromptScaleLite(text);
+  const reasons = [];
+  if (sc.pages > 1) reasons.push('约 ' + sc.pages + ' 页');
+  if (sc.perPage >= 4) reasons.push('每页 ' + sc.perPage + ' 个区块');
+  if (sc.tableRows >= 8) reasons.push('表格 ' + sc.tableRows + ' 行');
+  if (sc.charts >= 2) reasons.push(sc.charts + ' 个图表');
+  if (sc.chars > 500) reasons.push('需求正文 ' + sc.chars + ' 字，输出容易截断');
+  return reasons;
+}
 function submitPrompt() {
   const v = ($('#ta').value || '').trim();
   if (!v) { toast('先写一句要什么页面'); return; }
   if (!CFG.hasKey) { toast('还没配 AI，去设置里填 Key'); return; }
+  // 单次生成提交前上限拦截：超过单页/小体积承载范围时不要静默提交，先提示并允许改用规格模式
+  const _limit = singleLimitReasons(v);
+  let _forceSpec = false;
+  if (_limit.length) {
+    const ok = confirm('当前是「单次生成」，只适合单页、内容少的需求。\n\n你的需求超过单次上限：' + _limit.join('、') +
+      '，继续单次生成可能漏页、缺区块或被截断。\n\n点「确定」改用「规格渲染」提交；点「取消」不提交（可精简需求或到设置里改默认 AI 模式）。');
+    if (!ok) {
+      toast('已拦住：单次生成可能漏页，请改用规格模式或精简需求');
+      return;
+    }
+    _forceSpec = true;
+  }
   const title = v.slice(0, 22).replace(/[。，,.、]/g, ' ').trim() || 'AI 生成';
   const t = newTask('prompt', title);
   t._prompt = v;
   t._mode = MODE === 'rp' ? 'axure' : MODE;
+  if (_forceSpec) t._genMode = 'spec';
   CUR = t.id;
   saveTasks();
   try { renderTasks(); } catch (e) { console.warn('[renderTasks]', e); }
@@ -1868,11 +1953,11 @@ function renderModels() {
           const show = inp.type === 'password';
           inp.type = show ? 'text' : 'password';
           btn.textContent = show ? '隐藏' : '显示';
-          // 列表里的 Key 是打码的：点「显示」时向本地服务要一次明文，才能真的看到
+          // 出于安全，本地接口不再回显明文 Key；输入新 Key 即可覆盖
           if (show && /^••••/.test(inp.value)) {
             try {
               const r = await post('/api/model-key', { id: m.id });
-              if (r && r.key) inp.value = r.key;
+              toast((r && r.message) || '出于安全考虑不回显明文 Key；直接输入新 Key 即可覆盖');
             } catch (e) { /* 忽略 */ }
           }
         }
@@ -1994,18 +2079,49 @@ function setSec(name) {
   const body = $('#setBody');
   if (body) body.scrollTop = 0;
 }
+// 「关于」显示内容：版本、构建时间、平台、更新日志、反馈等（设置页与关于对话框共用）
+function aboutHtml(a, localFailed = 0) {
+  const fmtTime = t => {
+    if (!t) return '—';
+    const d = new Date(t);
+    return isNaN(d.getTime()) ? String(t) : d.toLocaleString('zh-CN', { hour12: false });
+  };
+  const ext = (url, label) => url
+    ? `<a href="#" data-ext="${esc(url)}" style="color:var(--ink);text-decoration:underline">${esc(label)}</a>`
+    : '—';
+  const total = (a.total || 0) + localFailed;
+  const failed = (a.failed || 0) + localFailed;
+  const done = a.done || 0;
+  return `
+    <div class="kv"><span>版本</span><span>${esc(a.version || '—')}</span></div>
+    <div class="kv"><span>构建时间</span><span>${esc(a.buildTime ? fmtTime(a.buildTime) : '—')}</span></div>
+    <div class="kv"><span>平台</span><span>${esc((a.platformLabel || a.platform || '—') + (a.arch ? ' · ' + a.arch : ''))}</span></div>
+    <div class="kv"><span>数据目录</span><span>${esc((a.dataDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
+    <div class="kv"><span>产物目录</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
+    <div class="kv"><span>累计生成</span><span>${total} 条（成功 ${done}，失败 ${failed}）</span></div>
+    <div class="kv"><span>最早记录</span><span>${a.since ? esc(fmtTime(a.since)) : '—'}</span></div>
+    <div class="kv"><span>更新日志</span><span>${ext(a.changelog || a.site, '查看更新日志')}</span></div>
+    <div class="kv"><span>历史版本</span><span>${ext(a.releases, 'GitHub Releases')}</span></div>
+    <div class="kv"><span>反馈</span><span>${ext(a.feedback, '问题反馈 / 提建议')}</span></div>
+    <div class="kv"><span>官网</span><span>${ext(a.site, '青藤坊官网')}</span></div>`;
+}
+function bindAboutExtLinks(root) {
+  if (!root) return;
+  root.querySelectorAll('[data-ext]').forEach(a => {
+    a.onclick = e => {
+      e.preventDefault();
+      post('/api/open-url', { url: a.dataset.ext }).catch(() => toast('打不开链接'));
+    };
+  });
+}
 // 「关于」分区的数据：版本、产物目录、累计生成
 async function loadSetAbout() {
   const box = $('#setAbout');
   if (!box) return;
   try {
     const a = await api('/api/about');
-    const localFailed = TASKS.filter(t => t.status === 'failed' && t.id).length;
-    box.innerHTML = `
-      <div class="kv"><span>版本</span><span>${esc(a.version || '—')}</span></div>
-      <div class="kv"><span>产物目录</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
-      <div class="kv"><span>累计生成</span><span>${(a.total || 0) + localFailed} 条（成功 ${a.done || 0}，失败 ${(a.failed || 0) + localFailed}）</span></div>
-      <div class="kv"><span>最早记录</span><span>${a.since ? new Date(a.since).toLocaleString('zh-CN', { hour12: false }) : '—'}</span></div>`;
+    box.innerHTML = aboutHtml(a);
+    bindAboutExtLinks(box);
   } catch (e) {
     box.innerHTML = `<div class="kv"><span>读取失败</span><span>${esc(friendly(e.message))}</span></div>`;
   }
@@ -2075,12 +2191,8 @@ async function openAbout() {
   $s('#dlgAbout').showModal?.();
   try {
     const a = await api('/api/about');
-    box.innerHTML = `
-      <div class="kv"><span>版本</span><span>${esc(a.version)}</span></div>
-      <div class="kv"><span>产物目录</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~'))}</span></div>
-      <div class="kv"><span>累计生成</span><span>${a.total} 条（成功 ${a.done}，失败 ${a.failed}）</span></div>
-      <div class="kv"><span>最早记录</span><span>${a.since ? new Date(a.since).toLocaleString('zh-CN', { hour12: false }) : '—'}</span></div>
-      <div class="kv"><span>AI</span><span>${CFG.hasKey ? '已配置' : '未配置'}</span></div>`;
+    box.innerHTML = aboutHtml(a) + `\n<div class="kv"><span>AI</span><span>${CFG.hasKey ? '已配置' : '未配置'}</span></div>`;
+    bindAboutExtLinks(box);
   } catch (e) {
     box.innerHTML = '<div class="kv"><span>读取失败</span><span>' + esc(friendly(e.message)) + '</span></div>';
   }
@@ -2096,8 +2208,9 @@ async function openLogs() {
     box.innerHTML = items.map(x => {
       const t = x.time ? new Date(x.time) : null;
       const ago = t ? relTime(t) : '';
-      const ok = x.status !== 'failed';
-      const s = x.seconds ? x.seconds + 's' : ok ? '完成' : '失败';
+      const state = String(x.state || x.status || 'done');
+      const ok = !(state === 'fail' || state === 'failed' || state === 'error' || x.error);
+      const s = !ok ? String(x.error || '失败').slice(0, 80) : x.seconds ? x.seconds + 's' : '完成';
       return `<div class="logrow${ok ? '' : ' err'}"><span class="lt">${esc(ago)}</span><span class="ln">${esc(x.title || x.source || '—')}</span><span class="ls">${esc(s)}</span></div>`;
     }).join('');
   } catch (e) {
@@ -2483,26 +2596,46 @@ function bind() {
   const _site = $s('#btnOpenSite');
   const _chk = $s('#btnCheckUpdate');
   const _chkTip = $s('#updTip');
+  let _updating = false;
   if (_chk) _chk.addEventListener('click', async () => {
-    const site = 'http://www.jianqingteng.com/qingtengfang/app/caiye?ch=caiye';
+    // 防连点：一次检查未结束时忽略重复点击，按钮同步置灰
+    if (_updating) return;
+    _updating = true;
+    const oldTxt = _chk.textContent;
+    _chk.disabled = true;
+    _chk.textContent = '检查中…';
     if (_chkTip) _chkTip.textContent = '检查中…';
     try {
       const r = await api('/api/update-check');
+      if (!r || !r.ok) {
+        if (_chkTip) _chkTip.textContent = '检查失败：' + friendly((r && r.error) || '网络异常') + '。可稍后再试，或去官网查看最新版本';
+        return;
+      }
       if (r && r.ok && r.latest) {
         if (r.newer) {
-          if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '（当前 ' + r.current + '），点这里去官网下载';
-          api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: r.url }) }).catch(() => {});
+          const note = r.notes ? String(r.notes).split('\n')[0].slice(0, 60) : '';
+          if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '（当前 ' + r.current + '）' + (note ? '：' + note : '') + '，正在打开下载页…';
+          const url = r.url || 'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye';
+          try {
+            await post('/api/open-url', { url });
+          } catch (e) {
+            if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '，但打开下载页失败，请手动打开官网';
+          }
         } else {
           if (_chkTip) _chkTip.textContent = '已是最新版本 ' + r.current;
         }
         return;
       }
-      if (_chkTip) _chkTip.textContent = '暂时连不上版本服务器，去官网看最新版本';
+      if (_chkTip) _chkTip.textContent = '版本信息不完整，可稍后再试，或去官网查看最新版本';
     } catch (e) {
-      if (_chkTip) _chkTip.textContent = '暂时连不上版本服务器，去官网看最新版本';
+      if (_chkTip) _chkTip.textContent = '检查更新失败：' + friendly(e.message) + '。可稍后再试';
+    } finally {
+      _updating = false;
+      _chk.disabled = false;
+      _chk.textContent = oldTxt;
     }
-    api('/api/open-url', { method: 'POST', body: JSON.stringify({ url: site }) }).catch(() => {});
-  });  if (_site) _site.onclick = () => post('/api/open-url', { url: 'http://www.jianqingteng.com/qingtengfang/?ch=caiye' }).catch(() => toast('打不开官网'));
+  });
+  if (_site) _site.onclick = () => post('/api/open-url', { url: 'https://www.jianqingteng.com/qingtengfang/?c=caiye' }).catch(() => toast('打不开官网'));
   $s('#btnLogs').onclick = openLogs;
   $s('#btnLogsClose').onclick = () => $s('#dlgLogs').close?.();
 }

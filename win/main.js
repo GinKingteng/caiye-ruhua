@@ -2,7 +2,7 @@
 //
 // 和 mac 版（mac/ProtoStudio.swift）做同一件事：
 //   1. 拿包里的 node 起 server.mjs（这里用 electron.exe 自身当 node，省一份运行时）；
-//   2. 轮询 /api/doctor，等服务真正就绪再把它换成真页面；
+//   2. 轮询 /api/health，等服务就绪再把它换成真页面；
 //   3. 接住页面里 window.webkit.messageHandlers 的两条消息（选目录、任务数），
 //      退出前若还有任务在转，先问一句。
 //
@@ -100,7 +100,7 @@ async function readDevToolsPort(timeoutMs = 8000) {
 // ---------- 起服务 ----------
 async function portInUse(port) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/api/doctor', timeout: 1500 }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout: 1500 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -157,8 +157,15 @@ function startServer() {
         startServer();
         waitReadyUntilReady().then((ok) => {
           if (ok && win && !win.isDestroyed()) {
-            log('引擎已恢复，重新载入页面');
-            win.loadURL(BASE);
+            // 与 mac 的 engineResumed 对齐：页面本来就来自本服务时不重载，
+            // 刷新/轮询会自然接上，别把用户当前正在看的页面冲掉。
+            const cur = String(win.webContents.getURL() || '');
+            if (!cur.startsWith(BASE)) {
+              log('引擎已恢复，重新载入页面');
+              win.loadURL(BASE);
+            } else {
+              log('引擎已恢复，页面保持现状');
+            }
           }
         });
       } catch (e) {
@@ -195,10 +202,10 @@ function probe(pathname, timeoutMs = 1500) {
 }
 
 async function waitReadyUntilReady() {
-  // 服务要先把 python 拉起来才算真就绪，/api/doctor 跑通了页面才能用
+  // 服务就绪探针用 /api/health（轻量、无需令牌；/api/doctor 需要页面令牌）
   for (let i = 0; i < 60; i++) {
     if (isShuttingDown) return false;
-    const code = await probe('/api/doctor');
+    const code = await probe('/api/health');
     if (code === 200) return true;
     await new Promise((r) => setTimeout(r, 700));
   }
@@ -263,6 +270,17 @@ function createWindow() {
       await new Promise((r) => setTimeout(r, 1500));
       runSelftest();
     }
+  });
+
+  // 与 mac 的 didFailProvisionalNavigation 对齐：本地引擎连不上时给一句人话，别停在空白页
+  win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (isShuttingDown || !isMainFrame) return;
+    if (code === -3) return; // ERR_ABORTED：正常跳转/刷新被替换，不是故障
+    if (!String(url || '').startsWith(BASE)) return;
+    dialog.showMessageBox(win, {
+      type: 'error', title: APP_TITLE, message: '连不上本地引擎',
+      detail: `错误 ${code}：${desc}\n日志：${logPath}`,
+    }).catch(() => {});
   });
 
   // 还有任务在转的时候，问一句再关（mac 版同样的文案口径）
@@ -429,7 +447,7 @@ async function boot() {
     dialog.showMessageBox({
       type: 'error', title: APP_TITLE,
       message: `端口 ${PORT} 被别的程序占用了`,
-      detail: `换一个端口启动：caiye --port=7789（或先关掉占用 ${PORT} 的程序）。`,
+      detail: `换一个端口启动：设置环境变量 PORT=7789 后再打开（或先关掉占用 ${PORT} 的程序）。`,
     }).then(() => { isShuttingDown = true; app.quit(); });
     return;
   }

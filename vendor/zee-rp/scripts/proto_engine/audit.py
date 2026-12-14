@@ -347,7 +347,11 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
                 and (ch_val >= int(round(font_size * 2.1)) or "\n" in text_str or bool(ch.get("wrap")))
             )
             wrapped_lines = None
-            if can_multiline:
+            # 只有已测得的单行墨迹宽确实超过可用宽度才折行（与 text_ink_geometry 的
+            # 判定保持一致）。原逻辑不比较墨迹宽、直接拿 avail_w - 2 去 wrap_text，
+            # 会让 4 个 12px 汉字（墨迹 48，控件宽 50）被误折成 3+1 两行 ——
+            # visual-gradient 的「贴图资源 / 直出图片」胶囊标签就是这样被折行的。
+            if can_multiline and (ink_rect[2] > avail_w or "\n" in text_str):
                 fsz_1x = max(8, int(ch.get("size", 14)))
                 avail_w_1x = max(1, int(round(avail_w / float(s))) - 2)
                 cand_lines = wrap_text(text_str, avail_w_1x, fsz_1x, font_weight)

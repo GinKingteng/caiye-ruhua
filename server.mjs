@@ -9,14 +9,14 @@
  */
 import http from 'node:http';
 import { homedir } from 'node:os';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync, renameSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, readdirSync, unlinkSync, copyFileSync, renameSync, rmSync, openSync, readSync, closeSync, chmodSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, openUrl, revealPath, IS_WIN, IS_MAC } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VENDOR = join(HERE, 'vendor', 'zee-rp');
@@ -151,9 +151,13 @@ function killJobChildren(job) {
   return fresh.length + stray;
 }
 
-// 配置与历史放哪：mac 一直写在安装目录（用户目录下的 .app 可写）；
-// Windows 装到 Program Files 时安装目录只读，所以改到 %LOCALAPPDATA%\裁页入画。
-// PROTO_DATA 可强制指定，测试与绿色版都靠它隔离。
+// 配置与历史放哪：
+// - mac：~/Library/Application Support/裁页入画（不能写进 .app 包内——升级/重装会覆盖，
+//   还会破坏代码签名与公证）；
+// - Windows：%LOCALAPPDATA%\裁页入画（装到 Program Files 时安装目录只读）；
+// - 其他（Linux）：$XDG_DATA_HOME 或 ~/.local/share/裁页入画。
+// 老版本把 config.json/history.json 写在安装目录（HERE），首次启动时一次性复制迁移过来。
+// PROTO_DATA 可强制指定，测试与绿色版都靠它隔离（此时不做迁移，避免把真实配置带进测试目录）。
 const DATA_DIR = (() => {
   const forced = process.env.PROTO_DATA;
   if (forced) { try { mkdirSync(forced, { recursive: true }); return forced; } catch {} }
@@ -165,12 +169,40 @@ const DATA_DIR = (() => {
     const d = join(base, '裁页入画');
     try { mkdirSync(d, { recursive: true }); return d; } catch {}
   }
+  const base = IS_MAC
+    ? join(homedir(), 'Library', 'Application Support')
+    : (process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'));
+  const d = join(base, '裁页入画');
+  try { mkdirSync(d, { recursive: true }); return d; } catch {}
   return HERE;
 })();
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
+// 老位置（mac 安装包内）到用户数据目录的一次性兼容迁移：只复制、不删除旧文件，
+// 这样回退到旧版本仍能读到配置；新目录已有同名文件则不动（绝不覆盖新数据）。
+if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
+  for (const f of ['config.json', 'history.json']) {
+    try {
+      const src = join(HERE, f);
+      const dest = join(DATA_DIR, f);
+      if (existsSync(src) && !existsSync(dest)) {
+        copyFileSync(src, dest);
+        try { chmodSync(dest, 0o600); } catch {}
+        console.log(`[data] 已迁移旧数据 ${f} → ${DATA_DIR}`);
+      }
+    } catch (e) { console.error(`[data] 迁移 ${f} 失败：`, (e && e.message) || e); }
+  }
+}
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.15';
+const APP_VERSION = '0.9.0-beta.16';
+// 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
+const BUILD_TIME = (() => {
+  if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
+  try { return statSync(fileURLToPath(import.meta.url)).mtime.toISOString(); } catch { return ''; }
+})();
+// 本地接口令牌：每次启动随机生成，只在首页 HTML 注入（以及同源 HttpOnly cookie），
+// 防止本机其他网页/DNS rebinding 直接读写配置与 Key。只监听 127.0.0.1 也不够。
+const API_TOKEN = process.env.PROTO_API_TOKEN || randomBytes(24).toString('hex');
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -214,7 +246,7 @@ const DEFAULT_CONFIG = {
   // 生成哪个版本的 .rp：11 = Axure RP 11（当前主流），9 = Axure RP 9（老项目）。
   // 默认 11——生成 9 的包在 Axure 11 里打开后一编辑就报错（用户实测）。
   rpVersion: 11,
-  // Axure 11 原生高级元件开关（默认全关：关着时产物与旧版完全一致）。
+  // Axure 11 原生高级元件开关（tables/panels/repeaters 默认开启；关掉时产物与旧版一致）。
   // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
   nativeWidgets: { tables: true, panels: true, repeaters: true, iconVector: false },
 };
@@ -259,6 +291,33 @@ function appVersion() {
   return '';
 }
 
+// semver 比较（含预发布：0.9.0-beta.16 > 0.9.0-beta.15；正式版 > 同版本预发布）
+function parseSemver(v) {
+  const m = String(v || '').trim().replace(/^v/i, '').match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!m) return null;
+  return { nums: [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0)], pre: m[4] ? m[4].split('.') : [] };
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a), pb = parseSemver(b);
+  if (!pa || !pb) {
+    const sa = String(a || ''), sb = String(b || '');
+    return sa === sb ? 0 : (sa > sb ? 1 : -1);
+  }
+  for (let i = 0; i < 3; i++) if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  const n = Math.min(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa.pre[i], y = pb.pre[i];
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn && yn) { if (Number(x) !== Number(y)) return Number(x) > Number(y) ? 1 : -1; }
+    else if (xn !== yn) return xn ? -1 : 1; // 数字标识符 < 字母标识符（semver 规则）
+    else if (x !== y) return x > y ? 1 : -1;
+  }
+  return pa.pre.length === pb.pre.length ? 0 : (pa.pre.length > pb.pre.length ? 1 : -1);
+}
+
 // 取当前要用的那套模型配置；老字段仍然兜底，保证任何情况下都能调通
 function activeModel(cfg) {
   const list = Array.isArray(cfg.models) ? cfg.models : [];
@@ -290,6 +349,8 @@ function bundledPython() {
 function saveConfig(patch) {
   const next = { ...loadConfig(), ...patch };
   writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  // 含 API Key，只让当前用户可读写
+  try { chmodSync(CONFIG_PATH, 0o600); } catch {}
   return next;
 }
 
@@ -301,7 +362,7 @@ const importPath = p => import(pathToFileURL(p).href);
 
 /* ---------- 工具 ---------- */
 function send(res, code, body, type = 'application/json; charset=utf-8') {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 function readBody(req) {
@@ -731,7 +792,7 @@ function pushHistory(rec) {
   let list = loadHistory();
   list.unshift({ id: rec.id || rec.jobId || randomUUID().slice(0, 8), ...rec });
   list = list.slice(0, 500);
-  try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); } catch {}
+  try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); try { chmodSync(HISTORY, 0o600); } catch {} } catch {}
 }
 function queryHistory({ page = 1, size = 20, kind = '', q = '', id = '' } = {}) {
   if (id) {
@@ -765,7 +826,7 @@ function deleteHistory(id) {
   const hit = list.find(x => x.id === id || x.jobId === id);
   if (!hit) return false;
   const rest = list.filter(x => x !== hit);
-  try { writeFileSync(HISTORY, JSON.stringify(rest, null, 2), 'utf8'); } catch {}
+  try { writeFileSync(HISTORY, JSON.stringify(rest, null, 2), 'utf8'); try { chmodSync(HISTORY, 0o600); } catch {} } catch {}
   // 一并清掉产物：.rp / 预览图 / rp1 / 导入的 html
   const base = String(hit.rpName || '').replace(/\.rp$/i, '');
   const wipe = [];
@@ -840,6 +901,179 @@ async function generate(cfg, userPrompt) {
 /* ---------- 先生成 HTML，再由 HTML 转 Axure ---------- */
 const HTML_PROMPT = join(HERE, 'prompt', 'html.md');
 
+/* ============================================================
+ * 生成规模自检 / 规格语义校验（AI 生成是主力场景，复杂需求不能被静默压扁）
+ * ============================================================ */
+function zhNumToInt(s) {
+  const map = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const str = String(s == null ? '' : s).trim();
+  if (/^\d+$/.test(str)) return Number(str);
+  if (!str) return NaN;
+  if (str === '十') return 10;
+  const m = /^([一二两三四五六七八九])?十([一二三四五六七八九])?$/.exec(str);
+  if (m) return (m[1] ? map[m[1]] : 1) * 10 + (m[2] ? map[m[2]] : 0);
+  if (str.length === 1 && map[str] != null) return map[str];
+  return NaN;
+}
+/* 从用户原话里估计规模：几张页面、每页几个内容区块、表格多少行、几个图表。
+ * 只依赖文本，不调模型；单次 HTML 模式与规格语义校验共用同一份判断。 */
+function parsePromptScale(userPrompt) {
+  const s = String(userPrompt || '');
+  const pages = [];
+  const rePage = /(\d+|[一二两三四五六七八九十]+)\s*(?:个|张)?\s*页(?:面)?/g;
+  let m;
+  while ((m = rePage.exec(s))) {
+    const before = s.slice(Math.max(0, m.index - 2), m.index);
+    if (/每\s*$/.test(before) || /第\s*$/.test(before)) continue;
+    const n = zhNumToInt(m[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 50) pages.push(n);
+  }
+  if (/多页|多页面|多个页面|页面之间|页面切换|每个页面|各页面/.test(s)) {
+    pages.push(Math.max(2, ...(pages.length ? pages : [2])));
+  }
+  const expectedPages = pages.length ? Math.max(...pages) : 1;
+  let sectionsPerPage = 0;
+  const mSec = /每\s*页\s*(\d+|[一二两三四五六七八九十]+)\s*个?\s*(?:内容)?\s*区块/.exec(s);
+  if (mSec) { const n = zhNumToInt(mSec[1]); if (Number.isFinite(n) && n > 0) sectionsPerPage = n; }
+  let tableRows = 0;
+  const mRows = /(?:表格|列表|数据)[^，。；\n]{0,12}?(\d+)\s*行/.exec(s) || /(\d+)\s*行的?(?:表格|列表)/.exec(s);
+  if (mRows) { const n = Number(mRows[1]); if (Number.isFinite(n) && n > 0) tableRows = n; }
+  let charts = 0;
+  const mCh = /(\d+|[一二两三四五六七八九十]+)\s*个?\s*(?:图表|折线图|柱状图|饼图)/.exec(s);
+  if (mCh) { const n = zhNumToInt(mCh[1]); if (Number.isFinite(n)) charts = n; }
+  return { expectedPages, sectionsPerPage, tableRows, charts };
+}
+/* 单次生成的自由 HTML 没有统一 proto-block 类名时，按语义容器粗估区块数 */
+function countSingleBlocks(html) {
+  const s = String(html || '');
+  const marked = (s.match(/class="[^"]*\b(?:proto-block|block)\b[^"]*"/gi) || []).length;
+  if (marked) return marked;
+  return (s.match(/<(?:section|table|form|aside)\b/gi) || []).length
+    + (s.match(/class="[^"]*\b(?:card|panel|widget)\b[^"]*"/gi) || []).length
+    + (s.match(/id="chart[\w-]*"/gi) || []).length;
+}
+/* 单次 HTML 生成后的规模自检：页数 / 区块数 / 体积，不达标就明说，不能静默 ok。 */
+function singleSelfCheck(userPrompt, html, opts = {}) {
+  const scale = parsePromptScale(userPrompt);
+  const req = opts.req || null;
+  const reqPageMin = req && req.pageCount && Number.isFinite(Number(req.pageCount.min)) ? Number(req.pageCount.min) : 0;
+  let reqSectionMin = 0;
+  if (req && Array.isArray(req.items)) {
+    for (const it of req.items) {
+      const c = it && it.check;
+      if (c && c.type === 'count' && c.metric === 'sectionCount') reqSectionMin = Math.max(reqSectionMin, Number(c.min) || 0);
+    }
+  }
+  const expectedPages = Math.max(1, scale.expectedPages || 1, reqPageMin);
+  const perPage = Math.max(scale.sectionsPerPage || 0, reqSectionMin || 0);
+  const htmlStr = String(html || '');
+  const actualPages = Math.max(1,
+    (htmlStr.match(/data-proto-page\s*=/gi) || []).length,
+    (htmlStr.match(/<section\b[^>]*class="[^"]*\bpage\b[^"]*"/gi) || []).length);
+  const actualBlocks = countSingleBlocks(htmlStr);
+  const expectedBlocks = perPage > 0 ? expectedPages * perPage : 0;
+  const chars = htmlStr.length;
+  const heavy = expectedPages > 1 || perPage >= 4 || scale.tableRows >= 8 || (scale.charts || 0) >= 2;
+  const minChars = heavy
+    ? Math.max(6000, expectedPages * 2500 + Math.max(0, perPage - 2) * 800
+      + (scale.tableRows >= 8 ? 1200 : 0) + ((scale.charts || 0) >= 2 ? 800 : 0))
+    : 2000;
+  const shortfalls = [];
+  if (expectedPages > actualPages) {
+    shortfalls.push({ type: 'pages', message: '页数不足：需求至少 ' + expectedPages + ' 页，单次生成只有 ' + actualPages + ' 页' });
+  }
+  if (expectedBlocks > 0 && actualBlocks < expectedBlocks) {
+    shortfalls.push({ type: 'blocks', message: '区块不足：需求约 ' + expectedBlocks + ' 个内容区块（每页 ' + perPage + ' 个 × ' + expectedPages + ' 页），实际识别 ' + actualBlocks + ' 个' });
+  }
+  if (heavy && chars < minChars) {
+    shortfalls.push({ type: 'size', message: '体积偏小：需求规模对应内容约需 ≥ ' + minChars + ' 字符，实际只有 ' + chars + ' 字符（单次上限约 350 行 / 70 元素）' });
+  }
+  return {
+    ok: shortfalls.length === 0,
+    expectedPages, actualPages, expectedBlocks, actualBlocks,
+    minChars, chars, scale, shortfalls,
+  };
+}
+/* 需求里的「每页 N 个内容区块」（用户原话或需求清单计数项） */
+function expectedSectionsPerPage(userPrompt, req) {
+  let n = 0;
+  const mSec = /每\s*页\s*(\d+|[一二两三四五六七八九十]+)\s*个?\s*(?:内容)?\s*区块/.exec(String(userPrompt || ''));
+  if (mSec) { const v = zhNumToInt(mSec[1]); if (Number.isFinite(v) && v > 0) n = Math.max(n, v); }
+  if (req && Array.isArray(req.items)) {
+    for (const it of req.items) {
+      const c = it && it.check;
+      if (c && c.type === 'count' && c.metric === 'sectionCount') n = Math.max(n, Number(c.min) || 0);
+    }
+  }
+  return n;
+}
+/* 内容区块计数：与 measureSpec.sectionCount 同口径（不算侧栏/顶栏/导航/标签页） */
+function specSectionCounts(spec) {
+  const isChrome = s => /^(sidebar|topbar|nav|tabs)$/.test(String(s && s.kind));
+  return (spec.pages || []).map(p => ({
+    id: p.id, title: p.title,
+    count: (p.sections || []).filter(s => !isChrome(s)).length,
+  }));
+}
+/* 规格区块语义校验/修复：模型不按「每页 N 个内容区块」出规格时，缺区块重试一次补全并记 warn。 */
+async function enforceSpecSectionSemantics(cfg, spec, userPrompt, req, jobId, warnings) {
+  const perPage = expectedSectionsPerPage(userPrompt, req);
+  if (!perPage) return { spec, attempted: false };
+  const check = s => {
+    const counts = specSectionCounts(s);
+    const off = counts.filter(c => c.count < perPage);
+    const extra = counts.filter(c => c.count > perPage);
+    return { ok: off.length === 0, counts, off, extra };
+  };
+  const before = check(spec);
+  if (before.ok) {
+    if (before.extra.length) {
+      warnings.push('区块语义：需求每页 ' + perPage + ' 个内容区块，' + before.extra.map(c => '「' + c.title + '」有 ' + c.count + ' 个').join('、') + '（已保留，不删内容）');
+    }
+    return { spec, attempted: false };
+  }
+  const detail = before.off.map(c => '「' + c.title + '」只有 ' + c.count + ' 个').join('、');
+  const askText = [
+    '原始需求：' + userPrompt,
+    ...(req ? [reqBriefText(req)] : []),
+    '当前规格：' + JSON.stringify(spec),
+    '问题：需求要求每页至少 ' + perPage + ' 个内容区块（不含侧栏/顶栏/导航/标签页），但这些页面区块不足：' + detail + '。',
+    '请补齐这些页面的内容区块（新增的区块要有组件与数据，不能删已有区块、不能改已有区块的 id），只补偿缺失的区块；每页最终至少 ' + perPage + ' 个内容区块。',
+    '只输出修正后的完整规格 JSON（proto/spec/1），不要解释。',
+  ].join('\n\n');
+  try {
+    const raw = await askModelJson(cfg, SPEC_MD(), askText, { maxTokens: 8192, temperature: 0.2, label: 'section-fix', jobId });
+    let fixed = normalizeSpec(raw, userPrompt);
+    const after = check(fixed);
+    if (!after.ok) {
+      warnings.push('区块语义：需求要求每页 ' + perPage + ' 个内容区块，' + detail + '；补全重试一次后仍不足：' + after.off.map(c => '「' + c.title + '」' + c.count + ' 个').join('、'));
+    } else {
+      warnings.push('区块语义：需求要求每页 ' + perPage + ' 个内容区块，' + detail + ' → 已自动补全（原区块保留）');
+    }
+    return { spec: fixed, attempted: true, expected: perPage, counts: after.counts, shortfalls: after.off };
+  } catch (e) {
+    warnings.push('区块语义：需求要求每页 ' + perPage + ' 个内容区块，' + detail + '；补全重试失败（' + ((e && e.message) || e) + '）');
+    return { spec, attempted: true, expected: perPage, counts: before.counts, shortfalls: before.off };
+  }
+}
+/* 合并页面时标题去重：同源拆页（数据报表 + 数据报表（2））并回去只留「数据报表」；
+ * 真正不同的页才用「＋」拼接，且不重复拼同一标题。 */
+function stripSplitSuffix(t) {
+  return String(t || '').trim().replace(/\s*[（(]\s*\d+\s*[）)]\s*$/, '');
+}
+function mergePageTitles(a, b) {
+  const sa = String(a || '').trim();
+  const sb = String(b || '').trim();
+  if (!sb) return sa;
+  if (!sa) return sb;
+  const ba = stripSplitSuffix(sa);
+  const bb = stripSplitSuffix(sb);
+  if (ba && ba === bb) return ba;
+  if (sa === sb || sa.includes(sb)) return sa;
+  if (sb.includes(sa)) return sb;
+  return sa + '＋' + sb;
+}
+
 async function generateHtmlSingle(cfg, userPrompt, hooks = {}) {
   const jobId = hooks.jobId || randomUUID().slice(0, 8);
   const t0 = Date.now();
@@ -901,9 +1135,16 @@ async function generateHtmlSingle(cfg, userPrompt, hooks = {}) {
         warnings.push('覆盖率核验失败（' + ((e && e.message) || e) + '）');
       }
     }
+    // 规模自检：单次 HTML 没有页数/区块数概念，用户要的多页/多区块常被压成一页一小段。
+    // 不达标必须显式说明（前端能看到 warning），不能返回一个静默的 ok。
+    const selfCheck = singleSelfCheck(userPrompt, html, { req });
+    if (!selfCheck.ok) {
+      for (const sf of selfCheck.shortfalls) warnings.push('单次生成自检未通过：' + sf.message);
+      warnings.push('需求规模超出单次生成上限（约 350 行 / 70 元素 / 表格 5 行）：建议改用规格渲染模式（aiMode=spec），或把需求拆成多页分次生成。');
+    }
     return {
-      jobId, htmlPath, html, attempts: attempt + 1, warnings, coverage, req,
-      stats: { pages: 1, blocks: (html.match(/class="[^"]*block[^"]*"/g) || []).length, lines: html.split('\n').length, chars: html.length, usage: usageOf(jobId), ms: Date.now() - t0 },
+      jobId, htmlPath, html, attempts: attempt + 1, warnings, coverage, req, selfCheck,
+      stats: { pages: selfCheck.actualPages, blocks: selfCheck.actualBlocks, lines: html.split('\n').length, chars: html.length, usage: usageOf(jobId), ms: Date.now() - t0 },
     };
   }
   throw new Error(lastError || '这次没生成出来。');
@@ -1286,7 +1527,7 @@ function splitOversizedPages(spec, maxH = PAGE_CONTENT_MAX, maxPages = 16) {
     const prev = out[out.length - 1];
     const extra = last.sections.filter(s => !isChrome(s)).map(s => ({ ...s, id: last.id + '-' + s.id }));
     prev.sections.push(...extra);
-    if (extra.length) prev.title += '＋' + last.title;
+    if (extra.length) prev.title = mergePageTitles(prev.title, last.title);
   }
   return { ...spec, pages: out };
 }
@@ -1583,12 +1824,81 @@ function fieldBox(f, w) {
   }
   return '<div style="' + base + '">' + escapeHtml(f.placeholder || '') + '</div>';
 }
-function btnHtml(label, kind) {
+function btnHtml(label, kind, extraAttrs) {
   const t = TK();
   const s = kind === 'primary'
     ? 'background:' + t.primary + ';color:' + t.primaryText + ';border:1px solid ' + t.primary
     : 'background:' + t.inputBg + ';color:' + t.muted + ';border:1px solid ' + t.inputBorder;
-  return '<div style="height:32px;padding:0 16px;border-radius:' + rk(6) + 'px;font-size:' + fsz(-1) + 'px;display:flex;align-items:center;' + s + '">' + escapeHtml(label) + '</div>';
+  return '<div' + (extraAttrs || '') + ' style="height:32px;padding:0 16px;border-radius:' + rk(6) + 'px;font-size:' + fsz(-1) + 'px;display:flex;align-items:center;' + s + '">' + escapeHtml(label) + '</div>';
+}
+/* ---------- 弹窗交互：把规格里的 modal 区块变成 Axure 可识别的「点击显示 / 关闭隐藏」 ----------
+ * 导入器（html-import.mjs:885）只认 DOM 里静态可判定的弹窗：trigger 需 aria-haspopup="dialog"
+ * （或 data-modal-open）+ aria-controls 指向弹窗 id，弹窗本体需 role="dialog"/aria-modal 且初始隐藏，
+ * 关闭入口需是 button/a/[role=button] 且带 data-close 或文本为 取消/关闭/返回/×。 */
+const MODAL_ACTION_RE = /^(新建|新增|添加|创建|发起|编辑|修改|删除|查看|详情|查看详情|打开|导出|导入|设置|配置|发布|审核|处理|提交|保存|登录|注册|邀请|分配|调整|更多|下载|上传)/;
+function pageModalTriggers(spec, page) {
+  const out = [];
+  for (const sec of page.sections || []) {
+    if (sec.kind !== 'modal') continue;
+    const comp = (sec.components || []).find(c => c.type === 'modal');
+    const title = String((comp && comp.title) || sec.title || '弹窗').trim();
+    const labels = new Set();
+    if (title) labels.add(title);
+    for (const ix of spec.interactions || []) {
+      if (ix.type !== 'modal') continue;
+      const tgts = String(ix.target || '').split(/[\s,，;；]+/).filter(Boolean);
+      const hit = !tgts.length || tgts.includes(sec.id) || (comp && comp.id && tgts.includes(comp.id))
+        || tgts.some(t => String(sec.id).startsWith(t) || t.startsWith(String(sec.id)));
+      if (!hit) continue;
+      const desc = String(ix.desc || '');
+      let mm; const re = /[「“"'『]([^」”"'』]{1,16})[」”"'』]/g;
+      while ((mm = re.exec(desc))) { const v = mm[1].trim(); if (v) labels.add(v); }
+    }
+    const labelArr = [...labels];
+    out.push({
+      modalId: sec.id,
+      dialogDomId: sec.id + '-root',
+      title,
+      triggerText: labelArr.find(l => l !== title && MODAL_ACTION_RE.test(l)) || labelArr.find(l => l !== title) || title,
+      labels: labelArr,
+    });
+  }
+  return out;
+}
+function modalLabelScore(label, ml) {
+  const s = String(label || '').trim();
+  if (!s || s.length < 2) return 0;
+  let best = 0;
+  for (const l of ml.labels) {
+    const x = String(l || '').trim();
+    if (!x || x.length < 2) continue;
+    if (s === x) best = Math.max(best, 100 + x.length);
+    else if (MODAL_ACTION_RE.test(s) && (s.includes(x) || x.includes(s))) best = Math.max(best, 40 + Math.min(s.length, x.length));
+    else if (MODAL_ACTION_RE.test(x) && (s.includes(x) || x.includes(s))) best = Math.max(best, 30 + Math.min(s.length, x.length));
+  }
+  return best;
+}
+function modalTriggerAttrs(label, ctx) {
+  if (!ctx || !Array.isArray(ctx.modalTriggers) || !ctx.modalTriggers.length) return '';
+  let best = null, bestScore = 0;
+  for (const m of ctx.modalTriggers) {
+    const sc = modalLabelScore(label, m);
+    if (sc > bestScore) { bestScore = sc; best = m; }
+  }
+  if (!best) return '';
+  return ' role="button" aria-haspopup="dialog" aria-controls="' + escapeHtml(best.dialogDomId) + '"';
+}
+function collectPageActionLabels(page) {
+  const labels = [];
+  const push = v => { const s = String(v || '').trim(); if (s) labels.push(s); };
+  for (const sec of page.sections || []) {
+    if (sec.kind === 'modal') continue;
+    for (const c of sec.components || []) {
+      if (c.type === 'form') (c.buttons || []).forEach(push);
+      else if (c.type === 'button') push(c.label);
+    }
+  }
+  return labels;
 }
 function compForm(c, ctx, sec) {
   const t = TK();
@@ -1598,14 +1908,14 @@ function compForm(c, ctx, sec) {
       c.fields.map(f => '<div style="display:flex;align-items:center;gap:8px">' +
         '<div style="font-size:' + fsz(-1) + 'px;color:' + t.muted + ';white-space:nowrap">' + escapeHtml(f.label) + '</div>' +
         fieldBox(f, 160) + '</div>').join('') +
-      (c.buttons.length ? '<div style="display:flex;gap:8px;margin-left:auto">' + c.buttons.map((b, i) => btnHtml(b, i === 0 ? 'primary' : 'default')).join('') + '</div>' : '') +
+      (c.buttons.length ? '<div style="display:flex;gap:8px;margin-left:auto">' + c.buttons.map((b, i) => btnHtml(b, i === 0 ? 'primary' : 'default', modalTriggerAttrs(b, ctx))).join('') + '</div>' : '') +
     '</div>';
   }
   return '<div style="width:100%;height:100%;padding:' + sp(14) + 'px 18px;display:flex;flex-direction:column;gap:' + sp(10) + 'px;overflow:hidden">' +
     c.fields.map(f => '<div style="display:flex;align-items:center;gap:12px">' +
       '<div style="width:76px;font-size:' + fsz(-1) + 'px;color:' + t.muted + ';text-align:right;flex-shrink:0">' + escapeHtml(f.label) + '</div>' +
       fieldBox(f, 0) + '</div>').join('') +
-    (c.buttons.length ? '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:auto">' + c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default')).join('') + '</div>' : '') +
+    (c.buttons.length ? '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:auto">' + c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default', modalTriggerAttrs(b, ctx))).join('') + '</div>' : '') +
   '</div>';
 }
 
@@ -1699,11 +2009,18 @@ function compSidebar(c, ctx) {
       '<div style="color:' + t.primaryText + ';font-size:' + fsz(2) + 'px;font-weight:600">' + escapeHtml(c.brand || ctx.spec.name || '工作台') + '</div>' +
     '</div>' + itemHtml + '</div>';
 }
-function compTopbar(c) {
+function compTopbar(c, ctx) {
   const t = TK();
+  // 模型没给弹窗入口按钮时，在顶栏自动补一个真正可点的入口（导入后是 show 交互的 trigger）
+  const extra = (ctx && Array.isArray(ctx.extraTriggers) ? ctx.extraTriggers : []).map(m =>
+    '<button type="button" class="proto-modal-trigger" aria-haspopup="dialog" aria-controls="' + escapeHtml(m.dialogDomId) +
+    '" style="height:28px;padding:0 12px;border:0;border-radius:' + rk(6) + 'px;background:' + t.primary + ';color:' + t.primaryText +
+    ';font-size:' + fsz(-1) + 'px;cursor:pointer;font-family:inherit;white-space:nowrap">' + escapeHtml(m.triggerText) + '</button>'
+  ).join('');
   return '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:space-between;padding:0 24px">' +
     '<div style="font-size:' + fsz(4) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || '') + '</div>' +
     '<div style="display:flex;align-items:center;gap:16px;color:' + t.muted + ';font-size:' + fsz(-1) + 'px">' +
+      (extra ? '<div style="display:flex;align-items:center;gap:8px">' + extra + '</div>' : '') +
       '<div>消息</div><div>帮助</div>' +
       '<div style="width:1px;height:18px;background:' + t.line + '"></div>' +
       '<div style="display:flex;align-items:center;gap:8px">' +
@@ -1724,19 +2041,22 @@ function compTabs(c) {
     c.items.map(it => '<div style="height:100%;display:flex;align-items:center;font-size:' + fsz(0) + 'px;color:' + (it.active ? t.primary : t.muted) + ';border-bottom:2px solid ' + (it.active ? t.primary : 'transparent') + '">' + escapeHtml(it.label) + '</div>').join('') +
   '</div>';
 }
-function compModal(c) {
+function compModal(c, ctx) {
   const t = TK();
   return '<div style="width:100%;height:100%;background:' + t.modalBackdrop + ';display:flex;align-items:center;justify-content:center">' +
-    '<div style="width:520px;background:' + t.surface + ';border:1px solid ' + t.line + ';border-radius:' + rk(10) + 'px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.14)">' +
+    '<div data-modal-backdrop="1" style="width:100%;height:100%;position:absolute;left:0;top:0"></div>' +
+    '<div style="position:relative;width:520px;background:' + t.surface + ';border:1px solid ' + t.line + ';border-radius:' + rk(10) + 'px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.14)">' +
       '<div style="height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid ' + t.line + '">' +
         '<div style="font-size:' + fsz(2) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || '弹窗') + '</div>' +
-        '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="' + t.muted + '" stroke-width="1.4"/></svg>' +
+        '<button type="button" role="button" data-close="1" aria-label="关闭弹窗" style="width:24px;height:24px;border:0;background:transparent;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer">' +
+        '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="' + t.muted + '" stroke-width="1.4"/></svg></button>' +
       '</div>' +
       '<div style="padding:16px 20px;display:flex;flex-direction:column;gap:10px">' + c.fields.map(f =>
         '<div style="display:flex;align-items:center;gap:12px"><div style="width:76px;font-size:' + fsz(-1) + 'px;color:' + t.muted + ';text-align:right;flex-shrink:0">' + escapeHtml(f.label) + '</div>' + fieldBox(f, 0) + '</div>'
       ).join('') + '</div>' +
       '<div style="height:60px;display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:0 20px;border-top:1px solid ' + t.line + '">' +
-        c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default')).join('') +
+        c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default',
+          /^(取消|关闭|返回)/.test(String(b || '').trim()) ? ' role="button" data-close="1"' : '')).join('') +
       '</div>' +
     '</div></div>';
 }
@@ -1776,7 +2096,7 @@ function compBanner(c) {
 function renderComponent(c, ctx, sec) {
   switch (c.type) {
     case 'sidebar': return compSidebar(c, ctx);
-    case 'topbar': return compTopbar(c);
+    case 'topbar': return compTopbar(c, ctx);
     case 'nav': return compNav(c);
     case 'tabs': return compTabs(c);
     case 'form': return compForm(c, ctx, sec);
@@ -1786,8 +2106,8 @@ function renderComponent(c, ctx, sec) {
     case 'table': return compTable(c, sec);
     case 'list': return compList(c, sec);
     case 'banner': return compBanner(c);
-    case 'button': return '<div style="padding:14px 16px">' + btnHtml(c.label, c.kind) + '</div>';
-    case 'modal': return compModal(c);
+    case 'button': return '<div style="padding:14px 16px">' + btnHtml(c.label, c.kind, modalTriggerAttrs(c.label, ctx)) + '</div>';
+    case 'modal': return compModal(c, ctx);
     default: return '<div style="padding:14px 16px;font-size:13px;color:#1F2937;line-height:1.7">' + escapeHtml(c.text || '') + '</div>';
   }
 }
@@ -1813,7 +2133,17 @@ function renderSpecHtml(spec) {
       // 弹窗不参与流布局：它固定覆盖在页面上、默认隐藏，否则会常显盖住整页
       const modalBlocks = blocks.filter(b => b.role === 'modal');
       const geos = layoutPage({ ...page, blocks: blocks.filter(b => b.role !== 'modal') }, multi, tk);
-      const ctx = { spec, page, scripts, cdn, warnings, uid: () => (++n), tk };
+      // 弹窗入口：优先挂到已有的同名按钮上（btnHtml 渲染时加 aria-haspopup/aria-controls）；
+      // 规格里没有入口按钮时，在顶栏（或页首悬浮条）自动补一个可点按钮，保证弹窗真的能打开。
+      const modalEntries = modalBlocks.length ? pageModalTriggers(spec, page) : [];
+      const pageLabels = collectPageActionLabels(page);
+      const extraTriggers = modalEntries.filter(m => !pageLabels.some(l => modalLabelScore(l, m) > 0));
+      const hasTopbarComp = page.sections.some(s => (s.components || []).some(c => c.type === 'topbar'));
+      const ctx = {
+        spec, page, scripts, cdn, warnings, uid: () => (++n), tk,
+        modalTriggers: modalEntries,
+        extraTriggers: hasTopbarComp ? extraTriggers : [],
+      };
       const renderInner = (blockId, title) => {
         const sec = page.sections.find(s => s.id === blockId);
         let inner = '';
@@ -1826,9 +2156,19 @@ function renderSpecHtml(spec) {
         return inner;
       };
       const chunks = geos.map(geo => wrapSpecBlock(geo, renderInner(geo.block.id, geo.block.title)));
-      const modals = modalBlocks.map(b => '<div id="' + b.id + '-root" class="proto-block proto-modal" data-proto-block="' + b.id + '" data-proto-modal="' + b.id + '" data-proto-title="' + escapeHtml(b.title) + '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
+      const floatingTriggers = !hasTopbarComp && extraTriggers.length
+        ? '<div class="proto-modal-trigger-bar" style="position:absolute;right:24px;top:12px;z-index:85;display:flex;gap:8px">' +
+          extraTriggers.map(m =>
+            '<button type="button" class="proto-modal-trigger" aria-haspopup="dialog" aria-controls="' + escapeHtml(m.dialogDomId) +
+            '" style="height:30px;padding:0 12px;border:0;border-radius:' + rk(6) + 'px;background:' + tk.primary + ';color:' + tk.primaryText +
+            ';font-size:' + fsz(-1) + 'px;cursor:pointer;font-family:inherit;white-space:nowrap">' + escapeHtml(m.triggerText) + '</button>'
+          ).join('') + '</div>'
+        : '';
+      const modals = modalBlocks.map(b => '<div id="' + b.id + '-root" class="proto-block proto-modal" data-proto-block="' + b.id + '" data-proto-modal="' + b.id +
+        '" data-proto-title="' + escapeHtml(b.title) + '" role="dialog" aria-modal="true" aria-label="' + escapeHtml(b.title) +
+        '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
       if (modals.length) modalPages.push(modals.length);
-      pagesHtml.push({ id: page.id, html: '<section class="proto-page"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '">\n' + chunks.concat(modals).join('\n') + '\n</section>' });
+      pagesHtml.push({ id: page.id, html: '<section class="proto-page"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
     }
     if (modalPages.length) scripts.push(renderModalScript());
     if (multi) scripts.push(renderPageSwitchScript());
@@ -2148,17 +2488,31 @@ function applySpecCopy(spec) {
   }
   return { spec: out, warnings };
 }
-// 弹窗交互：默认隐藏，点同名按钮/文字打开，点取消/关闭/遮罩关闭。
+// 弹窗交互（预览态）：触发器同时带 aria-haspopup="dialog" + aria-controls，和 html-import.mjs
+// 的静态识别口径一致，所以预览能点、导入 Axure 后也会变成真正的 show/hide 交互（不是静态覆盖层）。
 function renderModalScript() {
   return '(function(){\n' +
     '  var modals=document.querySelectorAll("[data-proto-modal]");\n' +
+    '  function hide(m){if(m){m.hidden=true;}}\n' +
+    '  function openTarget(id){\n' +
+    '    var m=id?document.getElementById(id):null;\n' +
+    '    if(m&&m.getAttribute("data-proto-modal")!==null){m.hidden=false;return true;}\n' +
+    '    return false;\n' +
+    '  }\n' +
     '  document.addEventListener("click",function(e){\n' +
     '    var t=e.target;if(!t||!t.closest)return;\n' +
     '    var inModal=t.closest("[data-proto-modal]");\n' +
     '    if(inModal){\n' +
     '      var txt=(t.textContent||"").trim();var tag=t.tagName?t.tagName.toLowerCase():"";\n' +
-    '      if(txt==="取消"||txt==="关闭"||txt==="关闭弹窗"||tag==="svg"||t.closest("svg")||t===inModal)inModal.hidden=true;\n' +
+    '      if(t.closest("[data-close]")||t.closest("[data-modal-backdrop]")||txt==="取消"||txt==="关闭"||txt==="关闭弹窗"||txt==="返回"||tag==="svg"||t.closest("svg")||t===inModal)hide(inModal);\n' +
     '      return;\n' +
+    '    }\n' +
+    '    var trg=t.closest("[aria-haspopup=dialog],[data-modal-open]");\n' +
+    '    if(trg){\n' +
+    '      var ctl=trg.getAttribute("aria-controls")||trg.getAttribute("data-modal-open")||"";\n' +
+    '      var ids=ctl.split(/\\s+/).filter(Boolean);\n' +
+    '      for(var k=0;k<ids.length;k++){if(openTarget(ids[k]))return;}\n' +
+    '      if(modals.length===1){modals[0].hidden=false;return;}\n' +
     '    }\n' +
     '    var btn=t.closest("button,a,[role=button]")||t;\n' +
     '    var s=(btn.textContent||"").trim();if(!s)return;\n' +
@@ -2508,21 +2862,122 @@ function checkPrototypeHtml(html, expectedBlocks) {
 
 /* 视觉指标：用 scripts/visual-metrics.py 把源 HTML 按 1440×900 截图，与 Axure 渲染图逐块比。
  * 没装 python/PIL/Chrome 时返回 { ok:false, error }，上层只记 soft 提示，不阻断生成。 */
+// Windows 上没有随包 headless chrome（转换用外壳 Chromium），视觉指标脚本自己找浏览器时
+// 只认 CHROME_BIN 和 PATH；这里按常见安装位置找系统 Chrome / 自带 Edge，用 CHROME_BIN 喂给它。
+function winVisualChrome() {
+  if (!IS_WIN) return '';
+  const pf = process.env.PROGRAMFILES || '';
+  const pf86 = process.env['PROGRAMFILES(X86)'] || '';
+  const local = process.env.LOCALAPPDATA || '';
+  const cands = [
+    process.env.CHROME_PATH,
+    process.env.CHROME_BIN,
+    pf && join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    pf86 && join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    local && join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    pf86 && join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    pf && join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ];
+  return cands.find((p) => p && existsSync(p)) || '';
+}
 async function measureVisualDiff(cfg, htmlPath, previewPath) {
   try {
     if (!htmlPath || !previewPath || !existsSync(htmlPath) || !existsSync(previewPath)) {
       return { ok: false, error: '缺少源页或预览图' };
     }
     const py = effectivePython(cfg);
+    const winChrome = winVisualChrome();
     const r = await run(py, [
       join(HERE, 'scripts', 'visual-metrics.py'),
       '--source-html', htmlPath,
       '--preview', previewPath,
       '--viewport', '1440x900',
-    ], { env: pythonEnv(cfg), timeout: 180000 });
+    ], { env: { ...pythonEnv(cfg), ...(winChrome ? { CHROME_BIN: winChrome } : {}) }, timeout: 180000 });
     const j = parseLastJson(r.out);
     if (!j || !j.ok) return { ok: false, error: (j && j.error) || (r.err || r.out || '').slice(-200) || '脚本没有输出' };
-    return { ok: true, mean: j.visual && j.visual.mean, blocks: j.visual && j.visual.blocks, align: j.align };
+    return { ok: true, mean: j.visual && j.visual.mean, blocks: j.visual && j.visual.blocks, blockOrder: j.visual && j.visual.blockOrder, align: j.align };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
+}
+
+/* 视觉定位（不改评分口径：总分仍由 measureVisualDiff 算）：
+ * 逐页拿同一把尺子量，找出差异最高页，并在页内按 3×3 分区定位到差异最高的分区，
+ * 再按 spec 的排版几何把该分区映射到最接近的区块（标题/角色），报告里就能说清楚「哪页哪块」。 */
+const VIS_GRID_NAMES = ['左上', '中上', '右上', '左中', '中中', '右中', '左下', '中下', '右下'];
+function locateWorstVisualBlock(spec, page, pageIndex, mean, blocks, blockOrder, multi, tk) {
+  if (!Array.isArray(blocks) || !blocks.length) return null;
+  let bi = 0;
+  for (let k = 1; k < blocks.length; k++) if (Number(blocks[k]) > Number(blocks[bi])) bi = k;
+  const value = Number(blocks[bi]);
+  if (!Number.isFinite(value)) return null;
+  const order = Array.isArray(blockOrder) && blockOrder.length === blocks.length ? blockOrder : VIS_GRID_NAMES;
+  let section = null;
+  try {
+    const pbs = specToBlocks(page).filter(b => b.role !== 'modal');
+    const geos = layoutPage({ ...page, blocks: pbs }, multi, tk);
+    const gx = bi % 3, gy = Math.floor(bi / 3);
+    const cx = gx * (1440 / 3), cy = gy * (900 / 3), cw = 1440 / 3, ch = 900 / 3;
+    let best = null, bestArea = 0;
+    for (const g of geos) {
+      const ox = Math.max(0, Math.min(cx + cw, g.x + g.w) - Math.max(cx, g.x));
+      const oy = Math.max(0, Math.min(cy + ch, g.y + g.h) - Math.max(cy, g.y));
+      const area = ox * oy;
+      if (area > bestArea) { bestArea = area; best = g; }
+    }
+    if (best) section = { id: best.block.id, title: best.block.title || best.block.id, role: best.block.role || '' };
+  } catch (e) { /* 映射失败只给分区，不影响主流程 */ }
+  return {
+    page: pageIndex + 1, pageId: page.id, pageTitle: page.title,
+    pageMean: Number.isFinite(mean) ? mean : null,
+    gridIndex: bi + 1, grid: order[bi] || VIS_GRID_NAMES[bi] || ('分区 ' + (bi + 1)),
+    value: Math.round(value * 10) / 10,
+    section,
+  };
+}
+async function measureVisualLocalization(cfg, spec, rendered, pubPath, previewPath, overallVis, multi) {
+  try {
+    if (!previewPath || !existsSync(previewPath)) return { ok: false, error: '没有预览图，无法定位' };
+    const previewDir = dirname(previewPath);
+    const tk = rendered.tokens;
+    const pages = [];
+    for (let i = 0; i < spec.pages.length; i++) {
+      const page = spec.pages[i];
+      let vis = overallVis;
+      if (multi) {
+        const png = join(previewDir, 'page_' + (i + 1) + '.png');
+        if (!existsSync(png)) {
+          pages.push({ page: i + 1, id: page.id, title: page.title, ok: false, error: '缺少 page_' + (i + 1) + '.png' });
+          continue;
+        }
+        // 源页截图：把整页 HTML 的初始页切到第 i 页（只改预览态初始页，不改页面内容）
+        let htmlForPage = rendered.html;
+        if (htmlForPage.includes('  show(0);')) htmlForPage = htmlForPage.split('  show(0);').join('  show(' + i + ');');
+        else htmlForPage = htmlForPage.replace(/show\(0\)\s*;/, 'show(' + i + ');');
+        const p = join(previewDir, 'visual-page-' + (i + 1) + '.html');
+        writeFileSync(p, htmlForPage, 'utf8');
+        vis = await measureVisualDiff(cfg, p, png);
+      }
+      const ok = !!(vis && vis.ok && Number.isFinite(vis.mean));
+      const row = { page: i + 1, id: page.id, title: page.title, ok, mean: ok ? vis.mean : null };
+      if (!ok) row.error = (vis && vis.error) || '视觉指标没算出来';
+      if (ok) row.worstBlock = locateWorstVisualBlock(spec, page, i, vis.mean, vis.blocks, vis.blockOrder, multi, tk);
+      pages.push(row);
+    }
+    const okPages = pages.filter(p => p.ok);
+    if (!okPages.length) return { ok: false, error: '逐页视觉指标都没算出来', pages };
+    const worstPageRow = okPages.reduce((a, b) => (b.mean > a.mean ? b : a));
+    let worstBlock = null;
+    for (const p of okPages) {
+      if (!p.worstBlock) continue;
+      if (!worstBlock || p.worstBlock.value > worstBlock.value) worstBlock = p.worstBlock;
+    }
+    return {
+      ok: true,
+      pages,
+      worstPage: { page: worstPageRow.page, id: worstPageRow.id, title: worstPageRow.title, mean: worstPageRow.mean, worstBlock: worstPageRow.worstBlock || null },
+      worstBlock,
+    };
   } catch (e) {
     return { ok: false, error: (e && e.message) || String(e) };
   }
@@ -2664,6 +3119,16 @@ async function generateBySpec(cfg, userPrompt, hooks = {}) {
       layout: { ...(spec.layout || {}), ...(ov.layout || {}) },
     }, userPrompt);
   }
+  // 区块语义：用户明确「每页 N 个内容区块」时，模型常少给；缺就重试一次补齐，并记录 warn。
+  // 这一步放在拆页之前，否则一页拆成两页后每页区块数变少会被误判。
+  const sem = await enforceSpecSectionSemantics(cfg, spec, userPrompt, req, jobId, warnings);
+  spec = sem.spec;
+  const sectionSemantics = {
+    expected: sem.expected || expectedSectionsPerPage(userPrompt, req) || 0,
+    attempted: !!sem.attempted,
+    counts: sem.counts || specSectionCounts(spec),
+    shortfalls: sem.shortfalls || [],
+  };
   const pagesBefore = spec.pages.length;
   spec = splitOversizedPages(spec);
   if (spec.pages.length > pagesBefore) {
@@ -2803,6 +3268,28 @@ async function generateBySpec(cfg, userPrompt, hooks = {}) {
     if (!verify.ok) {
       throw new Error('规格渲染的页面没通过校验：' + (verify.blocking || verify.problems).slice(0, 3).join('；'));
     }
+    // 视觉定位：总分口径不变，额外在报告里定位「差异最高页 / 分区」，并按排版几何映射到区块
+    if (verify.visual && verify.visual.ok && built && built.previewPath) {
+      try {
+        const loc = await measureVisualLocalization(cfg, spec, rendered, pubPath, built.previewPath, verify.visual, spec.pages.length > 1);
+        if (loc && loc.ok) {
+          verify.visual.localization = loc;
+          writeFileSync(join(dir, '6-visual.json'), JSON.stringify({
+            overall: { ok: true, mean: verify.visual.mean, blocks: verify.visual.blocks, blockOrder: verify.visual.blockOrder || VIS_GRID_NAMES },
+            localization: loc,
+          }, null, 2), 'utf8');
+          if (Number(verify.visual.mean) > 12) {
+            const wp = loc.worstPage, wb = loc.worstBlock;
+            warnings.push('视觉差异定位：最高第 ' + wp.page + ' 页「' + wp.title + '」' + (wp.mean != null ? ' ' + wp.mean + '%' : '') +
+              (wb ? '；区块差异最高在第 ' + wb.page + ' 页' + (wb.section ? '「' + wb.section.title + '」' : '') + '（' + wb.grid + '，' + wb.value + '%）' : ''));
+          }
+        } else if (loc) {
+          verify.visual.localization = loc;
+        }
+      } catch (e) {
+        verify.visual.localization = { ok: false, error: (e && e.message) || String(e) };
+      }
+    }
     if (verify.soft && verify.soft.length) warnings.push(...verify.soft);
     // 转换修复可能删区块/改文案：再按规则量一次覆盖率，掉了就明说（不再回炉，避免来回拉锯）
     if (req && repairs.length) {
@@ -2820,12 +3307,15 @@ async function generateBySpec(cfg, userPrompt, hooks = {}) {
     jobId, prompt: userPrompt.slice(0, 200), mode: 'spec', ok: !verify ? null : verify.ok,
     pages: spec.pages.length, blocks: rendered.stats.blocks, repairs: repairs.length,
     reqRepairs: reqRepairs.length, coverage: coverage ? { ok: coverage.ok, ratio: coverage.ratio, covered: coverage.covered, total: coverage.total } : null,
+    visual: verify && verify.visual ? verify.visual : null,
     usage, ms: Date.now() - t0, at: new Date().toISOString(),
   }, null, 2), 'utf8');
 
   return {
     jobId, htmlPath: pubPath, specPath: planFile, html: rendered.html, spec,
     built, verify, repairs, reqRepairs, req, coverage, warnings, chunked: false, mode: 'spec',
+    visual: verify && verify.visual ? verify.visual : null,
+    sectionSemantics,
     stats: {
       ...rendered.stats, lines: rendered.html.split('\n').length, chars: rendered.html.length, usage,
       ms: Date.now() - t0, msPlan, msRender, msCoverage, msVerify: Math.max(0, Date.now() - t0 - msPlan - msRender - msCoverage),
@@ -2922,12 +3412,13 @@ function splitPlanPages(plan, maxH = PAGE_CONTENT_MAX, maxPages = 12) {
       else cur.push(b);
     }
     if (cur.length) groups.push(cur);
+    const titleNum = (Number((String(page.title || '').match(/（(\d+)）$/) || [])[1]) || 1);
     groups.forEach((bs, gi) => {
-      const n = gi + 1;
+      const n = titleNum + gi;
       out.push({
         ...page,
         id: gi === 0 ? page.id : page.id + '-p' + n,
-        title: gi === 0 ? page.title : page.title + '（' + n + '）',
+        title: gi === 0 ? page.title : String(page.title || '').replace(/（\d+）$/, '') + '（' + n + '）',
         blocks: gi === 0 ? bs : bs.map(b => ({ ...b, id: b.id + '-p' + n })),
       });
     });
@@ -2938,7 +3429,7 @@ function splitPlanPages(plan, maxH = PAGE_CONTENT_MAX, maxPages = 12) {
     const chrome = /^(sidebar|topbar|nav|tabs)$/;
     const extra = last.blocks.filter(b => !chrome.test(String(b.role))).map(b => ({ ...b, id: last.id + '-' + b.id }));
     prev.blocks.push(...extra);
-    if (extra.length) prev.title += '＋' + last.title;
+    if (extra.length) prev.title = mergePageTitles(prev.title, last.title);
   }
   return { ...plan, pages: out };
 }
@@ -3340,6 +3831,24 @@ async function generateHtml(cfg, userPrompt, hooks = {}) {
     }
   }
   const r = await generateHtmlSingle(cfg, userPrompt, hooks);
+  // 显式 single 且生成后自检不达标（漏页/缺区块/体积明显不够）时，自动升级到规格渲染；
+  // 老开关 aiChunked=false 保持旧行为，只给 warning 不升级；升级失败则保留单次结果并带上原 warning。
+  if (mode === 'single' && !legacyOff && cfg.aiSpecMode !== false
+      && r.selfCheck && !r.selfCheck.ok) {
+    try {
+      const up = await generateBySpec(cfg, userPrompt, hooks);
+      up.warnings = [
+        ...(up.warnings || []),
+        '单次生成自检未通过（' + r.selfCheck.shortfalls.map(x => x.message).join('；') + '），已自动升级为规格渲染模式',
+      ];
+      up.autoUpgradedFrom = 'single';
+      up.tried = ['单次生成自检未通过 → 自动升级规格渲染'];
+      return up;
+    } catch (e) {
+      if (e && e.canceled) throw e;
+      r.warnings.push('单次生成自检未通过后尝试自动升级规格渲染失败（' + ((e && e.message) || e) + '），保留单次生成结果');
+    }
+  }
   r.tried = tried;
   r.chunked = false;
   r.mode = 'single';
@@ -3348,11 +3857,13 @@ async function generateHtml(cfg, userPrompt, hooks = {}) {
     lines: r.html.split('\n').length, chars: r.html.length, usage: usageOf(r.jobId),
   };
   if (!r.stats.usage) r.stats.usage = usageOf(r.jobId);
-  r.warnings = legacyOff
+  const prefixWarnings = legacyOff
     ? ['已关闭分块生成（config.aiChunked=false）：使用单次生成，复杂页面可能被压缩。']
     : tried.length
     ? ['规格渲染与分块生成都没成功（' + tried.join('；') + '），已回退为单次生成，复杂页面可能被压缩。']
     : ['按设置使用单次生成（aiMode=single）：复杂页面可能被单次输出长度压缩，建议改回 spec。'];
+  // 不能覆盖单次生成自带的 warning（结构不完整 / 覆盖率不足 / 规模自检未通过）
+  r.warnings = [...prefixWarnings, ...(r.warnings || [])];
   return r;
 }
 
@@ -3360,7 +3871,7 @@ async function generateHtml(cfg, userPrompt, hooks = {}) {
 async function buildRpFromHtmlPage(html, titleHint, jobId, rpVersion) {
   const r = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': API_TOKEN },
     body: JSON.stringify({ html, name: titleHint || 'page.html', jobId: jobId || undefined, rpVersion: rpVersion || undefined }),
   });
   const data = await r.json().catch(() => ({ ok: false, error: '转换服务返回了无法解析的内容' }));
@@ -3374,9 +3885,32 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
 
   try {
+    // 本地接口安全：只监听 127.0.0.1 仍会被本机其他网页/DNS rebinding 访问，
+    // 所以再校验 Host、Origin，并要求除 /api/health 外的接口带启动时生成的令牌。
+    // 令牌在首页 HTML 里注入并写入同源 HttpOnly cookie，前端 api()/post() 带 header，
+    // <img>/<iframe> 请求自动带 cookie。命令行/脚本调用需先 GET / 拿 cookie 或带 X-Caiye-Token。
+    const host = String(req.headers.host || '').toLowerCase();
+    const okHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`]);
+    if (!okHosts.has(host)) return send(res, 403, { ok: false, error: '请求来源不被允许（Host）' });
+    const origin = req.headers.origin ? String(req.headers.origin).toLowerCase() : '';
+    const okOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`, `http://[::1]:${PORT}`]);
+    if (origin && !okOrigins.has(origin)) return send(res, 403, { ok: false, error: '请求来源不被允许（Origin）' });
+    const isPublicApi = path === '/api/health';
+    if ((path.startsWith('/api/') && !isPublicApi) || path.startsWith('/download/')) {
+      const hdr = String(req.headers['x-caiye-token'] || '');
+      let cookieTok = '';
+      const cm = /(?:^|;\s*)caiye_token=([^;]*)/.exec(String(req.headers.cookie || ''));
+      if (cm) { try { cookieTok = decodeURIComponent(cm[1]); } catch { cookieTok = cm[1]; } }
+      const tok = hdr || cookieTok;
+      if (tok !== API_TOKEN) return send(res, 401, { ok: false, error: '本地接口校验失败，请刷新页面后重试' });
+    }
     if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      return send(res, 200, readFileSync(join(HERE, 'public', 'index.html')), 'text/html; charset=utf-8');
+      res.setHeader('Set-Cookie', `caiye_token=${API_TOKEN}; Path=/; SameSite=Strict; HttpOnly`);
+      let html = readFileSync(join(HERE, 'public', 'index.html'), 'utf8');
+      const jsTok = JSON.stringify(API_TOKEN).replace(/</g, '\\u003c');
+      html = html.replace(/<\/head>/i, `<script>window.__CAIYE_TOKEN=${jsTok};</script>\n</head>`);
+      return send(res, 200, html, 'text/html; charset=utf-8');
     }
     if (req.method === 'GET' && path.startsWith('/static/')) {
       const f = join(HERE, 'public', path.slice(8));
@@ -3588,11 +4122,25 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/open-url') {
       const body = await readBody(req);
-      // 渠道统计要分开 mac / Windows 来源：把前端传的 ch=caiye 补成 ch=caiye-mac / caiye-win
-      const ch = IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux');
-      const url = String(body.url || '').replace(/([?&]ch=)[^&]*/, `$1${ch}`);
-      const ok = openUrl(url);
-      return send(res, ok ? 200 : 400, { ok });
+      // 只允许打开青藤坊站内页面（http/https），并把渠道参数统一改写为 c=caiye-mac|win
+      let target;
+      try { target = new URL(String(body.url || '')); } catch { return send(res, 400, { ok: false, error: '链接格式不对' }); }
+      if (target.protocol !== 'https:' && target.protocol !== 'http:') return send(res, 400, { ok: false, error: '只允许打开 http/https 链接' });
+      const host = target.hostname.toLowerCase();
+      const allowHosts = new Set(['jianqingteng.com', 'www.jianqingteng.com', 'github.com', 'www.github.com']);
+      if (!allowHosts.has(host)) return send(res, 400, { ok: false, error: '只允许打开青藤坊官网或 GitHub 页面' });
+      target.protocol = 'https:';
+      const isQTF = host === 'jianqingteng.com' || host === 'www.jianqingteng.com';
+      if (isQTF) {
+        const ch = IS_WIN ? 'caiye-win' : IS_MAC ? 'caiye-mac' : 'caiye-linux';
+        // 渠道参数：统一写 c=；兼容旧页面/旧契约里的 ch=，一并移除避免歧义
+        const isCaiye = target.pathname.includes('/app/caiye') || /^caiye/.test(target.searchParams.get('c') || '') || /^caiye/.test(target.searchParams.get('ch') || '');
+        target.searchParams.delete('ch');
+        if (isCaiye) target.searchParams.set('c', ch);
+        else if (target.searchParams.has('c')) target.searchParams.set('c', ch);
+      }
+      const ok = openUrl(target.href);
+      return send(res, ok ? 200 : 400, { ok, url: target.href });
     }
     if (req.method === 'GET' && path === '/api/health') {
       const body = JSON.stringify({ ok: true, app: '裁页入画', pid: process.pid, uptime: Math.round(process.uptime()) });
@@ -3602,40 +4150,94 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && path === '/api/update-check') {
-      // 检查更新：读官网版本清单，比较本地版本（只读，不影响转换）
+      // 检查更新：https 读官网版本清单，按平台取版本并做 semver 比较（只读，不影响转换）
+      const platform = IS_WIN ? 'windows' : 'macos';
+      const current = appVersion() || APP_VERSION;
+      const base = 'https://www.jianqingteng.com/qingtengfang';
       try {
-        // 官网 API 对 Node 原生 fetch 返回 502（WAF 拦截未知客户端），改用系统 curl 拉起，失败再回退 fetch
-        const { spawnSync } = await import('node:child_process');
+        const apiUrl = `${base}/api/apps?slug=caiye&platform=${encodeURIComponent(platform)}`;
+        // 先走 Node 原生 fetch（跟随 3xx，8 秒超时）；若被 WAF 拦（非 2xx/非 JSON）再退回 curl 重试一次
+        const fetchJson = async (fn) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          try { return await fn(ctrl.signal); } finally { clearTimeout(timer); }
+        };
+        const parse = (txt) => { try { return JSON.parse(txt); } catch { return null; } };
         let apps = null;
-        const cr = spawnSync('curl', ['-sS', '--max-time', '8', 'http://www.jianqingteng.com/qingtengfang/api/apps'], { encoding: 'utf8' });
-        if (cr.status === 0 && cr.stdout) { try { apps = JSON.parse(cr.stdout); } catch {} }
+        try {
+          apps = await fetchJson(async (signal) => {
+            const r = await fetch(apiUrl, {
+              redirect: 'follow',
+              signal,
+              headers: { Accept: 'application/json', 'User-Agent': `caiye/${current} (${process.platform})` },
+            });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return parse(await r.text());
+          });
+        } catch { apps = null; }
         if (!apps) {
-          apps = await (await fetch('http://www.jianqingteng.com/qingtengfang/api/apps', { signal: AbortSignal.timeout(8000) })).json();
+          const { spawnSync } = await import('node:child_process');
+          const cr = spawnSync('curl', ['-sSL', '--max-time', '8', '-H', 'Accept: application/json', apiUrl], { encoding: 'utf8' });
+          if (cr.status === 0 && cr.stdout) apps = parse(cr.stdout);
         }
-        const app = (apps && apps.apps ? apps.apps : []).find(a => a && a.slug === 'caiye');
-        const groups = (app && app.versions && typeof app.versions === 'object') ? app.versions : {};
-        const vers = Array.isArray(groups.macos) ? groups.macos : [];
-        const latest = vers.length ? String((vers[0] && vers[0].version) || '') : String((app && app.version) || '');
-        const current = appVersion();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        return res.end(JSON.stringify({ ok: true, current, latest, newer: !!latest && latest !== current, url: 'http://www.jianqingteng.com/qingtengfang/app/caiye?ch=caiye' }));
+        if (!apps) throw new Error('版本服务器返回了无法解析的内容');
+        const app = (Array.isArray(apps.apps) ? apps.apps : []).find(a => a && a.slug === 'caiye');
+        if (!app) throw new Error('版本清单里没有裁页入画');
+        const versions = app.versions;
+        let cand = null;
+        if (versions && !Array.isArray(versions) && typeof versions === 'object') {
+          const g = versions[platform];
+          if (Array.isArray(g)) cand = g[0] || null;
+          else if (g && typeof g === 'object') cand = g;
+        }
+        // 兼容 versions 是数组（多平台混合）的结构：按 platform 过滤后取 semver 最大
+        if (!cand && Array.isArray(versions)) {
+          const list = versions.filter(v => v && (!v.platform || String(v.platform) === platform));
+          for (const v of list) if (!cand || compareSemver(v.version, cand.version) > 0) cand = v;
+        }
+        if (!cand) cand = { version: app.version || '' };
+        const latest = String(cand.version || '');
+        if (!latest) throw new Error('版本清单里没有当前平台的版本号');
+        const newer = compareSemver(latest, current) > 0;
+        let url = String(cand.url || '');
+        if (url[0] === '/') url = 'https://www.jianqingteng.com' + url;
+        if (!url) url = `${base}/app/caiye?c=${platform === 'windows' ? 'caiye-win' : 'caiye-mac'}`;
+        // 兼容旧版清单（url 不带平台参数）：下载路由要求 platform，缺省时按当前平台补上
+        try {
+          const u = new URL(url);
+          if (u.pathname.includes('/download/') && !u.searchParams.has('platform')) {
+            u.searchParams.set('platform', platform);
+            url = u.href;
+          }
+        } catch { /* 非法 URL 按原样返回，打开时再校验 */ }
+        return send(res, 200, {
+          ok: true, current, latest, newer, platform, url,
+          date: cand.date || null,
+          size: cand.size ?? null,
+          sha256: cand.sha256 || null,
+          notes: cand.notes || cand.changelog || '',
+          minSystem: cand.minSystem || cand.min_os || '',
+          checkedAt: new Date().toISOString(),
+        });
       } catch (e) {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        return res.end(JSON.stringify({ ok: false, error: String((e && e.message) || e) }));
+        const msg = (e && e.name === 'AbortError') ? '检查更新超时' : String((e && e.message) || e);
+        return send(res, 200, { ok: false, current, latest: '', newer: false, platform, error: msg, checkedAt: new Date().toISOString() });
       }
     }
 
     if (req.method === 'GET' && path === '/api/config') {
       const c = loadConfig();
       const mask = k => (k ? '••••' + String(k).slice(-4) : '');
+      const am = activeModel(c);
+      const { apiKey: _rawKey, ...rest } = c; // 明文 apiKey 绝不展开
       return send(res, 200, {
-        ...c,
+        ...rest,
         version: appVersion() || c.version || '',
         // 前端拿到的 models 里 Key 一律打码，明文永不出本机
         models: (c.models || []).map(m => ({ ...m, key: mask(m.key), hasKey: !!m.key })),
-        base: c.apiBase || c.base || '',
+        base: am.base || c.apiBase || c.base || '',
         apiKey: mask(c.apiKey),
-        hasKey: !!c.apiKey,
+        hasKey: !!am.key,
         outDir: OUT,
       });
     }
@@ -3652,6 +4254,15 @@ const server = http.createServer(async (req, res) => {
           const m = raw || {};
           const id = String(m.id || '').trim() || ('m-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
           const old = before.get(id);
+          const newBase = String(m.base || '').trim();
+          if (newBase && !/^https?:\/\//i.test(newBase)) {
+            return send(res, 400, { ok: false, error: '接口地址必须以 http:// 或 https:// 开头' });
+          }
+          const givenNewKey = typeof m.key === 'string' && m.key && !m.key.startsWith('••••');
+          // 改了 base 但没重新填 Key：拒绝保存，避免把旧 Key 静默带给新接口地址
+          if (old && old.base && newBase !== old.base && !givenNewKey) {
+            return send(res, 400, { ok: false, error: '更换了接口地址，需要重新填写这套模型的 Key' });
+          }
           // key 完全没给（undefined）= 「这行没动过」，沿用旧的；
           // 给了打码串也一样沿用；只有明文才覆盖。
           let key = typeof m.key === 'string' ? m.key : (old?.key || '');
@@ -3660,7 +4271,7 @@ const server = http.createServer(async (req, res) => {
             id,
             name: String(m.name || '').trim() || '未命名',
             provider: String(m.provider || 'custom'),
-            base: String(m.base || '').trim(),
+            base: newBase,
             model: String(m.model || '').trim(),
             key,
           });
@@ -3673,7 +4284,19 @@ const server = http.createServer(async (req, res) => {
         if (a) { merge.apiBase = a.base; merge.apiKey = a.key; merge.model = a.model; }
       } else {
         if (body.apiKey && String(body.apiKey).startsWith('••••')) delete body.apiKey;
-        if (typeof body.apiBase === 'string') merge.apiBase = body.apiBase;
+        if (typeof body.apiBase === 'string') {
+          if (!body.apiBase.trim() && body.apiBase !== cfg.apiBase) {
+            // 允许清空？不允许：空地址会让所有请求失败，明确提示
+            return send(res, 400, { ok: false, error: '接口地址不能为空' });
+          }
+          if (!/^https?:\/\//i.test(body.apiBase.trim()) && body.apiBase.trim()) {
+            return send(res, 400, { ok: false, error: '接口地址必须以 http:// 或 https:// 开头' });
+          }
+          if (body.apiBase.trim() !== String(cfg.apiBase || '').trim() && !(typeof body.apiKey === 'string' && body.apiKey && !body.apiKey.startsWith('••••'))) {
+            return send(res, 400, { ok: false, error: '更换了接口地址，需要重新填写 Key' });
+          }
+          merge.apiBase = body.apiBase.trim();
+        }
         if (typeof body.apiKey === 'string') merge.apiKey = body.apiKey;
         if (typeof body.model === 'string') merge.model = body.model;
         // 只切换「正在用哪个模型」时前端只传 activeModelId（不带整表）：
@@ -3719,12 +4342,16 @@ const server = http.createServer(async (req, res) => {
       const am = activeModel(c);
       return send(res, 200, { ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9 });
     }
-    // 用户要能「显示」自己填过的 Key（本地客户端，明文只走回环口）
+    // 本地接口不再回显明文 Key（防止本机其他页面/脚本读取）。只告诉前端是否已配置与掩码。
     if (req.method === 'POST' && path === '/api/model-key') {
       const body = await readBody(req);
       const id = String(body.id || '');
       const m = (loadConfig().models || []).find(x => x.id === id);
-      return send(res, 200, { ok: true, key: m?.key || '' });
+      const k = m && m.key ? String(m.key) : '';
+      return send(res, 200, {
+        ok: true, hasKey: !!k, key: k ? '••••' + k.slice(-4) : '',
+        message: '出于安全考虑不回显明文 Key；直接输入新 Key 即可覆盖。',
+      });
     }
     if (req.method === 'POST' && path === '/api/test-model') {
       const body = await readBody(req);
@@ -3808,9 +4435,9 @@ const server = http.createServer(async (req, res) => {
         const _targetRpVersion = Number(body.rpVersion) === 9 ? 9 : Number(body.rpVersion) === 11 ? 11 : (Number(_cfgForNative.rpVersion) === 9 ? 9 : 11);
         const _nw = _cfgForNative.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
         // nativeWidgets.panels：把标签页的互斥 show/hide 折叠成动态面板状态（仅 11 产物）。
-        // 默认 off，9 产物永远走旧方案，行为不变。
+        // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         // nativeWidgets.repeaters：把表格物化成原生 Repeater（11 的中继器，行模板 + DataSet 可批量编辑）。
-        // 默认 off，9 产物永远走旧方案，行为不变。
+        // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         const nativeWidgetsOpt = _targetRpVersion === 11
           ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters }
           : null;
@@ -4087,7 +4714,7 @@ const server = http.createServer(async (req, res) => {
           mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
           repaired: (h.repairs || []).length, tried: h.tried || [], verify: h.verify || null, repairs: h.repairs || [],
           coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
-          design: h.spec ? designRow(h.spec) : null,
+          design: h.spec ? designRow(h.spec) : null, visual: h.visual || null,
         });
       }
 
@@ -4115,7 +4742,7 @@ const server = http.createServer(async (req, res) => {
           mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
           repaired: (h.repairs || []).length, tried: h.tried || [],
           coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
-          design: h.spec ? designRow(h.spec) : null,
+          design: h.spec ? designRow(h.spec) : null, visual: h.visual || null,
         });
       }
       const built = h.built || await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''), body.rpVersion);
@@ -4135,9 +4762,9 @@ const server = http.createServer(async (req, res) => {
         ...built, htmlName: relName, elapsedMs: Date.now() - t0,
         mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
         repaired: (h.repairs || []).length, tried: h.tried || [],
-        verify: h.verify ? { ok: h.verify.ok, accepted: h.verify.accepted } : null,
+        verify: h.verify ? { ok: h.verify.ok, accepted: h.verify.accepted, soft: h.verify.soft || [], visual: h.verify.visual || null } : null,
         coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
-        design: h.spec ? designRow(h.spec) : null,
+        design: h.spec ? designRow(h.spec) : null, visual: h.visual || null,
       });
     }
     /* 生成前预览设计设定：抽需求 + 规划，只回清单与规格/令牌，不渲染、不转换 */
@@ -4292,26 +4919,42 @@ const server = http.createServer(async (req, res) => {
         seen.add(k); rows.push(x);
       }
       const failed = rows.filter(r => r.state === 'fail').length;
+      const ch = IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux');
+      const site = `https://www.jianqingteng.com/qingtengfang/app/caiye?c=${ch}`;
       return send(res, 200, {
+        app: '裁页入画',
         version: appVersion() || APP_VERSION,
+        buildTime: BUILD_TIME,
+        platform: process.platform,
+        platformLabel: IS_WIN ? 'Windows' : (IS_MAC ? 'macOS' : 'Linux'),
+        arch: process.arch,
+        node: process.version,
         electron: false,
         outDir: OUT,
+        dataDir: DATA_DIR,
         total: rows.length,
         done: rows.length - failed,
         failed,
         since: rows.length ? rows[rows.length - 1].time : null,
+        site,
+        changelog: site,
+        releases: 'https://github.com/GinKingteng/caiye-releases/releases',
+        feedback: 'https://github.com/GinKingteng/caiye-releases/issues',
       });
     }
     if (req.method === 'GET' && path === '/api/logs') {
       const u = new URL(req.url, 'http://x');
       const limit = Math.min(200, Number(u.searchParams.get('limit') || 80) || 80);
       const h = queryHistory({ page: 1, size: 100000 });
-      const rows = (h.items || []).slice(0, limit).map(r => ({
-        time: r.time, kind: r.kind, title: r.title || r.rpName || '',
-        seconds: r.seconds, state: r.state || 'done',
-        pages: r.pages, rpBytes: r.rpBytes, error: r.error || null,
-      }));
-      return send(res, 200, { version: APP_VERSION, items: rows });
+      const rows = (h.items || []).slice(0, limit).map(r => {
+        const st = String(r.state || (r.error ? 'fail' : 'done'));
+        return {
+          time: r.time, kind: r.kind, title: r.title || r.rpName || '',
+          seconds: r.seconds, state: st, status: st,
+          pages: r.pages, rpBytes: r.rpBytes, error: r.error || null,
+        };
+      });
+      return send(res, 200, { version: appVersion() || APP_VERSION, items: rows });
     }
     if (req.method === 'GET' && path === '/api/doctor') {
       const cfg = loadConfig();

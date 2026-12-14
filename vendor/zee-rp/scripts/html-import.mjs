@@ -1018,6 +1018,9 @@ async function extractInBrowserDom() {
     // layout.py 的 _TABLE_GROUP_NAME_RE 命中后提升为原生编组，Axure 图层面板里就能读到
     // 「导航 1 / 侧边栏 1 / 页头 1 / 主内容 1 / 表单 1 / 列表 1」。
     const SEMANTIC_SEQ = Object.create(null);
+    // 语义化假控件识别记录（样式画出来的输入框/下拉/按钮/开关）：写进采集 summary 供审计，
+    // 不进 RP/1 属性（白名单会拒绝未知字段），节点类型本身（input/combobox/checkbox/button）就是语义。
+    const semanticWidgets = [];
     const semanticOf = el => {
       const tag = (el.tagName || '').toUpperCase();
       const role = (el.getAttribute('role') || '').toLowerCase();
@@ -1415,7 +1418,14 @@ async function extractInBrowserDom() {
           fontSize,
         };
       }
-      if (tag === 'BUTTON' || el.getAttribute('role') === 'button' || (tag === 'A' && onlyInlineChildren(el))) {
+      // 样式画出来的「假按钮」：DIV/SPAN + 圆角/底色/边框 + cursor:pointer + 内联 onclick，
+      // 缺一不认（无 onclick 的 chip/标签、无圆角的色块都保持原样，避免吞掉可编辑文字）。
+      const fakeBtn = (tag === 'DIV' || tag === 'SPAN') && !el.getAttribute('role')
+        && cs.cursor === 'pointer' && el.hasAttribute('onclick')
+        && radius !== undefined && radius >= 4 && (fill || borders.stroke)
+        && w >= 40 && h >= 24 && h <= 64 && onlyInlineChildren(el)
+        && !el.closest('button,a,label');
+      if (tag === 'BUTTON' || el.getAttribute('role') === 'button' || (tag === 'A' && onlyInlineChildren(el)) || fakeBtn) {
         const lt = labelText(el, fontSize, cs);
         // 纯图标按钮（🔄 🔔 …）：画成图片贴回原位，不要留一个「按钮」字样
         if (lt.iconOnly && STRIP_EMOJI) {
@@ -1435,6 +1445,7 @@ async function extractInBrowserDom() {
           };
         }
         if (txt || el.children.length === 0) {
+          if (fakeBtn) semanticWidgets.push({ kind: 'button', via: 'visual-button', tag, domId: base.domId || null, text: txt, x: base.absX, y: base.absY, w: base.w, h: base.h });
           return {
             ...base,
             kind: 'button',
@@ -1462,6 +1473,123 @@ async function extractInBrowserDom() {
             text,
             ...(itype === 'radio' && ci.name ? { group: ci.name } : {}),
             ...(ci.disabled ? { disabled: true } : {}),
+            ...(color ? { color } : {}),
+            fontSize,
+          };
+        }
+      }
+      // ── 语义化「样式假控件」识别：可编辑性升级 ──
+      // 只处理 DIV/SPAN/P 叶子：真 INPUT/SELECT/TEXTAREA/BUTTON 已在上面处理。
+      // 每类都要显式语义（role/contenteditable）或强视觉门槛，宁可漏认（保持原样），
+      // 不能误认——误认会把原本可编辑的文字/容器吞进一个原生控件里。
+      if ((tag === 'DIV' || tag === 'SPAN' || tag === 'P') && !el.closest('button,a')) {
+        const role2 = (el.getAttribute('role') || '').toLowerCase();
+        const edAttr = el.getAttribute('contenteditable');
+        const selfEditable = edAttr !== null && (edAttr === '' || /^(true|plaintext-only)$/i.test(edAttr));
+        const interactiveDesc = el.querySelector('input,textarea,select,option,button,a,[role="button"],[role="option"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="switch"],[role="combobox"],[role="textbox"]');
+        const leafOk = !interactiveDesc && Array.from(el.querySelectorAll('*')).every(d => {
+          const t = d.tagName;
+          return INLINE_TEXT_ONLY.has(t) || t === 'SVG' || t === 'PATH' || t === 'CIRCLE' || t === 'RECT' || t === 'LINE' || t === 'POLYLINE' || t === 'POLYGON' || t === 'IMG' || t === 'PICTURE';
+        });
+        const hasBorder = !!borders.stroke;
+        // 完整四边框才算「框」：只有底边线的（如侧栏品牌区、选项卡标题）不是输入框，
+        // 且无底色时文字对比度按白底估算会把深底白字误判成浅灰占位文字。
+        const fullBorder = hasBorder && !borders.borderSides;
+        const hasFill = !!fill;
+        const pointer = cs.cursor === 'pointer';
+        const ariaDisabled = el.getAttribute('aria-disabled') === 'true';
+        const lt = leafOk ? labelText(el, fontSize, cs) : null;
+        const txt = lt ? lt.text.replace(/\s+/g, ' ').trim() : '';
+        const stripArrow = s => s.replace(/[▾▼⌄▽⌃⌵▴∨]/g, '').replace(/\s+/g, ' ').trim();
+        // 原生表单控件的属性白名单（rplang FORM_STYLE）不含 shadow/gradient/opacity/borderSides，
+        // 假控件是从 DIV 视觉元素转来的，必须把这些不支持的样式键剔掉，否则编译报 E_PROPERTY。
+        const formBase = (() => {
+          const { shadow: _sh, shadows: _shs, gradient: _gr, opacity: _op, borderSides: _bs, ...rest } = base;
+          return rest;
+        })();
+        const estTextW = s => Array.from(String(s || '')).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? fontSize * 1.15 : fontSize * 0.65), 0);
+        const hexRgb = h => {
+          const m = /^#?([0-9a-f]{6})$/i.exec(String(h || ''));
+          if (!m) return null;
+          const n = parseInt(m[1], 16);
+          return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+        };
+        const relLum = rgb => {
+          const a = rgb.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+          return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+        };
+        const contrastOn = (fg, bg) => {
+          const a = hexRgb(fg), b = hexRgb(bg);
+          if (!a || !b) return 21;
+          const l1 = relLum(a), l2 = relLum(b);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+        const sem = (kind, via, text) => semanticWidgets.push({ kind, via, tag, domId: base.domId || null, text: text || '', x: base.absX, y: base.absY, w: base.w, h: base.h });
+
+        // ① 开关：显式 role=switch → 原生 Checkbox（文本取 aria-label，否则「开关」）
+        if (role2 === 'switch' && leafOk) {
+          const labelAttr = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+          const t = (labelAttr || (txt && txt.length <= 20 && !/^[开关]$/.test(txt) ? txt : '') || '开关').slice(0, 60);
+          const checked = el.getAttribute('aria-checked') === 'true' || el.hasAttribute('checked');
+          sem('checkbox', 'role=switch', t);
+          return {
+            ...formBase,
+            w: Math.max(base.w, Math.ceil(estTextW(t) + 32), 48),
+            h: Math.max(base.h, 24),
+            kind: 'checkbox', text: t, checked,
+            ...(ariaDisabled ? { disabled: true } : {}),
+            ...(color ? { color } : {}),
+            fontSize,
+          };
+        }
+
+        // ② 假下拉：显式 role=combobox，或无 role 但「边框+底色+箭头/aria-haspopup+非指针+宽高比」
+        // 视觉下拉要求较高（保守）：h 26~60、w>=100 且 w>=2.5h、单行文本 <=40 字、光标非 pointer。
+        const arrowGlyph = /[▾▼⌄▽⌃⌵▴∨]/.test(txt);
+        const arrowIcon = !!el.querySelector('svg,img');
+        const haspopup = ['listbox', 'menu', 'true'].includes((el.getAttribute('aria-haspopup') || '').toLowerCase());
+        const visualCombo = role2 === '' && leafOk && fullBorder && hasFill && !pointer && (arrowGlyph || arrowIcon || haspopup)
+          && w >= 100 && h >= 26 && h <= 60 && w >= 2.5 * h
+          && lt.rows <= 1 && stripArrow(txt).length <= 40 && !el.closest('label');
+        if (leafOk && (role2 === 'combobox' || visualCombo)) {
+          const curVal = stripArrow(txt) || (el.getAttribute('aria-label') || '').trim() || '';
+          sem('combobox', role2 === 'combobox' ? 'role=combobox' : 'visual-select', curVal);
+          return {
+            ...formBase,
+            kind: 'combobox',
+            options: [curVal || '选项1'],
+            selectedIndex: 0,
+            ...(ariaDisabled ? { disabled: true } : {}),
+            ...(color ? { color } : {}),
+            fontSize,
+          };
+        }
+
+        // ③ 假输入框：
+        //   显式：role=textbox/searchbox、contenteditable
+        //   视觉单行：边框或底色 + 非指针 + 宽高比>=2.5 + 单行短文本 + (placeholder 属性 或 浅灰占位色对比<3)
+        //   视觉多行（模拟 textarea）：边框+底色 + 非指针 + h 72~200 + w>=200 且 w>=2.5h + 单行短文本
+        const phAttr = (el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || '').trim();
+        const visualInput1 = leafOk && !role2 && !selfEditable && (fullBorder || hasFill) && !pointer && !el.hasAttribute('onclick')
+          && !el.closest('label') && h >= 24 && h <= 60 && w >= 100 && w >= 2.5 * h && lt.rows <= 1
+          && (phAttr ? txt.length <= 60 : (txt.length >= 1 && txt.length <= 60))
+          && (!!phAttr || contrastOn(color || '#000000', hasFill ? fill : '#FFFFFF') < 3.0);
+        const visualInputMulti = leafOk && !role2 && !selfEditable && fullBorder && hasFill && !pointer && !el.hasAttribute('onclick')
+          && !el.closest('label') && h >= 72 && h <= 200 && w >= 200 && w >= 2.5 * h && lt.rows === 1
+          && txt.length >= 1 && txt.length <= 200;
+        if (leafOk && (role2 === 'textbox' || role2 === 'searchbox' || selfEditable || visualInput1 || visualInputMulti)) {
+          const multiline = visualInputMulti || h > 60 || lt.rows > 1;
+          const explicitText = role2 === 'textbox' || role2 === 'searchbox' || selfEditable;
+          const grayHint = visualInput1 && !phAttr;
+          const value = explicitText ? (txt || '') : (visualInputMulti ? (txt || '') : (grayHint ? '' : txt));
+          const placeholder = phAttr || (grayHint ? txt : '');
+          sem('input', role2 === 'textbox' ? 'role=textbox' : role2 === 'searchbox' ? 'role=searchbox' : selfEditable ? 'contenteditable' : visualInputMulti ? 'visual-textarea' : 'visual-input', value || placeholder);
+          return {
+            ...formBase,
+            kind: 'input',
+            ...(multiline ? { multiline: true } : {}),
+            value, placeholder,
+            ...(ariaDisabled ? { disabled: true } : {}),
             ...(color ? { color } : {}),
             fontSize,
           };
@@ -2130,6 +2258,7 @@ async function extractInBrowserDom() {
       behaviors,
       interactions: ixInteractions,
       interactionsSkipped: ixSkipped,
+      semanticWidgets,
       nativeTables: nativeTableModels,
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
@@ -3165,6 +3294,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       assets: state.savedAssets,
       summary: {
         behaviorReport, interactionReport, interactionsSkipped: extracted.interactionsSkipped || [], fitCanvas,
+        semanticWidgets: Array.isArray(extracted.semanticWidgets) ? extracted.semanticWidgets : [],
         url: localHtmlPath ? basename(localHtmlPath) : targetUrl,
         title: extracted.title || null,
         pageW,

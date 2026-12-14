@@ -1610,11 +1610,24 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 and txt is not None
                 and str(txt) != ""
             ):
-                pad_in = 16 if (fill_h or stroke_h) else 0
+                # 用净文字宽（measure_text 带 +8 防裁切余量，只给绘制用，不能参与
+                # 「放不下就缩字号」的判定——那会把本已放得下的 tag 文本误缩一号，
+                # 例如 visual-gradient 的「贴图资源」70 宽含 10px 左右内边距，净宽
+                # 48 + 20 = 68 ≤ 70 无需缩，误缩后字变 11px 反而触发折行）。
+                if fill_h or stroke_h:
+                    if isinstance(node.get("textPaddingX"), (int, float)):
+                        pad_in = int(node.get("textPaddingX")) * 2
+                    elif isinstance(node.get("textPaddingLeft"), (int, float)) and isinstance(node.get("textPaddingRight"), (int, float)):
+                        pad_in = int(node.get("textPaddingLeft")) + int(node.get("textPaddingRight"))
+                    else:
+                        pad_in = 16
+                else:
+                    pad_in = 0
                 tw0, th0 = measure_text(txt, fsz, fwt)
-                if nh >= th0 and nw < tw0 + pad_in <= int(nw * 1.15) + 4:
+                tw0_net = max(1, tw0 - 8)
+                if nh >= th0 and nw < tw0_net + pad_in <= int(nw * 1.15) + 4:
                     for cand_fsz in reversed([t for t in FONT_SIZE_TOKENS if 10 <= t < fsz]):
-                        if measure_text(txt, cand_fsz, fwt)[0] + pad_in <= nw:
+                        if max(1, measure_text(txt, cand_fsz, fwt)[0] - 8) + pad_in <= nw:
                             fsz = cand_fsz
                             break
             rad = node.get("radius", 0)

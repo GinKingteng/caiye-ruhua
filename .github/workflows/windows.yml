@@ -49,6 +49,7 @@ jobs:
           PORT: '7788'
           PROTO_OUT: ${{ runner.temp }}\out
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          PROTO_API_TOKEN: ci-token-smoke
         run: |
           New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
           $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
@@ -59,7 +60,8 @@ jobs:
             for ($i = 0; $i -lt 60; $i++) {
               Start-Sleep -Seconds 1
               try {
-                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/about' -TimeoutSec 2 -UseBasicParsing
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/about' -TimeoutSec 2 -UseBasicParsing `
+                  -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
                 if ($r.StatusCode -eq 200) { Write-Host "about: $($r.Content)"; $ok = $true; break }
               } catch { }
             }
@@ -73,7 +75,8 @@ jobs:
             $html = Get-Content scripts/ci-sample.html -Raw
             $body = @{ html = $html; name = 'ci-sample.html' } | ConvertTo-Json -Depth 4
             $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post `
-              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
             Write-Host "import: $($resp.Content)"
             $j = $resp.Content | ConvertFrom-Json
             if (-not $j.ok) { throw '转换失败' }
@@ -86,7 +89,8 @@ jobs:
             Write-Host "元件数 $($j.source.nodes) / 页数 $($j.source.pages) / 耗时 $($j.elapsedMs)ms"
 
             # --- 结构重绘接口 ---
-            $tree = Invoke-WebRequest -Uri "http://127.0.0.1:7788/api/tree?name=$($j.htmlName)" -TimeoutSec 60 -UseBasicParsing
+            $tree = Invoke-WebRequest -Uri "http://127.0.0.1:7788/api/tree?name=$($j.htmlName)" -TimeoutSec 60 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
             $t = $tree.Content | ConvertFrom-Json
             Write-Host "tree: frames=$($t.frames.Count)"
             if (-not $t.ok) { throw '结构重绘接口失败' }
@@ -162,6 +166,8 @@ jobs:
           $env:PROTO_OUT = Join-Path $env:RUNNER_TEMP 'out-bundled'
           $env:PROTO_DATA = Join-Path $env:RUNNER_TEMP 'data-bundled'
           $env:ZEE_PYTHON = Join-Path $stage 'pyenv/python/python.exe'
+          # server 除了 /api/health 外都要令牌；CI 直接设固定令牌并通过请求头带上
+          $env:PROTO_API_TOKEN = 'ci-token-package'
 
           # 外壳替身：一个隐藏的 Electron 窗口，暴露 CDP。转换链路连它，包里就没有第二个浏览器。
           $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'
@@ -198,7 +204,8 @@ jobs:
             for ($i = 0; $i -lt 90; $i++) {
               Start-Sleep -Seconds 1
               try {
-                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/doctor' -TimeoutSec 5 -UseBasicParsing
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/doctor' -TimeoutSec 5 -UseBasicParsing `
+                  -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
                 if ($r.StatusCode -eq 200) { Write-Host "doctor: $($r.Content.Substring(0, [Math]::Min(600, $r.Content.Length)))"; $ok = $true; break }
               } catch { }
             }
@@ -211,7 +218,8 @@ jobs:
             $html = Get-Content scripts/ci-sample.html -Raw
             $body = @{ html = $html; name = 'ci-bundled.html' } | ConvertTo-Json -Depth 4
             $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/import-html' -Method Post `
-              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
             $j = $resp.Content | ConvertFrom-Json
             if (-not $j.ok) { throw "随包运行时转换失败: $($resp.Content)" }
             if (-not (Test-Path $j.rpPath)) { throw "rp 不存在: $($j.rpPath)" }
@@ -220,7 +228,8 @@ jobs:
             if ($head -ne 'acef0900' -and $head -ne 'acef0b00') { throw "rp 文件头不对: $head" }
             Write-Host "随包运行时 OK：元件 $($j.source.nodes) / 页数 $($j.source.pages) / $($j.elapsedMs)ms"
 
-            $r29 = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/about' -UseBasicParsing
+            $r29 = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/about' -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
             Write-Host "about: $($r29.Content)"
           } finally {
             Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue

@@ -357,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     /// 异步探测，绝不阻塞主线程
     func checkOnce() {
         pollCount += 1
-        var req = URLRequest(url: URL(string: "\(kBase)/api/doctor")!)
+        var req = URLRequest(url: URL(string: "\(kBase)/api/health")!)
         req.timeoutInterval = 1.5
         URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
             guard let self else { return }

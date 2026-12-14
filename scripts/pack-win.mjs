@@ -8,7 +8,7 @@
  * CAIYE_CDP_ENDPOINT 复用它那个隐藏窗口（见 vendor/zee-rp/studio/cdp.mjs）。
  *
  * 产物：
- *   build-win/stage/server        server.mjs / platform.mjs / rp1parse.mjs / public / vendor / prompt
+ *   build-win/stage/server        server.mjs / platform.mjs / rp1parse.mjs / public / vendor / prompt / scripts/visual-metrics.py
  *   build-win/stage/pyenv/python  CPython（剔除测试、tk、pip 等用不上的部分）
  *
  * 设计说明：
@@ -55,6 +55,7 @@ function copyTree(src, dst, filter) {
       copyTree(join(src, name), join(dst, name), filter);
     }
   } else if (st.isFile()) {
+    mkdirSync(dirname(dst), { recursive: true });
     copyFileSync(src, dst);
     bytes += st.size;
     files++;
@@ -62,7 +63,9 @@ function copyTree(src, dst, filter) {
 }
 
 // ---------- 1. 服务端 ----------
-const SERVER_ITEMS = ['server.mjs', 'platform.mjs', 'rp1parse.mjs', 'public', 'vendor', 'prompt', 'README.md'];
+// scripts/visual-metrics.py：AI 生成后的视觉对照指标（server.mjs 按 HERE/scripts/ 找它），
+// mac 包整目录 rsync 会自动带上，Windows 白名单漏了它就只能一直「视觉指标没算出来」。
+const SERVER_ITEMS = ['server.mjs', 'platform.mjs', 'rp1parse.mjs', 'public', 'vendor', 'prompt', 'scripts/visual-metrics.py', 'README.md'];
 function copyServer() {
   const dst = join(OUT, 'server');
   mkdirSync(dst, { recursive: true });
@@ -126,6 +129,12 @@ function verify() {
   ok = must(join(OUT, 'server', 'server.mjs'), '服务端入口') && ok;
   ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'studio', 'cdp.mjs'), 'CDP 模块') && ok;
   ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'scripts', 'proto.py'), 'Python 转换脚本') && ok;
+  ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'scripts', 'native-table.mjs'), '原生表格模块') && ok;
+  ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'scripts', 'native-repeater-table.mjs'), '中继器表格模块') && ok;
+  ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'templates', 'rp11-controls.rp'), '原生元件模板') && ok;
+  ok = must(join(OUT, 'server', 'scripts', 'visual-metrics.py'), '视觉指标脚本') && ok;
+  ok = must(join(OUT, 'server', 'prompt', 'system.md'), 'AI 提示词') && ok;
+  ok = must(join(OUT, 'server', 'prompt', 'spec.md'), 'AI 规格流水线提示词') && ok;
   ok = must(join(OUT, 'pyenv', 'python', 'python.exe'), '内置 Python') && ok;
   if (!ok) return false;
 

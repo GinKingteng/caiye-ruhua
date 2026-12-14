@@ -228,7 +228,7 @@ async function main() {
       const mod = await import(pathToFileURL(path.join(ROOT, 'vendor/zee-rp/scripts/rp-read.mjs')).href);
       const rp = mod.readRp(buf);
       const problems = [];
-      if (rp.version !== 9) problems.push('版本 ' + rp.version + '（期望 9）');
+      if (rp.version !== 9 && rp.version !== 11) problems.push('版本 ' + rp.version + '（期望 9 或 11）');
       if (rp.records.unparseable > 0) problems.push(rp.records.unparseable + ' 条记录解析失败');
       if (!rp.pages || rp.pages.length < 1) problems.push('没有页面');
       if (!rp.counts || !(rp.counts.widgets > 0)) problems.push('没有元件');
@@ -568,7 +568,7 @@ async function checkOutdirMigration() {
     const errBuf = [];
     child = spawn(process.execPath, [path.join(srv, 'server.mjs')], {
       cwd: srv,
-      env: { ...process.env, PROTO_OUT: out1, PORT: String(port) },
+      env: { ...process.env, PROTO_OUT: out1, PROTO_DATA: path.join(iso, 'data'), PROTO_API_TOKEN: 'check-tok', PORT: String(port) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', () => {});
@@ -577,7 +577,7 @@ async function checkOutdirMigration() {
     for (let i = 0; i < 60; i++) {
       if (child.exitCode !== null) break;
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/api/about`, { signal: AbortSignal.timeout(300) });
+        const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(300) });
         if (r.ok) { up = true; break; }
       } catch { /* 还没起来 */ }
       await sleep(100);
@@ -585,7 +585,7 @@ async function checkOutdirMigration() {
     if (!up) throw new Error('隔离实例没起来：' + errBuf.join('').slice(0, 200));
 
     const api = async (p, opts) => {
-      const r = await fetch(`http://127.0.0.1:${port}${p}`, { ...opts, signal: AbortSignal.timeout(20000) });
+      const r = await fetch(`http://127.0.0.1:${port}${p}`, { ...opts, headers: { ...(opts && opts.headers || {}), 'X-Caiye-Token': 'check-tok' }, signal: AbortSignal.timeout(20000) });
       return { status: r.status, data: JSON.parse(await r.text()) };
     };
     const problems = [];

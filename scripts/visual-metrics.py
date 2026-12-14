@@ -21,9 +21,13 @@ v1 拿 page_1.png 与 01-preview.png 比 —— 两张都是 Axure 渲染图，�
   · 差异率 = 两图逐像素 RGB 差的通道均值 / 255 × 100%，按 3×3 分块各自求均值，
     整体值是 9 块的平均（不是再对整图求一次 —— 保持与分块口径一致）。
   · 对齐（--align）：
-      content（默认）两图各自裁掉背景页边（左上角主色，tol=6），再统一到同一尺寸
-                  （高度取较小者，宽度取较小者居中裁）。预览图常是「内容包围盒 ×2」
-                  出的图，直接拉成 1440×900 会横向变形；内容对内容才比得动。
+      content（默认）两边统一到 1x 尺度后各自裁掉背景页边（左上角主色，tol=6），
+                  再裁到共同宽高（顶部对齐，高度不超过视口）。不缩放：都是 CSS 像素，
+                  缩放会把整页预览压扁到首屏高，造出巨大的伪差异（旧版就是这样）。
+                  源页截图是 1440×900 视口；预览 01-preview.png 是 2x 整页图，
+                  同目录有 1x 的 page_1.png 时优先用它比。
+                  若预览页宽与源截图同宽（整页宽=视口宽，如 1440），页边/背景已对齐，
+                  直接比首屏，不再裁 content box（裁窄条会把背景抹掉、放大错位）。
       viewport     两图都 cover 到视口尺寸（1440×900）。预览图正好是视口的整数倍
                   （如 2880×1800 = 2×）时这个口径最准。
   · 尺寸语义不一致时输出 previewScaled / sizeMismatch，不把差异当成纯视觉差距。
@@ -135,14 +139,24 @@ def shot_page(html, out, viewport):
 
 
 def content_box(im, tol=6, min_frac=0.02):
-    """找与左上角背景色不同的像素范围；整幅纯色就返回整幅。
+    """找与页面背景色不同的像素范围；整幅纯色就返回整幅。
 
     两张图必须用同一套判定、各自裁，否则一边裁一边不裁，缩放因子不同，
     内容会被放大错位 —— 差异里全是缩放伪影（实测 table-basic 1.3% → 2.8% 全来自此）。
     min_frac 只挡「只框到一两个噪点」的极端情况，不做「内容太少就不裁」的兜底。
+    背景色取图像四条边像素的众数：左上角像素可能落在横跨全宽的深色顶栏上，
+    拿它当背景会把顶栏当「背景」、内容框从顶栏文字开始（icon-vector 实测错位 12px）。
     """
     im = im.convert("RGB")
-    bg = im.getpixel((0, 0))
+    w, h = im.size
+    edge = []
+    for x in range(0, w, max(1, w // 64)):
+        edge.append(im.getpixel((x, 0)))
+        edge.append(im.getpixel((x, h - 1)))
+    for y in range(0, h, max(1, h // 64)):
+        edge.append(im.getpixel((0, y)))
+        edge.append(im.getpixel((w - 1, y)))
+    bg = max(set(edge), key=edge.count)
     diff = ImageChops.difference(im, Image.new("RGB", im.size, bg)).convert("L")
     mask = diff.point(lambda v: 255 if v > tol else 0)
     box = mask.getbbox()
@@ -164,6 +178,33 @@ def cover(im, size):
     return im.crop((left, top, left + tw, top + th))
 
 
+def register_shift(a, b, max_shift=6):
+    """在 ±max_shift 像素内找使 a 与 b 差异最小的整体平移 (dx, dy)。
+
+    意义：a(x, y) ≈ b(x+dx, y+dy)。在固定窗口内滑动比较（同一块区域），
+    避免大偏移「少比几行」把均值压低。返回 (mean, dx, dy)。
+    为什么需要：content_box 按与背景差 >6 找内容边界，源页的软阴影
+    （box-shadow 0 6px 20px rgba(15,23,42,.08)）会比卡片白底更早被框进来，
+    而预览页没有页边/阴影（页面=内容包），两个 crop 起点就差 4px ——
+    整个画面整体偏 4px，像素差异被放大成 3.4%（实测：对齐后仅 1.49%）。
+    只吸收 1-4px 的 crop 起点误差，不缩放、不重排、不改变尺寸。
+    """
+    w, h = a.size
+    if w <= 2 * max_shift + 16 or h <= 2 * max_shift + 16:
+        return None
+    x0, y0 = max_shift, max_shift
+    x1, y1 = w - max_shift, h - max_shift
+    pa = a.crop((x0, y0, x1, y1))
+    best = None
+    for dy in range(-max_shift, max_shift + 1):
+        for dx in range(-max_shift, max_shift + 1):
+            pb = b.crop((x0 + dx, y0 + dy, x1 + dx, y1 + dy))
+            m = sum(ImageStat.Stat(ImageChops.difference(pa, pb)).mean) / 3.0 / 255.0 * 100.0
+            if best is None or m < best[0]:
+                best = (m, dx, dy)
+    return best
+
+
 def align_pair(src, pv, viewport, mode):
     """把两张图对齐成同尺寸，返回 (src', pv', info)。"""
     w, h = viewport
@@ -173,26 +214,55 @@ def align_pair(src, pv, viewport, mode):
         info.update({"size": [w, h]})
         return a, b, info
 
-    # content：各自裁背景页边 → 高度取较小值 → 等比到同高 → 宽度取较小值居中裁
-    a, b = src.convert("RGB"), pv.convert("RGB")
+    # 同一页面宽（预览整页宽=源截图视口宽）：页边/背景已天然对齐，直接比首屏。
+    # 不再裁 content box —— 像 big.html 这种内容只占左侧窄条的页面，裁页边后
+    # 只剩 127×871 的文字列，任何 1px 纵向差异都被放大成整幅差异。
+    a0, b0 = src.convert("RGB"), pv.convert("RGB")
+    if a0.width == b0.width:
+        height = min(a0.height, b0.height, viewport[1])
+        width = a0.width
+        a = a0.crop((0, 0, width, height))
+        b = b0.crop((0, 0, width, height))
+        info["contentBox"] = {"src": [0, 0, width, height], "preview": [0, 0, width, height]}
+        info["size"] = [width, height]
+        info["sameWidth"] = True
+        return a, b, info
+
+    # content：各自裁背景页边 → 同尺度裁到共同宽高（顶部对齐，高度≤视口）
+    # 两边都已是 1x CSS 像素尺度，只裁不缩。旧版把高度取较小值后等比 resize，
+    # 会把整页预览图（如 2880×2608）压成 994×900，整页内容被纵向压缩 —— 伪差异。
+    a, b = a0, b0
     abox, bbox = content_box(a), content_box(b)
     info["contentBox"] = {"src": list(abox), "preview": list(bbox)}
     a, b = a.crop(abox), b.crop(bbox)
     # M7 只比首屏：长页面把整篇正文缩到同高会混入版面范围偏差（baseline-full 18% 就是这个原因），
     # 只取视口高度那一屏做像素比较，首屏以下内容不计入视觉差异。
     height = min(a.height, b.height, viewport[1])
-    scaled = []
-    for im in (a, b):
-        if im.height != height:
-            im = im.resize((max(1, round(im.width * height / im.height)), height), Image.BOX)
-        scaled.append(im)
-    width = min(scaled[0].width, scaled[1].width)
-    out = []
-    for im in scaled:
-        if im.width != width:
-            left = (im.width - width) // 2
-            im = im.crop((left, 0, left + width, height))
-        out.append(im)
+    width = min(a.width, b.width)
+    out = [im.crop((0, 0, width, height)) for im in (a, b)]
+    # 小范围整体平移配准：吸收 crop 起点的 1-4px 误差（不缩放、不改尺寸）
+    try:
+        before = sum(ImageStat.Stat(ImageChops.difference(out[0], out[1])).mean) / 3.0 / 255.0 * 100.0
+        reg = register_shift(out[0], out[1], 6)
+        if reg is not None:
+            rm, rdx, rdy = reg
+            if (rdx or rdy) and rm + 0.01 < before:
+                # a(x,y) ≈ b(x+dx, y+dy)：a 窗口起点 ax=max(0,-dx)、b 起点 bx=ax+dx
+                ax, ay = max(0, -rdx), max(0, -rdy)
+                bx, by = ax + rdx, ay + rdy
+                ok = (ax >= 0 and ay >= 0 and bx >= 0 and by >= 0
+                      and ax + width <= a.width and ay + height <= a.height
+                      and bx + width <= b.width and by + height <= b.height)
+                if ok:
+                    a = a.crop((ax, ay, ax + width, ay + height))
+                    b = b.crop((bx, by, bx + width, by + height))
+                    out = [a, b]
+                    info["registration"] = {
+                        "dx": rdx, "dy": rdy,
+                        "before": round(before, 1), "after": round(rm, 1),
+                    }
+    except Exception:
+        pass
     info["size"] = [width, height]
     return out[0], out[1], info
 
@@ -274,8 +344,24 @@ def main():
 
     try:
         src = Image.open(src_path)
+        src.load()
         pv = Image.open(pv_path)
-        src.load(), pv.load()
+        pv.load()
+        # 01-preview.png 是 2x 整页图（compiler.py 约定）；同目录的 page_1.png 是 1x 版。
+        # 源截图是 1440 视口（1x CSS 像素）时，优先用 1x 预览比，避免 2x 图缩放伪影。
+        preview_original = None
+        if os.path.basename(pv_path) == "01-preview.png" and src.width == viewport[0]:
+            cand = os.path.join(os.path.dirname(os.path.abspath(pv_path)), "page_1.png")
+            if os.path.isfile(cand):
+                try:
+                    p1 = Image.open(cand)
+                    p1.load()
+                    if abs(p1.width * 2 - pv.width) <= 2 and abs(p1.height * 2 - pv.height) <= 2:
+                        preview_original = {"path": pv_path, "size": [pv.width, pv.height]}
+                        pv = p1
+                        pv_path = cand
+                except Exception:
+                    preview_original = None
     except Exception as e:
         print(json.dumps({"ok": False, "error": f"图打不开：{e}"}, ensure_ascii=False))
         return 1
@@ -303,6 +389,8 @@ def main():
         "align": info,
         "visual": visual,
     }
+    if preview_original:
+        out["previewOriginal"] = preview_original
     if size_mismatch:
         out["note"] = ("预览图不是视口的整数倍（%s），多半是内容包围盒裁剪图；"
                        "差异里含版面范围偏差，只宜作同级对比" % ("×".join(map(str, pv_size))))

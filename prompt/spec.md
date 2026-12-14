@@ -120,7 +120,7 @@
 12. `name` ≤ 20 字；页面 `title` ≤ 30 字；`id` 用小写字母/数字/短横线。
 13. **styleRequest / designTokens 必需**：`styleRequest` 逐字保留用户风格原话（没有就空字符串）；`designTokens` 必须把它翻译成具体值——`theme`（light/dark）、`primary`、`bg`、`surface`、`text`、`muted`、`line`、`sidebarBg`（全部 `#RRGGBB`）、`radius`（数字，px）、`fontSize`（数字，px）、`density`（compact/normal/loose）、`nav`（left/top）、`sidebarWidth`（数字，px）、`cardCols`（数字）。用户说「深色/科技感/暗黑」就必须 `theme:"dark"` 且背景深、文字浅，**不允许 styleRequest 写深色而 designTokens 留默认浅色**。用户点名主色（绿/蓝/紫…）主色就必须是那个色相；点名 240px 就写 240；点名紧凑就 `density:"compact"`。
 14. **layout** 与 designTokens 的 `nav`/`sidebarWidth`/`cardCols` 保持一致；`nav:"top"` 时不要画左侧菜单，改画顶部横向菜单（`kind:"nav"`）。
-15. **interactions**：用户点名的交互逐条写（`modal` 弹窗 / `collapse` 折叠 / `tab` 标签切换 / `switch` 页面切换 / `filter` 筛选），`target` 指向对应区块 id，`desc` 用用户原话。页面里要有能承载它的组件（弹窗要有 `modal` 区块）。
+15. **interactions**：用户点名的交互逐条写（`modal` 弹窗 / `collapse` 折叠 / `tab` 标签切换 / `switch` 页面切换 / `filter` 筛选），`target` 指向对应区块 id，`desc` 用用户原话。页面里要有能承载它的组件（弹窗要有 `modal` 区块）。弹窗交互：页面里必须有一个按钮，文字与 `desc` 引号里的词或弹窗标题一致（如「新建订单」），渲染器会把它做成真实点击入口；弹窗的关闭按钮写「取消」或「关闭」。弹窗只实现显示/隐藏（Axure 里是 show/hide 交互），表单提交、字段校验、接口调用不实现，需要时在页面文案里写清楚。
 16. **copy**：用户用引号点名的文案逐条写进 `copy`，并把原文放进对应组件（`topbar.title`、区块 `title`、字段 `label`、`buttons`、`banner.text` 等）；`copy` 只是索引，页面上必须真的出现这段文字。
 17. **需求清单**：用户消息里会附一份「需求清单」（`proto/req/1`）。逐条消费，一条都不能丢：
    - 每个 `page` item → `pages` 里一页（菜单里列的每个独立页面都要单独成页）；

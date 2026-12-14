@@ -16,15 +16,17 @@
 | 内容 | 位置 |
 |---|---|
 | 转换产物（`.rp` 与预览图） | `%USERPROFILE%\Documents\青藤原型`（可以在设置里改） |
-| 配置（产物目录、模型 Key） | `%APPDATA%\裁页入画\config.json` |
-| 任务历史 | `%APPDATA%\裁页入画\history.json` |
+| 配置（产物目录、模型 Key） | `%LOCALAPPDATA%\裁页入画\config.json` |
+| 任务历史 | `%LOCALAPPDATA%\裁页入画\history.json` |
 | 运行日志 | `%APPDATA%\裁页入画\proto-studio.log` |
 
-配置和历史不放在安装目录里，所以程序目录可以随时替换升级，数据不会跟着丢。
+配置和历史不放在安装目录里（用 Local 而不是 Roaming，避免域环境同步到别的机器），
+所以程序目录可以随时替换升级，数据不会跟着丢。
 
 ## 卸载
 
-删掉程序目录，再删 `%APPDATA%\裁页入画`（后者含配置与历史，先确认不需要再删）。
+删掉程序目录，再删 `%LOCALAPPDATA%\裁页入画`（配置与历史）和 `%APPDATA%\裁页入画`
+（日志与自检文件）；后者先确认不需要再删。
 
 ## 已知限制
 
@@ -43,7 +45,7 @@
 .\裁页入画.exe --selftest
 ```
 
-结果写在 `%LOCALAPPDATA%\裁页入画\selftest.json`，同时会在同目录留一张 `selftest.png` 截图。
+结果写在 `%APPDATA%\裁页入画\selftest.json`，同时会在同目录留一张 `selftest.png` 截图。
 
 ## 从源码构建
 
