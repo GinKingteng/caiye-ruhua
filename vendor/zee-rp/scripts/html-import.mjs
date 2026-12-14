@@ -1521,7 +1521,11 @@ async function extractInBrowserDom() {
             pendingSpace = '';
             spans.push({ ...span, text: nextText });
           }
-          const largestFont = Math.max(fontSize, ...spans.map(span => span.fontSize));
+          // 大页面兜底：文本 run 可能上万条，Math.max(fontSize, ...spans.map(...)) 会把每个字号
+          // 当成一个函数实参压进同一次调用，参数一多 V8 直接 RangeError: Maximum call stack
+          // size exceeded（big.html 上就是这条链先炸的）。改成迭代取最大，结果完全一致。
+          let largestFont = fontSize;
+          for (const span of spans) { if (span.fontSize > largestFont) largestFont = span.fontSize; }
           // 剥过 emoji 的块按「视觉行数」定段落，别再被 emoji 撑高的行框骗成 paragraph
           // flex 容器里 range 的 ink 高度等于整行框（容易被图标撑高），只有视觉多行才算段落
           const isFlexLike = /flex|grid/.test(cs.display || '');
@@ -1554,6 +1558,8 @@ async function extractInBrowserDom() {
 
       const children = [];
       for (const ch of el.children) {
+        // 节点预算用完就收手：大页面有上万个兄弟节点，继续 await 只会空转到超时。
+        if (count >= MAX_NODES) break;
         const parsed = await walk(ch, depth + 1);
         if (Array.isArray(parsed)) children.push(...parsed.filter(Boolean));
         else if (parsed) children.push(parsed);
@@ -1578,13 +1584,29 @@ async function extractInBrowserDom() {
     };
 
     const bodyCs = getComputedStyle(document.body);
-    const content = [...document.body.children].filter(el => !SKIP.has(el.tagName)).map(el => el.getBoundingClientRect())
-      .filter(r => r.width > 0 && r.height > 0);
-    const contentBounds = content.length ? {
-      x: Math.min(...content.map(r => r.left)) + sx,
-      y: Math.min(...content.map(r => r.top)) + sy,
-      right: Math.max(...content.map(r => r.right)) + sx,
-      bottom: Math.max(...content.map(r => r.bottom)) + sy,
+    // 整页内容边界：逐元素迭代聚合，绝不把上千个矩形 spread 成一次调用的实参。
+    // 旧写法 Math.min(...content.map(r => r.left)) 在 big.html（14 万个 body 子元素）上
+    // 直接 RangeError: Maximum call stack size exceeded —— 不是递归深，是实参表太长。
+    // 节点数兜底：超过 MAX_BOUNDS_ELEMENTS 个可见顶层元素就不再继续量（多出的部分不影响
+    // 「内容大致边界」的用途，却会把 14 万次 getBoundingClientRect 全量跑一遍）。
+    const MAX_BOUNDS_ELEMENTS = 20000;
+    let boundsX = Infinity, boundsY = Infinity, boundsR = -Infinity, boundsB = -Infinity, boundsN = 0;
+    for (const el of document.body.children) {
+      if (boundsN >= MAX_BOUNDS_ELEMENTS) break;
+      if (SKIP.has(el.tagName)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) continue;
+      boundsN++;
+      if (r.left < boundsX) boundsX = r.left;
+      if (r.top < boundsY) boundsY = r.top;
+      if (r.right > boundsR) boundsR = r.right;
+      if (r.bottom > boundsB) boundsB = r.bottom;
+    }
+    const contentBounds = boundsN ? {
+      x: boundsX + sx,
+      y: boundsY + sy,
+      right: boundsR + sx,
+      bottom: boundsB + sy,
     } : null;
     const behaviors = [];
     for (const el of document.querySelectorAll('[onclick], [onchange], [oninput], [onsubmit], a[href]')) {
@@ -2114,8 +2136,17 @@ async function extractInBrowserDom() {
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
-          const cands = [document.body, document.documentElement,
-            ...document.querySelectorAll('div,main,section,header,aside,article')];
+          // 节点数兜底：大页面有 14 万个 div，逐个 getComputedStyle 会把采集卡死；
+          // 页面级背景板都在文档靠前的位置，取前 MAX_BG_CANDIDATES 个候选足够。
+          const MAX_BG_CANDIDATES = 8000;
+          const cands = [document.body, document.documentElement];
+          {
+            let n = 0;
+            for (const el of document.querySelectorAll('div,main,section,header,aside,article')) {
+              if (n >= MAX_BG_CANDIDATES) break;
+              cands.push(el); n++;
+            }
+          }
           const pathOf = (el) => {
             const parts = [];
             let cur = el;

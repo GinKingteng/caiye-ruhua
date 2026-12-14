@@ -98,6 +98,20 @@ function stageOf(id, key) {
   if (!s) return;
   j.step = s.step; j.label = s.label;
 }
+// 分块生成比单次生成慢得多，「第几步」解释不了「现在在画哪一块」：
+// 这里挂一句人话细节（如「生成 3/7：订单表格」），前端有就显示，没有就不显示。
+function jobDetail(id, text) {
+  const j = JOBS.get(id);
+  if (!j) return;
+  j.detail = String(text || '').slice(0, 60);
+}
+/* AI 生成是两级进度：外层五步流水线（pipe.step/pipe.total）+ 当前步内的细节（detail） */
+function jobPipe(id, step, total, detail) {
+  const j = JOBS.get(id);
+  if (!j) return;
+  j.pipe = { step, total: total || 5 };
+  if (detail) j.detail = String(detail).slice(0, 80);
+}
 function throwIfCanceled(id) {
   const j = JOBS.get(id);
   if (j && j.canceled) {
@@ -156,7 +170,7 @@ const DATA_DIR = (() => {
 const CONFIG_PATH = join(DATA_DIR, 'config.json');
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.14';
+const APP_VERSION = '0.9.0-beta.15';
 
 mkdirSync(OUT, { recursive: true });
 const HISTORY = join(DATA_DIR, 'history.json');
@@ -172,6 +186,31 @@ const DEFAULT_CONFIG = {
   activeModelId: '',
   python: process.platform === 'win32' ? 'python' : 'python3',
   maxRetry: 2,
+  // 分块生成（默认开）：先出「页面/语义区块」规划，再逐块画 HTML，最后组装。
+  // 关掉就回到原来的「一次写完整页」路径，行为与旧版完全一致。
+  aiChunked: true,
+  // 生成策略：spec = 模型只写规格 JSON、本地组件库渲染（行数不再受单次输出限制）；
+  // chunked = 规划后逐块画 HTML；single = 旧的一次写完整页；
+  // auto = 先 spec，规格失败或组件缺失再自动回退 chunked → single（默认）。
+  aiMode: 'auto',
+  // 规格模式的开关（默认开）。关掉等价于「不做规格渲染」，直接走分块 → 单次。
+  // 保留这个布尔是为了让老用户能一眼关掉：aiMode 是更细的三选一，aiSpecMode=false 优先。
+  aiSpecMode: true,
+  // 规格渲染没通过校验时，回炉修规格的轮数上限（只重生成失败组件，0 = 不修）。
+  aiSpecRepairRounds: 2,
+  // 单块保险上限：只用来防「模型一次吐太满被截断」，不是分块依据。
+  // 分块按语义区块切，块大小由规划决定；超过这个行数才要求模型精简。
+  aiBlockMaxLines: 600,
+  // 同时生成几块。模型没有并发限制时 2 最稳：总时长减半，又不至于被限流打回。
+  aiChunkConcurrency: 2,
+  // 需求优先（默认开）：先把用户原话抽成结构化需求清单（页面/区块/字段/数据/风格/布局/
+  // 交互/文案逐条），规划必须逐条消费，渲染后逐条核验覆盖率；未覆盖只回炉对应部分。
+  // 关掉等价于旧行为（模型自己理解需求），复杂需求容易漏项。
+  aiReqFirst: true,
+  // 覆盖率不达标时回炉修规格的轮数（0 = 只报告不修）。
+  aiReqRepairRounds: 3,
+  // 覆盖率核验是否再用模型自评一次（规则判定的补充；关掉只按规则判定）。
+  aiReqVerifyModel: true,
   // 生成哪个版本的 .rp：11 = Axure RP 11（当前主流），9 = Axure RP 9（老项目）。
   // 默认 11——生成 9 的包在 Axure 11 里打开后一编辑就报错（用户实测）。
   rpVersion: 11,
@@ -300,6 +339,26 @@ function effectivePython(cfg) {
 }
 
 /* ---------- 调 AI ---------- */
+// token 账本：按 jobId 累加接口返回的 usage（DeepSeek/OpenAI 兼容字段）。
+// 极限测试要「这次需求花掉多少 token」，所以每次调用都记，失败重试也记（花掉就是花掉了）。
+const AI_USAGE = new Map();
+function addUsage(jobId, u) {
+  if (!jobId || !u) return;
+  const k = String(jobId);
+  const cur = AI_USAGE.get(k) || { calls: 0, prompt: 0, completion: 0, cached: 0, total: 0 };
+  cur.calls += 1;
+  cur.prompt += Number(u.prompt_tokens) || 0;
+  cur.completion += Number(u.completion_tokens) || 0;
+  const cached = Number((u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || u.cached_tokens) || 0;
+  cur.cached += cached;
+  cur.total = cur.prompt + cur.completion;
+  AI_USAGE.set(k, cur);
+}
+function usageOf(jobId) {
+  if (!jobId) return null;
+  const u = AI_USAGE.get(String(jobId));
+  return u ? { ...u } : null;
+}
 async function callAI(cfg, messages, opts) {
   const am = activeModel(cfg);
   if (!am.key) throw new Error('还没配置 API Key，点右上角「设置」填入。');
@@ -315,15 +374,38 @@ async function callAI(cfg, messages, opts) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + am.key },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    let r;
+    try {
+      r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + am.key },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      // fetch 失败原来只报一句 "fetch failed"，用户看不出是断网、DNS 还是代理；
+      // undici 把真正的原因放在 cause 里，这里摊开写清楚。
+      const c = e && (e.cause || e);
+      const code = (c && (c.code || c.errno || c.name)) || '';
+      const extra = code && String(code) !== 'Error' ? '（' + code + '）' : '';
+      throw new Error('连不上 AI 接口：' + ((e && e.message) || 'fetch failed') + extra + '。检查网络、代理或接口地址。');
+    }
     const text = await r.text();
-    if (!r.ok) throw new Error(`AI 接口返回 ${r.status}：${text.slice(0, 400)}`);
+    if (!r.ok) {
+      const tail = text.slice(0, 300);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error('AI 接口拒绝了这把 Key（401/403）。请到右上角「设置」更新 API Key，或换一个模型后再试。原始响应：' + tail);
+      }
+      if (r.status === 429) {
+        throw new Error('AI 接口限流了（429）。稍等片刻再点生成，或换一个模型。原始响应：' + tail);
+      }
+      if (r.status === 400 && /model/i.test(tail)) {
+        throw new Error('模型名不被接口接受（400）。请在设置里确认模型名与接口地址是否匹配。原始响应：' + tail);
+      }
+      throw new Error(`AI 接口返回 ${r.status}：${tail}`);
+    }
     const json = JSON.parse(text);
+    if (json && json.usage) addUsage(o.jobId, json.usage);
     const choice = json?.choices?.[0];
     const content = choice?.message?.content;
     if (!content) {
@@ -340,6 +422,14 @@ async function callAI(cfg, messages, opts) {
       throw new Error('AI 没有返回内容。请点重试；如果反复这样，检查 Key 与模型名是否可用。');
     }
     if (choice.finish_reason === 'length') {
+      // 分块生成里「截断」是预期内的检查点：续写由上层自己控制节奏，
+      // 这里不要偷偷再翻倍重试一次，否则每块失败要多花一倍时间。
+      if (o.noStretch) {
+        const e0 = new Error('输出被截断，超出了模型一次能写完的量。');
+        e0.truncated = true;
+        e0.partial = content;
+        throw e0;
+      }
       if (!o._retriedLong) {
         // 这个需求不一定太大，可能只是这次把额度花在了思考上：加长重试一次再下结论
         return callAI(cfg, messages, { ...o, _retriedLong: true, maxTokens: 32768 });
@@ -750,8 +840,9 @@ async function generate(cfg, userPrompt) {
 /* ---------- 先生成 HTML，再由 HTML 转 Axure ---------- */
 const HTML_PROMPT = join(HERE, 'prompt', 'html.md');
 
-async function generateHtml(cfg, userPrompt) {
-  const jobId = randomUUID().slice(0, 8);
+async function generateHtmlSingle(cfg, userPrompt, hooks = {}) {
+  const jobId = hooks.jobId || randomUUID().slice(0, 8);
+  const t0 = Date.now();
   const system = readFileSync(HTML_PROMPT, 'utf8');
   const messages = [
     { role: 'system', content: system },
@@ -761,7 +852,7 @@ async function generateHtml(cfg, userPrompt) {
   for (let attempt = 0; attempt <= cfg.maxRetry; attempt++) {
     let raw;
     try {
-      raw = await callAI(cfg, messages, { noJson: true, maxTokens: 8192, temperature: 0.4 });
+      raw = await callAI(cfg, messages, { noJson: true, maxTokens: 8192, temperature: 0.4, jobId });
     } catch (e) {
       if (e.truncated) {
         lastError = e.message;
@@ -788,9 +879,2481 @@ async function generateHtml(cfg, userPrompt) {
     }
     const htmlPath = join(OUT, `page-${jobId}.html`);
     writeFileSync(htmlPath, html, 'utf8');
-    return { jobId, htmlPath, html, attempts: attempt + 1 };
+    // 结构校验：单次生成最容易被截断，缺 </html> 就是没画完，不能悄悄当成功
+    const warnings = [];
+    const structural = checkPrototypeHtml(html);
+    if (!structural.ok) {
+      warnings.push('单次生成的结构不完整（' + structural.problems.join('；') + '）：这不是完整页面，复杂需求请改用规格/分块模式');
+    }
+    // 覆盖率核验：单次模式只有 HTML 文本，只核文案/区块类需求，数量与设计类明说「未核验」
+    let coverage = null;
+    const req = hooks.req || loadReq(jobId);
+    if (req) {
+      try {
+        coverage = await checkCoverage(cfg, req, { name: '', pages: [] }, html, jobId, { htmlOnly: true });
+        if (!coverage.ok) {
+          warnings.push('需求覆盖率 ' + coverage.ratio + '%（' + coverage.covered + '/' + coverage.total + '）：未覆盖 ' + coverage.missing.map(x => x.id + ' ' + x.text).slice(0, 5).join('；'));
+        }
+        if (coverage.skipped) {
+          warnings.push('单次模式只核验文案/区块类需求：另有 ' + coverage.skipped + ' 条数量/设计/交互类需求未核验，页数与数据量无法保证');
+        }
+      } catch (e) {
+        warnings.push('覆盖率核验失败（' + ((e && e.message) || e) + '）');
+      }
+    }
+    return {
+      jobId, htmlPath, html, attempts: attempt + 1, warnings, coverage, req,
+      stats: { pages: 1, blocks: (html.match(/class="[^"]*block[^"]*"/g) || []).length, lines: html.split('\n').length, chars: html.length, usage: usageOf(jobId), ms: Date.now() - t0 },
+    };
   }
   throw new Error(lastError || '这次没生成出来。');
+}
+
+/* ============================================================
+ * AI 生成流水线
+ *
+ * 主路径「规格渲染」：模型只输出页面规格 JSON（页面/区块/组件+数据），
+ * 本地渲染器把规格渲染成单文件 HTML。表格 30 行只是数据长度，图表只是
+ * 数据点数组，尺寸/图标/配色全部由渲染器固化，不再消耗模型输出 token。
+ * 规格随任务落盘，改数据/改列后本地重渲染即可，不必重跑模型。
+ *
+ * 回退路径「分块 HTML」：规格生成失败或组件不在库里时，退回规划 + 逐块
+ * 生成 HTML 片段 + 程序组装（每块单独一次调用，可续写）。
+ *
+ * 兜底：两者都失败时走原来的单次 HTML 生成，行为与旧版一致。
+ * ============================================================ */
+
+const ECHARTS_CDN = 'https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js';
+const SPEC_MD = () => join(HERE, 'prompt', 'spec.md');
+const CHUNK_PLAN_MD = () => join(HERE, 'prompt', 'chunk-plan.md');
+const CHUNK_BLOCK_MD = () => join(HERE, 'prompt', 'chunk-block.md');
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function safeId(v, fallback) {
+  const s = String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  return (s || fallback || 'x').slice(0, 40);
+}
+function num(v, dflt) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : dflt;
+}
+
+/* ---------- 规格（proto/spec/1）归一化 ---------- */
+const SPEC_KINDS = ['sidebar', 'topbar', 'nav', 'tabs', 'filter', 'metrics', 'chart', 'table', 'form', 'list', 'text', 'banner', 'modal', 'footer'];
+const SPEC_COMPONENTS = ['sidebar', 'topbar', 'nav', 'tabs', 'form', 'metrics', 'card', 'chart', 'table', 'list', 'text', 'banner', 'button', 'modal'];
+// 规范里没写高度时按种类兜底，保证 1440×900 里放得下
+const SPEC_DEFAULT_H = {
+  sidebar: 900, topbar: 56, nav: 44, tabs: 44, filter: 88, metrics: 112,
+  chart: 280, table: 360, form: 320, list: 300, text: 80, banner: 120, modal: 460, footer: 48,
+};
+
+function normalizeComponent(c, kind) {
+  if (!c || typeof c !== 'object') return null;
+  const type = SPEC_COMPONENTS.includes(String(c.type)) ? String(c.type) : (kind === 'modal' ? 'modal' : 'text');
+  const base = { type, id: safeId(c.id || (type + '-' + Math.random().toString(36).slice(2, 6)), type) };
+  if (type === 'table') {
+    if (!Array.isArray(c.columns) || !c.columns.length) return null;
+    return {
+      ...base,
+      title: String(c.title || '').slice(0, 24),
+      columns: c.columns.slice(0, 10).map(col => ({
+        label: String(col && col.label || '').slice(0, 20),
+        width: String(col && col.width || ''),
+        align: ['left', 'center', 'right'].includes(col && col.align) ? col.align : 'left',
+      })),
+      rows: (Array.isArray(c.rows) ? c.rows : []).slice(0, 12).map(r => (Array.isArray(r) ? r.slice(0, 10) : [r])),
+      minRows: Math.max(0, Math.min(120, num(c.minRows, 0))),
+      statusMap: c.statusMap && typeof c.statusMap === 'object' ? c.statusMap : null,
+    };
+  }
+  if (type === 'chart') {
+    const cats = (Array.isArray(c.categories) ? c.categories : []).map(x => String(x)).slice(0, 16);
+    const series = (Array.isArray(c.series) ? c.series : []).slice(0, 4).map(s => ({
+      name: String(s && s.name || '').slice(0, 16),
+      data: (Array.isArray(s && s.data) ? s.data : []).map(x => num(x, 0)).slice(0, 16),
+    }));
+    if (!cats.length || !series.length) return null;
+    return { ...base, title: String(c.title || '').slice(0, 24), chart: ['line', 'bar', 'pie'].includes(c.chart) ? c.chart : 'line', categories: cats, series, colors: (Array.isArray(c.colors) ? c.colors : []).map(String).slice(0, 6) };
+  }
+  if (type === 'form' || type === 'modal') {
+    const fields = (Array.isArray(c.fields) ? c.fields : []).slice(0, 8).map(f => ({
+      label: String(f && f.label || '').slice(0, 16),
+      type: ['input', 'select', 'date', 'textarea'].includes(f && f.type) ? f.type : 'input',
+      placeholder: String(f && f.placeholder || '').slice(0, 24),
+      options: (Array.isArray(f && f.options) ? f.options : []).map(x => String(x)).slice(0, 10),
+    })).filter(f => f.label);
+    if (!fields.length) return null;
+    return { ...base, title: String(c.title || '').slice(0, 24), fields, buttons: (Array.isArray(c.buttons) ? c.buttons : ['确定']).map(x => String(x)).slice(0, 4) };
+  }
+  if (type === 'metrics') {
+    const items = (Array.isArray(c.items) ? c.items : []).slice(0, 6).map(it => ({
+      label: String(it && it.label || '').slice(0, 16),
+      value: String(it && it.value || '').slice(0, 16),
+      delta: String(it && it.delta || '').slice(0, 12),
+    })).filter(x => x.label);
+    if (!items.length) return null;
+    return { ...base, items };
+  }
+  if (type === 'card') {
+    // 卡片字段：需求常写「客户卡片含 姓名/等级/最近活跃」，模型可能放 fields；渲染成标签-值行
+    const fields = (Array.isArray(c.fields) ? c.fields : []).slice(0, 8).map(f => ({
+      label: String(f && f.label || '').slice(0, 16),
+      value: String(f && f.value || '').slice(0, 24),
+    })).filter(f => f.label);
+    return { ...base, title: String(c.title || '').slice(0, 24), value: String(c.value || '').slice(0, 20), delta: String(c.delta || '').slice(0, 12), desc: String(c.desc || '').slice(0, 40), fields };
+  }
+  if (type === 'list') {
+    return { ...base, title: String(c.title || '').slice(0, 20), items: (Array.isArray(c.items) ? c.items : []).slice(0, 60).map(it => ({ title: String(it && it.title || '').slice(0, 24), desc: String(it && it.desc || '').slice(0, 40), tag: String(it && it.tag || '').slice(0, 8) })), minItems: Math.max(0, Math.min(200, num(c.minItems, 0))) };
+  }
+  if (type === 'nav' || type === 'tabs') {
+    const items = (Array.isArray(c.items) ? c.items : []).slice(0, 8).map(it => ({ label: String(it && it.label || '').slice(0, 12), active: !!(it && it.active) }));
+    if (!items.length) return null;
+    return { ...base, items };
+  }
+  if (type === 'sidebar') {
+    const items = (Array.isArray(c.items) ? c.items : []).slice(0, 10).map(it => ({ label: String(it && it.label || '').slice(0, 12), active: !!(it && it.active) }));
+    if (!items.length) return null;
+    return { ...base, brand: String(c.brand || '').slice(0, 16), items };
+  }
+  if (type === 'topbar') return { ...base, title: String(c.title || '').slice(0, 20), user: String(c.user || '').slice(0, 12) };
+  if (type === 'banner') return { ...base, title: String(c.title || '').slice(0, 24), text: String(c.text || '').slice(0, 60) };
+  if (type === 'button') return { ...base, label: String(c.label || '按钮').slice(0, 10), kind: c.kind === 'primary' ? 'primary' : 'default' };
+  return { ...base, text: String(c.text || c.title || '').slice(0, 200) };
+}
+
+// 设计令牌：只收白名单字段；颜色必须 #RRGGBB，数字夹在合理区间，枚举只留白名单值。
+// 坏值丢弃而不是报错：模型偶尔把 240 写成 "240px"，丢了还有本地风格兜底。
+const DESIGN_TOKEN_ENUM = {
+  theme: ['light', 'dark'], density: ['compact', 'normal', 'loose'], nav: ['left', 'top'],
+};
+const DESIGN_TOKEN_NUM = { radius: [2, 24], fontSize: [11, 20], sidebarWidth: [160, 400], cardCols: [1, 6] };
+function normalizeDesignTokens(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const [k, allowed] of Object.entries(DESIGN_TOKEN_ENUM)) {
+    if (allowed.includes(String(src[k]))) out[k] = String(src[k]);
+  }
+  for (const [k, [min, max]] of Object.entries(DESIGN_TOKEN_NUM)) {
+    const v = num(src[k], 0);
+    if (v >= min && v <= max) out[k] = Math.round(v);
+  }
+  for (const k of ['primary', 'bg', 'surface', 'text', 'muted', 'line', 'sidebarBg']) {
+    if (isHex(src[k])) out[k] = String(src[k]).trim().toUpperCase();
+  }
+  return out;
+}
+function normalizeLayout(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  if (src.nav === 'left' || src.nav === 'top') out.nav = src.nav;
+  const w = num(src.sidebarWidth, 0);
+  if (w >= 160 && w <= 400) out.sidebarWidth = Math.round(w);
+  const cols = num(src.cardCols, 0);
+  if (cols >= 1 && cols <= 6) out.cardCols = Math.round(cols);
+  if (typeof src.topbar === 'boolean') out.topbar = src.topbar;
+  return out;
+}
+const INTERACTION_TYPES = ['modal', 'collapse', 'tab', 'switch', 'filter', 'other'];
+function normalizeInteractions(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(x => x && typeof x === 'object').slice(0, 24).map((x, i) => ({
+    type: INTERACTION_TYPES.includes(String(x.type)) ? String(x.type) : 'other',
+    target: String(x.target || '').slice(0, 40),
+    desc: String(x.desc || '').slice(0, 120),
+    id: 'ix-' + (i + 1),
+  }));
+}
+function normalizeCopy(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(x => x && typeof x === 'object' && String(x.text || '').trim()).slice(0, 40).map((x, i) => ({
+    where: String(x.where || '').slice(0, 40),
+    text: String(x.text).trim().slice(0, 200),
+    id: 'cp-' + (i + 1),
+  }));
+}
+
+// 规格最多收几页：极限测试要 8 页，拆页后还要留余量；再多说明需求该拆成两个项目。
+const SPEC_MAX_PAGES = 10;
+function normalizeSpec(raw, userPrompt) {
+  const spec = raw && typeof raw === 'object' ? raw : {};
+  const pagesIn = Array.isArray(spec.pages) ? spec.pages : [];
+  const pages = [];
+  const usedPages = new Set();
+  // 区块 id 必须跨页唯一：HTML 是单文件、多页放在同一个 DOM 里，
+  // 两页各有一个「sidebar」时 id 会撞车（转换后脚本/跳转也会串页）。
+  const usedSecsAll = new Set();
+  for (let i = 0; i < pagesIn.length && pages.length < SPEC_MAX_PAGES; i++) {
+    const p = pagesIn[i];
+    if (!p || typeof p !== 'object') continue;
+    let pid = safeId(p.id, 'page-' + (i + 1));
+    while (usedPages.has(pid)) pid += '-2';
+    usedPages.add(pid);
+    const sections = [];
+    const secsIn = Array.isArray(p.sections) ? p.sections : [];
+    for (let j = 0; j < secsIn.length && sections.length < 16; j++) {
+      const s = secsIn[j];
+      if (!s || typeof s !== 'object') continue;
+      let sid = safeId(s.id, 'sec-' + (j + 1));
+      while (usedSecsAll.has(sid)) sid += '-2';
+      usedSecsAll.add(sid);
+      const kind = SPEC_KINDS.includes(String(s.kind)) ? String(s.kind) : 'form';
+      const comps = (Array.isArray(s.components) ? s.components : []).slice(0, 6).map(c => normalizeComponent(c, kind)).filter(Boolean);
+      if (!comps.length) continue;
+      sections.push({
+        id: sid, kind, title: String(s.title || kind).slice(0, 24),
+        span: s.span === 'half' ? 'half' : 'full',
+        h: num(s.h, 0),
+        components: comps,
+      });
+    }
+    if (!sections.length) continue;
+    pages.push({
+      id: pid, title: String(p.title || pid).slice(0, 30),
+      layout: ['admin', 'dashboard', 'plain'].includes(p.layout) ? p.layout : (sections.some(x => x.kind === 'sidebar') ? 'admin' : 'plain'),
+      sections,
+    });
+  }
+  if (!pages.length) throw new Error('规格里没有可用页面');
+  return {
+    language: 'proto/spec/1',
+    name: String(spec.name || userPrompt || '原型').slice(0, 20),
+    // 需求三件套原样留着：渲染用 designTokens/layout，核验用 interactions/copy/styleRequest。
+    styleRequest: String(spec.styleRequest || '').slice(0, 400),
+    designTokens: normalizeDesignTokens(spec.designTokens),
+    layout: normalizeLayout(spec.layout),
+    interactions: normalizeInteractions(spec.interactions),
+    copy: normalizeCopy(spec.copy),
+    pages,
+  };
+}
+
+/* 规格区块 → 布局块（高度：表格按行数撑开，图表/表单用规范高度） */
+function specToBlocks(page, tk) {
+  const T = tk || defaultTokens();
+  const rowH = T.density === 'compact' ? 32 : T.density === 'loose' ? 42 : 38;
+  return page.sections.map(s => {
+    const h0 = s.h > 0 ? s.h : (SPEC_DEFAULT_H[s.kind] || 240);
+    let h = h0;
+    if (s.kind === 'table') {
+      const t = s.components.find(c => c.type === 'table');
+      if (t) {
+        const rows = Math.max(t.rows.length, t.minRows);
+        // 行数直接决定 DOM 行（30 行就是 30 个 tr），但块高不能跟着无限长：
+        // 60 行若按 40px/行撑到 2476，整页会被迫拆成三页、每页一个表格残片。
+        // 所以按行数长高、封顶 640（一页能放下的最大表格，约 14 行可见，其余滚动裁切）。
+        h = s.h > 0 ? s.h : Math.min(76 + rows * rowH, 640);
+      }
+    }
+    if (s.kind === 'metrics') {
+      const m = s.components.find(c => c.type === 'metrics');
+      if (m && !(s.h > 0)) {
+        // 指标卡一行放几个由 designTokens.cardCols 决定，卡数多于此就换行、块跟着变高。
+        const cols = Math.min(6, Math.max(1, Number(T.cardCols) || 3));
+        const rowsN = Math.ceil(m.items.length / cols);
+        h = Math.min(240, 24 + rowsN * 64);
+      }
+    }
+    return { id: s.id, role: s.kind, title: s.title, span: s.span, h };
+  });
+}
+
+/* 通用几何布局：sidebar 贴左、topbar 贴顶、其余按行流式排布，half 两块一行。
+ * 总高超出内容区时等比压缩（宁可略挤，也不让区块跑出画布）。 */
+function layoutPage(page, hasNav, tk) {
+  const W = 1440, H = 900, PAD = 24, GAP = 16;
+  const T = tk || defaultTokens();
+  const navH = hasNav ? 44 : 0;
+  const blocks = page.blocks || [];
+  const pick = role => blocks.find(b => b.role === role) || null;
+  const sidebar = pick('sidebar');
+  const topbar = pick('topbar');
+  // 导航位置：left（默认，竖向侧栏，宽度取 designTokens.sidebarWidth）/ top（横向菜单条）。
+  const navTop = T.nav === 'top';
+  const sbW = sidebar && !navTop ? Math.min(400, Math.max(160, Number(T.sidebarWidth) || 220)) : 0;
+  const navBarH = sidebar && navTop ? 52 : 0;
+  const topH = topbar ? 56 : 0;
+  const contentY = navH + navBarH + topH;
+  const contentX = sbW;
+  const availW = W - contentX - PAD * 2;
+  const availH = H - contentY - PAD * 2;
+  const geos = [];
+  if (sidebar) {
+    if (navTop) geos.push({ block: sidebar, x: 0, y: navH, w: W, h: navBarH });
+    else geos.push({ block: sidebar, x: 0, y: navH, w: sbW, h: H - navH });
+  }
+  if (topbar) geos.push({ block: topbar, x: sbW, y: navH + navBarH, w: W - sbW, h: 56 });
+  // modal 是覆盖层：铺满内容区、盖在其它块上面，不参与流式排版（否则它会把页面顶长、逼着拆页）
+  const modal = blocks.find(b => b.role === 'modal') || null;
+  const flow = blocks.filter(b => b.role !== 'sidebar' && b.role !== 'topbar' && b.role !== 'modal');
+  const rows = [];
+  let cur = null;
+  for (const b of flow) {
+    if (b.span === 'half') {
+      if (cur) { cur.push(b); rows.push(cur); cur = null; }
+      else cur = [b];
+    } else {
+      if (cur) { rows.push(cur); cur = null; }
+      rows.push([b]);
+    }
+  }
+  if (cur) rows.push(cur);
+  const rowH = rows.map(r => Math.max(...r.map(b => b.h || 0)));
+  const total = rowH.reduce((a, b) => a + b, 0) + GAP * Math.max(0, rows.length - 1);
+  const scale = total > availH ? Math.max(0.55, availH / total) : 1;
+  let y = contentY + PAD;
+  rows.forEach((r, ri) => {
+    const h = Math.round(rowH[ri] * scale);
+    const w = r.length === 2 ? Math.floor((availW - GAP) / 2) : availW;
+    r.forEach((b, k) => {
+      geos.push({
+        block: b,
+        x: contentX + PAD + (k === 1 ? w + GAP : 0),
+        y,
+        w: k === 1 ? availW - w - GAP : w,
+        h,
+        overlay: b.role === 'modal',
+      });
+    });
+    y += h + GAP;
+  });
+  if (modal) {
+    geos.push({ block: modal, x: contentX + PAD, y: contentY + PAD, w: availW, h: availH, overlay: true });
+  }
+  return geos;
+}
+
+/* 内容区可用高度：900 - 页导航 44 - 顶部栏 56 - 上下留白 48 = 752。
+ * 留 32 给行间距，超过 720 就在规划后拆成多页（而不是压缩成看不清）。 */
+const PAGE_CONTENT_MAX = 720;
+
+/* 只量「流式区块」的原始高度（不套 layoutPage 的等比压缩，压缩后就看不出溢出） */
+function measureFlowHeight(page) {
+  const blocks = specToBlocks(page).filter(b => b.role !== 'sidebar' && b.role !== 'topbar' && b.role !== 'modal');
+  const rows = [];
+  let cur = null;
+  for (const b of blocks) {
+    if (b.span === 'half') {
+      if (cur) { cur.push(b); rows.push(cur); cur = null; } else cur = [b];
+    } else {
+      if (cur) { rows.push(cur); cur = null; }
+      rows.push([b]);
+    }
+  }
+  if (cur) rows.push(cur);
+  const total = rows.reduce((a, r) => a + Math.max(...r.map(b => b.h || 0)), 0) + 16 * Math.max(0, rows.length - 1);
+  return total;
+}
+
+/* 规划后兜底拆页：一个页面装不下时按区块顺序切成「（2）（3）…」几张页面，
+ * 侧栏/顶栏每页都保留；被移到新页的区块 id 加页后缀，避免整份 HTML 里 DOM id 重复。 */
+function splitOversizedPages(spec, maxH = PAGE_CONTENT_MAX, maxPages = 16) {
+  const out = [];
+  const isChrome = s => /^(sidebar|topbar|nav|tabs)$/.test(String(s.kind));
+  for (const page of spec.pages) {
+    if (out.length >= maxPages) { out.push(page); continue; }
+    const shell = page.sections.filter(isChrome);
+    const modals = page.sections.filter(s => s.kind === 'modal');
+    const body = page.sections.filter(s => !isChrome(s) && s.kind !== 'modal');
+    if (measureFlowHeight({ ...page, sections: shell.concat(body) }) <= maxH) { out.push(page); continue; }
+    const groups = [];
+    let cur = [];
+    for (const sec of body) {
+      const probe = { ...page, sections: shell.concat(cur.concat([sec])) };
+      if (cur.length && measureFlowHeight(probe) > maxH) { groups.push(cur); cur = [sec]; }
+      else cur.push(sec);
+    }
+    if (cur.length) groups.push(cur);
+    // 回炉后可能对「已经拆过的页」再拆一次：标题里的序号要递增而不是叠加（避免「（2）（2）」）
+    const titleNum = (Number((String(page.title || '').match(/（(\d+)）$/) || [])[1]) || 1);
+    groups.forEach((secs, gi) => {
+      const n = titleNum + gi;
+      const suffix = gi === 0 ? '' : '-p' + n;
+      out.push({
+        ...page,
+        id: gi === 0 ? page.id : page.id + '-p' + n,
+        title: gi === 0 ? page.title : String(page.title || '').replace(/（\d+）$/, '') + '（' + n + '）',
+        sections: shell.concat(gi === 0 ? secs.concat(modals) : secs).map(s => (gi === 0 ? s : { ...s, id: s.id + suffix })),
+      });
+    });
+  }
+  // 超过页数上限时把多出来的页并入最后一页：只带内容区块，不重复侧栏/顶栏（否则一页三套菜单）。
+  while (out.length > maxPages) {
+    const last = out.pop();
+    const prev = out[out.length - 1];
+    const extra = last.sections.filter(s => !isChrome(s)).map(s => ({ ...s, id: last.id + '-' + s.id }));
+    prev.sections.push(...extra);
+    if (extra.length) prev.title += '＋' + last.title;
+  }
+  return { ...spec, pages: out };
+}
+
+/* ---------- 设计令牌：styleRequest → designTokens → 颜色/字号/圆角/密度 ----------
+ * 用户说「深色科技风、主色绿色、左侧菜单 240px、紧凑」，这些话不能只留在提示词里：
+ * 生成阶段把它翻成 designTokens（或用本地兜底），渲染时逐项落到 HTML 上。
+ * 这样「不丢风格要求」在渲染层也能核验：designTokens 与页面颜色可以对账。 */
+const DESIGN_PALETTES = {
+  green: { light: '#1C6B52', dark: '#2BAE84' },
+  blue: { light: '#2F6FEB', dark: '#5B9BFF' },
+  purple: { light: '#7A5AF8', dark: '#A48BFF' },
+  orange: { light: '#D97706', dark: '#F5A623' },
+  red: { light: '#D92D20', dark: '#FF6B5E' },
+  cyan: { light: '#0E7490', dark: '#3DD6E8' },
+};
+const DARK_BASE = { theme: 'dark', bg: '#0F1720', surface: '#17222D', text: '#E6EDF3', muted: '#8FA3B0', line: '#25313D', sidebarBg: '#0B1219' };
+const LIGHT_BASE = { theme: 'light', bg: '#F7F8FA', surface: '#FFFFFF', text: '#1F2937', muted: '#5F6B7A', line: '#EAECF0', sidebarBg: '#16222B' };
+const DEFAULT_TOKENS = {
+  theme: 'light', primary: '#1C6B52', bg: '#F7F8FA', surface: '#FFFFFF',
+  text: '#1F2937', muted: '#5F6B7A', line: '#EAECF0', sidebarBg: '#16222B',
+  radius: 12, fontSize: 14, density: 'normal', nav: 'left', sidebarWidth: 220, cardCols: 3,
+};
+function defaultTokens() { return Object.assign({}, DEFAULT_TOKENS); }
+function isHex(v) { return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim()); }
+function mixHex(a, b, ratio) {
+  const pa = [1, 3, 5].map(i => parseInt(String(a).slice(i, i + 2), 16));
+  const pb = [1, 3, 5].map(i => parseInt(String(b).slice(i, i + 2), 16));
+  return '#' + pa.map((v, i) => Math.round(v + (pb[i] - v) * ratio).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+function hexLum(hex) {
+  const p = [1, 3, 5].map(i => parseInt(String(hex).slice(i, i + 2), 16) / 255)
+    .map(v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+  return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+}
+function contrastText(hex) { return hexLum(hex) > 0.55 ? '#0B1219' : '#FFFFFF'; }
+// 主色色相（需求核验用）：把 #RRGGBB 换到 HSL，判断落在哪个色系
+function hueFamily(hex) {
+  if (!isHex(hex)) return null;
+  const r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (d < 0.06) return 'gray';
+  let h = 0;
+  if (mx === r) h = ((g - b) / d) % 6;
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  if (h >= 75 && h < 170) return 'green';
+  if (h >= 170 && h < 200) return 'cyan';
+  if (h >= 200 && h < 255) return 'blue';
+  if (h >= 255 && h < 310) return 'purple';
+  if (h >= 310 || h < 20) return 'red';
+  if (h >= 20 && h < 50) return 'orange';
+  return 'orange';
+}
+/* 需求里只有语义（深色/绿色/紧凑/240px）时，本地先翻一版：
+ * 模型没给 designTokens 或给的字段缺失时兜底，保证风格要求不丢。 */
+function designTokensFromText(text, base) {
+  const t = Object.assign(defaultTokens(), base || {});
+  const s = String(text || '');
+  if (/深色|暗色|暗黑|黑夜|夜间|深黑|black\s*theme|dark\s*theme|黑色背景|暗色系|暗黑风/i.test(s) && !/浅色|亮色|白天/.test(s)) {
+    Object.assign(t, DARK_BASE);
+  }
+  const hue = /绿|青柠|翡翠/.test(s) ? 'green'
+    : /紫|星空/.test(s) ? 'purple'
+      : /橙|琥珀/.test(s) ? 'orange'
+        : /青|蓝绿|湖/.test(s) ? 'cyan'
+          : /红|朱/.test(s) ? 'red'
+            : /蓝|科技|商务/.test(s) ? 'blue' : null;
+  if (hue) t.primary = DESIGN_PALETTES[hue][t.theme === 'dark' ? 'dark' : 'light'];
+  if (/紧凑|密集|compact|信息密度高/.test(s)) t.density = 'compact';
+  else if (/宽松|留白多|疏朗|loose/.test(s)) t.density = 'loose';
+  const sb = /(?:侧边栏|侧栏|左侧|菜单|导航)[^\d]{0,12}(\d{2,3})\s*(?:px|像素)/i.exec(s) || /(\d{2,3})\s*(?:px|像素)[^\d]{0,8}(?:侧边|侧栏|菜单)/i.exec(s);
+  if (sb) t.sidebarWidth = Math.min(400, Math.max(160, Number(sb[1])));
+  const cols = /(\d)\s*列/.exec(s);
+  if (cols) t.cardCols = Math.min(6, Math.max(1, Number(cols[1])));
+  if (/顶部导航|顶部菜单|顶栏|横向导航/.test(s)) t.nav = 'top';
+  else if (/左侧|侧边栏|侧栏|竖向导航/.test(s)) t.nav = 'left';
+  const rd = /圆角[^\d]{0,4}(\d{1,2})\s*(?:px|像素)/.exec(s);
+  if (rd) t.radius = Math.min(24, Math.max(2, Number(rd[1])));
+  const fs = /(?:字号|字体)[^\d]{0,4}(\d{1,2})\s*(?:px|像素)/.exec(s);
+  if (fs) t.fontSize = Math.min(20, Math.max(11, Number(fs[1])));
+  return t;
+}
+/* 派生值：主色上的文字色、浅底、表格/表单/弹窗的中性色，全部由令牌算出来 */
+function deriveTokens(raw) {
+  const t = Object.assign(defaultTokens(), raw || {});
+  if (!isHex(t.primary)) t.primary = DEFAULT_TOKENS.primary;
+  if (!isHex(t.bg)) t.bg = t.theme === 'dark' ? DARK_BASE.bg : LIGHT_BASE.bg;
+  if (!isHex(t.surface)) t.surface = t.theme === 'dark' ? DARK_BASE.surface : LIGHT_BASE.surface;
+  if (!isHex(t.text)) t.text = t.theme === 'dark' ? DARK_BASE.text : LIGHT_BASE.text;
+  if (!isHex(t.muted)) t.muted = t.theme === 'dark' ? DARK_BASE.muted : LIGHT_BASE.muted;
+  if (!isHex(t.line)) t.line = t.theme === 'dark' ? DARK_BASE.line : LIGHT_BASE.line;
+  if (!isHex(t.sidebarBg)) t.sidebarBg = t.theme === 'dark' ? DARK_BASE.sidebarBg : LIGHT_BASE.sidebarBg;
+  if (t.theme !== 'dark' && t.theme !== 'light') t.theme = hexLum(t.bg) < 0.35 ? 'dark' : 'light';
+  t.primaryText = contrastText(t.primary);
+  t.primarySoft = t.theme === 'dark' ? mixHex(t.surface, t.primary, 0.82) : mixHex('#FFFFFF', t.primary, 0.90);
+  t.sidebarText = t.theme === 'dark' ? '#B7C4CC' : '#D6E0E6';
+  t.sidebarActiveText = t.primaryText;
+  t.thBg = t.theme === 'dark' ? mixHex(t.surface, '#0A1118', 0.45) : '#F7F8FA';
+  t.rowAlt = t.theme === 'dark' ? mixHex(t.surface, '#0A1118', 0.32) : '#FBFCFD';
+  t.pillBg = t.theme === 'dark' ? mixHex(t.surface, t.bg, 0.55) : '#F4F5F7';
+  t.metricsBg = t.theme === 'dark' ? mixHex(t.surface, t.bg, 0.40) : '#F7F9FA';
+  t.inputBg = t.theme === 'dark' ? mixHex(t.surface, '#0A1118', 0.30) : '#FFFFFF';
+  t.inputBorder = t.theme === 'dark' ? t.line : '#D9DEE5';
+  t.modalBackdrop = t.theme === 'dark' ? '#0A1118' : '#EEF1F4';
+  t.deltaNeg = t.theme === 'dark' ? '#FF6B5E' : '#B42318';
+  t.bannerBg = t.theme === 'dark' ? mixHex(t.surface, t.primary, 0.88) : '#F0F6F3';
+  t.fontSize = Math.min(20, Math.max(11, Number(t.fontSize) || 14));
+  t.radius = Math.min(24, Math.max(2, Number(t.radius) || 12));
+  t.sidebarWidth = Math.min(400, Math.max(160, Number(t.sidebarWidth) || 220));
+  t.cardCols = Math.min(6, Math.max(1, Number(t.cardCols) || 3));
+  if (!['compact', 'normal', 'loose'].includes(t.density)) t.density = 'normal';
+  if (t.nav !== 'top') t.nav = 'left';
+  return t;
+}
+/* 规格 → 令牌：designTokens 优先；没有就用 styleRequest 本地翻译；layout 再覆盖布局项 */
+function tokensForSpec(spec) {
+  let t = defaultTokens();
+  // 顺序很关键：先用 styleRequest 做本地推断填底，再用模型明确给的 designTokens 覆盖。
+  // 反过来会让「深色科技风」把模型明确写的绿色主色推断成蓝色（覆盖率 r6 绿色主色曾因此不达标）。
+  if (spec && spec.styleRequest) t = designTokensFromText(spec.styleRequest, t);
+  if (spec && spec.designTokens && typeof spec.designTokens === 'object') {
+    t = Object.assign(t, spec.designTokens);
+  }
+  if (spec && spec.layout && typeof spec.layout === 'object') {
+    if (spec.layout.nav === 'top' || spec.layout.nav === 'left') t.nav = spec.layout.nav;
+    if (Number(spec.layout.sidebarWidth) > 0) t.sidebarWidth = Number(spec.layout.sidebarWidth);
+    if (Number(spec.layout.cardCols) > 0) t.cardCols = Number(spec.layout.cardCols);
+    if (isHex(spec.layout.sidebarBg)) t.sidebarBg = spec.layout.sidebarBg;
+  }
+  return deriveTokens(t);
+}
+// 分块模式（plan）也走同一套令牌：plan.design 是扁平 tokens
+function tokensForPlan(plan) {
+  const d = plan && plan.design && typeof plan.design === 'object' ? plan.design : {};
+  const styleRequest = d.styleRequest || (plan && plan.styleRequest) || '';
+  return tokensForSpec({ designTokens: Object.keys(d).some(k => k !== 'styleRequest') ? d : null, styleRequest, layout: plan && plan.layout });
+}
+let RENDER_TK = null;
+function TK() { return RENDER_TK || deriveTokens(defaultTokens()); }
+// 给前端展示的「设计设定」一行：只出用户能看懂、能改的字段
+function designRow(spec) {
+  const tk = tokensForSpec(spec);
+  return {
+    theme: tk.theme, primary: tk.primary, bg: tk.bg, surface: tk.surface, text: tk.text,
+    radius: tk.radius, fontSize: tk.fontSize, density: tk.density,
+    nav: tk.nav, sidebarWidth: tk.sidebarWidth, cardCols: tk.cardCols,
+    styleRequest: (spec && spec.styleRequest) || '',
+  };
+}
+// 密度缩放：紧凑/宽松只影响留白，不改字号；有下限，避免压成一条线
+function sp(n) {
+  const d = TK().density;
+  const k = d === 'compact' ? 0.8 : d === 'loose' ? 1.15 : 1;
+  return Math.max(2, Math.round(n * k));
+}
+// 字号相对令牌：14→0，12→-2，24→+10
+function fsz(d) { return Math.max(10, Math.min(40, Math.round((TK().fontSize || 14) + d))); }
+// 内部控件圆角：块圆角 12 → 按钮 6；用户给 4px 时按钮 3，给 24 时按钮 8（不超过块圆角的一半）
+function rk(base) { return Math.max(2, Math.min(Math.round(TK().radius * 0.6), Math.round(TK().radius - (12 - base)))); }
+
+function buildBaseCss(tk) {
+  const t = tk || TK();
+  const r = t.radius;
+  return [
+    'html,body{margin:0;padding:0}',
+    'body{width:1440px;height:900px;overflow:hidden;position:relative;background:' + t.bg + ';color:' + t.text + ';font-size:' + t.fontSize + 'px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}',
+    '.proto-page{position:absolute;left:0;top:0;width:1440px;height:900px;background:' + t.bg + '}',
+    '.proto-page[hidden]{display:none}',
+    '.proto-block{position:absolute;overflow:hidden;border-radius:' + r + 'px;background:' + t.surface + ';border:1px solid ' + t.line + '}',
+    '.proto-nav{position:absolute;left:0;top:0;width:1440px;height:44px;background:' + t.surface + ';border-bottom:1px solid ' + t.line + ';display:flex;align-items:center;gap:4px;padding:0 18px;z-index:90}',
+    '.proto-nav-btn{height:30px;padding:0 14px;border:0;border-radius:' + rk(8) + 'px;background:' + t.surface + ';color:' + t.muted + ';font-size:' + fsz(-1) + 'px;cursor:pointer;font-family:inherit}',
+    '.proto-nav-btn.active{background:' + t.primarySoft + ';color:' + t.primary + ';font-weight:600}',
+  ].join('\n');
+}
+
+function wrapSpecBlock(geo, inner) {
+  const b = geo.block;
+  const t = TK();
+  const extra = b.role === 'modal' ? ';background:' + t.modalBackdrop : '';
+  return '<div id="' + b.id + '-root" class="proto-block" data-proto-block="' + b.id + '" style="position:absolute;left:' + geo.x + 'px;top:' + geo.y + 'px;width:' + geo.w + 'px;height:' + geo.h + 'px' + extra + '">' + inner + '</div>';
+}
+function renderFallbackBlock(geo, err) {
+  return '<div style="width:100%;height:100%;padding:14px 16px;color:#8A5A44;background:#FEF6F3;font-size:13px;line-height:1.7">' +
+    '<div style="font-weight:600;color:#B42318;margin-bottom:4px">「' + escapeHtml(geo.block.title) + '」没有渲染出来</div>' +
+    '<div>这个区块的规格不完整，已用占位块顶替，其余区块不受影响。</div>' +
+    '<div style="color:#9AA3AD;margin-top:4px">' + escapeHtml(String((err && err.message) || err).slice(0, 100)) + '</div></div>';
+}
+function renderPageNav(spec) {
+  const t = TK();
+  return '<div class="proto-nav" style="background:' + t.surface + ';border-bottom:1px solid ' + t.line + '">' + spec.pages.map((p, i) =>
+    '<button type="button" class="proto-nav-btn' + (i === 0 ? ' active' : '') + '" data-proto-target="' + p.id + '" style="background:' + (i === 0 ? t.primarySoft : t.surface) + ';color:' + (i === 0 ? t.primary : t.muted) + ';font-size:' + fsz(-1) + 'px;border-radius:' + rk(8) + 'px">' + escapeHtml(p.title) + '</button>'
+  ).join('') + '</div>';
+}
+// 页切换：类名 active 变化正是 import-html 识别「同构可点击视图」的信号，
+// 所以多页会自动变成 Axure 多页；识别不到也只是退回单页，不阻断转换。
+function renderPageSwitchScript() {
+  return '(function(){\n' +
+    '  var navs=document.querySelectorAll(".proto-nav-btn");\n' +
+    '  var pages=document.querySelectorAll(".proto-page");\n' +
+    '  function show(i){\n' +
+    '    for(var k=0;k<pages.length;k++){pages[k].hidden=(k!==i);}\n' +
+    '    for(var k=0;k<navs.length;k++){navs[k].classList.toggle("active",k===i);}\n' +
+    '    for(var k=0;k<pages.length;k++){if(pages[k].hidden)continue;var ds=pages[k].getElementsByTagName("div");\n' +
+    '      for(var d=0;d<ds.length;d++){try{var ins=window.echarts&&echarts.getInstanceByDom(ds[d]);if(ins)ins.resize();}catch(e){}}}\n' +
+    '  }\n' +
+    '  for(var k=0;k<navs.length;k++){(function(k){navs[k].addEventListener("click",function(){show(k);});})(k);}\n' +
+    '  show(0);\n' +
+    '})();';
+}
+
+/* 表格数据补足：模型只给 5–8 行示例，minRows 要多少由程序循环补，首列编号顺延 */
+function bumpSerial(v, k) {
+  const s = String(v == null ? '' : v);
+  const m = /^(.*?)(\d+)$/.exec(s);
+  if (!m) return s;
+  const width = m[2].length;
+  const n = (Number(m[2]) + k) % Math.pow(10, width);
+  return m[1] + String(n).padStart(width, '0');
+}
+function buildTableRows(c) {
+  const rows = (c.rows || []).map(r => (Array.isArray(r) ? r.slice() : [r]));
+  if (!rows.length) return [];
+  const src = rows.slice();
+  const need = Math.max(c.minRows || 0, rows.length);
+  let i = 0;
+  while (rows.length < need) {
+    const row = src[i % src.length].slice();
+    if (row.length) row[0] = bumpSerial(row[0], rows.length);
+    rows.push(row);
+    i++;
+  }
+  return rows;
+}
+function cellHtml(v, c) {
+  const t = TK();
+  const text = v == null ? '' : String(v);
+  const st = c.statusMap && c.statusMap[text];
+  if (st && st.bg) {
+    return '<span style="display:inline-block;padding:2px 8px;border-radius:' + rk(4) + 'px;background:' + String(st.bg) + ';color:' + String(st.fg || t.text) + ';font-size:' + fsz(-2) + 'px;line-height:18px">' + escapeHtml(text) + '</span>';
+  }
+  if (/^(查看|详情|编辑|删除|处理|审核)$/.test(text)) {
+    return '<span style="color:' + t.primary + ';font-size:' + fsz(-1) + 'px">' + escapeHtml(text) + '</span>';
+  }
+  return escapeHtml(text);
+}
+// 区块标签里这些是布局通用名，不是内容标题，不能当表格/列表标题用
+const GENERIC_SECTION_TITLES = new Set(['左侧菜单', '顶部栏', '顶部导航', '页面导航', '导航', '侧栏', '侧栏菜单', '页脚', '底部', '标题栏', '区块', '内容']);
+function sectionTitleFor(sec) {
+  const t = String((sec && sec.title) || '').trim();
+  if (!t || GENERIC_SECTION_TITLES.has(t)) return '';
+  if (/^(左侧|顶部|页面|侧边|底部).{0,6}(菜单|栏|导航|区域)$/.test(t)) return '';
+  return t;
+}
+function compTable(c, sec) {
+  const t = TK();
+  const cols = c.columns;
+  const widths = cols.every(col => /%$/.test(String(col.width || '').trim()))
+    ? cols.map(col => String(col.width).trim())
+    : cols.map(() => (100 / cols.length).toFixed(2) + '%');
+  const rows = buildTableRows(c);
+  const colgroup = '<colgroup>' + widths.map(w => '<col style="width:' + w + '">').join('') + '</colgroup>';
+  const head = '<thead><tr>' + cols.map(col =>
+    '<th style="padding:' + sp(11) + 'px 12px;background:' + t.thBg + ';color:' + t.muted + ';font-size:' + fsz(-1) + 'px;font-weight:600;text-align:' + col.align + ';border-bottom:1px solid ' + t.line + '">' + escapeHtml(col.label) + '</th>'
+  ).join('') + '</tr></thead>';
+  const body = '<tbody>' + rows.map((r, ri) =>
+    '<tr style="background:' + (ri % 2 ? t.rowAlt : t.surface) + '">' + r.map((v, ci) => {
+      const col = cols[ci] || {};
+      return '<td style="padding:' + sp(10) + 'px 12px;font-size:' + fsz(-1) + 'px;color:' + t.text + ';text-align:' + (col.align || 'left') + ';border-bottom:1px solid ' + t.line + ';overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + cellHtml(v, c) + '</td>';
+    }).join('') + '</tr>'
+  ).join('') + '</tbody>';
+  return '<div style="width:100%;height:100%;padding:' + sp(12) + 'px 16px 0;display:flex;flex-direction:column">' +
+    ((c.title || sectionTitleFor(sec)) ? '<div style="font-size:' + fsz(0) + 'px;font-weight:600;color:' + t.text + ';margin-bottom:' + sp(8) + 'px">' + escapeHtml(c.title || sectionTitleFor(sec)) + '</div>' : '') +
+    '<div style="flex:1;min-height:0;overflow:hidden"><table style="width:100%;table-layout:fixed;border-collapse:collapse">' + colgroup + head + body + '</table></div>' +
+  '</div>';
+}
+
+function fieldBox(f, w) {
+  const t = TK();
+  const width = w ? 'width:' + w + 'px;' : 'flex:1;';
+  const base = 'height:32px;' + width + 'border:1px solid ' + t.inputBorder + ';border-radius:' + rk(6) + 'px;background:' + t.inputBg + ';display:flex;align-items:center;padding:0 10px;font-size:' + fsz(-1) + 'px;color:' + t.muted + ';overflow:hidden;white-space:nowrap';
+  const arrow = t.theme === 'dark' ? '#8FA3B0' : '#8A8F98';
+  if (f.type === 'select') {
+    return '<div style="' + base + ';justify-content:space-between">' + escapeHtml(f.options[0] || f.placeholder || '请选择') +
+      '<svg width="10" height="6" viewBox="0 0 10 6" style="flex-shrink:0"><path d="M1 1l4 4 4-4" stroke="' + arrow + '" stroke-width="1.5" fill="none"/></svg></div>';
+  }
+  if (f.type === 'date') {
+    return '<div style="' + base + ';justify-content:space-between">' + escapeHtml(f.placeholder || '选择日期') +
+      '<svg width="14" height="14" viewBox="0 0 14 14" style="flex-shrink:0"><rect x="1.5" y="2.5" width="11" height="10" rx="1.5" stroke="' + arrow + '" stroke-width="1.2" fill="none"/><path d="M1.5 5.5h11M4.5 1v3M9.5 1v3" stroke="' + arrow + '" stroke-width="1.2"/></svg></div>';
+  }
+  if (f.type === 'textarea') {
+    return '<div style="' + base + ';height:64px;align-items:flex-start;padding-top:8px;white-space:normal">' + escapeHtml(f.placeholder || '') + '</div>';
+  }
+  return '<div style="' + base + '">' + escapeHtml(f.placeholder || '') + '</div>';
+}
+function btnHtml(label, kind) {
+  const t = TK();
+  const s = kind === 'primary'
+    ? 'background:' + t.primary + ';color:' + t.primaryText + ';border:1px solid ' + t.primary
+    : 'background:' + t.inputBg + ';color:' + t.muted + ';border:1px solid ' + t.inputBorder;
+  return '<div style="height:32px;padding:0 16px;border-radius:' + rk(6) + 'px;font-size:' + fsz(-1) + 'px;display:flex;align-items:center;' + s + '">' + escapeHtml(label) + '</div>';
+}
+function compForm(c, ctx, sec) {
+  const t = TK();
+  const horizontal = sec && sec.kind === 'filter';
+  if (horizontal) {
+    return '<div style="width:100%;height:100%;display:flex;align-items:center;gap:' + sp(14) + 'px;padding:0 16px">' +
+      c.fields.map(f => '<div style="display:flex;align-items:center;gap:8px">' +
+        '<div style="font-size:' + fsz(-1) + 'px;color:' + t.muted + ';white-space:nowrap">' + escapeHtml(f.label) + '</div>' +
+        fieldBox(f, 160) + '</div>').join('') +
+      (c.buttons.length ? '<div style="display:flex;gap:8px;margin-left:auto">' + c.buttons.map((b, i) => btnHtml(b, i === 0 ? 'primary' : 'default')).join('') + '</div>' : '') +
+    '</div>';
+  }
+  return '<div style="width:100%;height:100%;padding:' + sp(14) + 'px 18px;display:flex;flex-direction:column;gap:' + sp(10) + 'px;overflow:hidden">' +
+    c.fields.map(f => '<div style="display:flex;align-items:center;gap:12px">' +
+      '<div style="width:76px;font-size:' + fsz(-1) + 'px;color:' + t.muted + ';text-align:right;flex-shrink:0">' + escapeHtml(f.label) + '</div>' +
+      fieldBox(f, 0) + '</div>').join('') +
+    (c.buttons.length ? '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:auto">' + c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default')).join('') + '</div>' : '') +
+  '</div>';
+}
+
+function compMetrics(c) {
+  const t = TK();
+  // 卡片列数来自 designTokens.cardCols：用户说「3 列」就 3 列，不再固定一行塞满
+  const cols = Math.min(6, Math.max(1, Number(t.cardCols) || 3));
+  const gap = 12;
+  return '<div style="width:100%;height:100%;display:flex;flex-wrap:wrap;gap:' + gap + 'px;padding:' + sp(14) + 'px 16px">' + c.items.map(it => {
+    const neg = String(it.delta).trim().startsWith('-');
+    const w = 'calc((100% - ' + (gap * (cols - 1)) + 'px) / ' + cols + ')';
+    return '<div style="width:' + w + ';height:calc(50% - ' + gap / 2 + 'px);min-height:56px;background:' + t.metricsBg + ';border:1px solid ' + t.line + ';border-radius:' + rk(10) + 'px;padding:' + sp(12) + 'px 14px;display:flex;flex-direction:column;justify-content:center">' +
+      '<div style="font-size:' + fsz(-2) + 'px;color:' + t.muted + '">' + escapeHtml(it.label) + '</div>' +
+      '<div style="font-size:' + fsz(8) + 'px;font-weight:600;color:' + t.text + ';margin-top:4px">' + escapeHtml(it.value) + '</div>' +
+      (it.delta ? '<div style="font-size:' + fsz(-2) + 'px;margin-top:2px;color:' + (neg ? t.deltaNeg : t.primary) + '">' + escapeHtml(it.delta) + '</div>' : '') +
+    '</div>';
+  }).join('') + '</div>';
+}
+function compCard(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;padding:' + sp(12) + 'px 16px;display:flex;flex-direction:column;justify-content:center">' +
+    '<div style="font-size:' + fsz(-1) + 'px;color:' + t.muted + '">' + escapeHtml(c.title) + '</div>' +
+    '<div style="font-size:' + fsz(10) + 'px;font-weight:600;color:' + t.text + ';margin-top:4px">' + escapeHtml(c.value) + '</div>' +
+    (c.delta ? '<div style="font-size:' + fsz(-2) + 'px;color:' + t.primary + ';margin-top:2px">' + escapeHtml(c.delta) + '</div>' : '') +
+    (c.desc ? '<div style="font-size:' + fsz(-2) + 'px;color:' + t.muted + ';margin-top:6px">' + escapeHtml(c.desc) + '</div>' : '') +
+    (Array.isArray(c.fields) && c.fields.length ? '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">' +
+      c.fields.map(f => '<div style="display:flex;align-items:center;gap:8px;font-size:' + fsz(-2) + 'px;color:' + t.text + '">' +
+        '<span style="color:' + t.muted + ';flex-shrink:0">' + escapeHtml(f.label) + '</span>' +
+        '<span style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + escapeHtml(f.value || '—') + '</span></div>').join('') +
+      '</div>' : '') +
+  '</div>';
+}
+function compChart(c, ctx) {
+  const t = TK();
+  const id = 'chart-' + ctx.uid();
+  ctx.cdn.add(ECHARTS_CDN);
+  const color = c.colors.length ? c.colors : [t.primary];
+  let option;
+  if (c.chart === 'pie') {
+    option = {
+      animation: false,
+      color,
+      series: [{
+        type: 'pie', radius: '62%', center: ['50%', '54%'],
+        label: { fontSize: fsz(-3), color: t.muted },
+        data: c.categories.map((name, i) => ({ name, value: (c.series[0] && c.series[0].data[i]) || 0 })),
+      }],
+    };
+  } else {
+    option = {
+      animation: false,
+      color,
+      grid: { left: 46, right: 16, top: 18, bottom: 28 },
+      xAxis: { type: 'category', data: c.categories, axisLabel: { fontSize: fsz(-3), color: t.muted }, axisLine: { lineStyle: { color: t.inputBorder } }, axisTick: { show: false } },
+      yAxis: { type: 'value', axisLabel: { fontSize: fsz(-3), color: t.muted }, splitLine: { lineStyle: { color: t.line } } },
+      series: c.series.map(s => ({
+        name: s.name, type: c.chart === 'bar' ? 'bar' : 'line', data: s.data,
+        smooth: true, symbolSize: 5, barWidth: c.chart === 'bar' ? 18 : undefined,
+      })),
+    };
+  }
+  ctx.scripts.push('echarts.init(document.getElementById(' + JSON.stringify(id) + ')).setOption(' + JSON.stringify(option) + ');');
+  const legend = c.series.length > 1 ? '<div style="display:flex;gap:14px;margin-top:2px">' + c.series.map((s, i) =>
+    '<div style="display:flex;align-items:center;gap:6px;font-size:' + fsz(-2) + 'px;color:' + t.muted + '"><div style="width:8px;height:8px;border-radius:2px;background:' + (c.colors[i] || t.primary) + '"></div>' + escapeHtml(s.name) + '</div>'
+  ).join('') + '</div>' : '';
+  return '<div style="width:100%;height:100%;padding:' + sp(12) + 'px 16px;display:flex;flex-direction:column">' +
+    '<div style="font-size:' + fsz(0) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || '') + '</div>' +
+    legend +
+    '<div id="' + id + '" style="flex:1;min-height:0;margin-top:4px"></div>' +
+  '</div>';
+}
+function compSidebar(c, ctx) {
+  const t = TK();
+  const items = c.items;
+  // nav=top：侧栏变成一条横向菜单（放在页导航下面），品牌在左、菜单往右排
+  if (t.nav === 'top') {
+    return '<div style="width:100%;height:100%;background:' + t.sidebarBg + ';display:flex;align-items:center;gap:6px;padding:0 18px">' +
+      '<div style="width:22px;height:22px;background:' + t.primary + ';border-radius:' + rk(6) + 'px;margin-right:6px;flex-shrink:0"></div>' +
+      '<div style="color:' + t.primaryText + ';font-size:' + fsz(1) + 'px;font-weight:600;margin-right:14px;white-space:nowrap">' + escapeHtml(c.brand || ctx.spec.name || '工作台') + '</div>' +
+      items.map(it => '<div style="height:34px;padding:0 14px;display:flex;align-items:center;border-radius:' + rk(6) + 'px;background:' + (it.active ? t.primary : 'transparent') + ';color:' + (it.active ? t.primaryText : t.sidebarText) + ';font-size:' + fsz(-1) + 'px;white-space:nowrap">' + escapeHtml(it.label) + '</div>').join('') +
+    '</div>';
+  }
+  const itemHtml = items.map(it =>
+    '<div style="height:' + (t.density === 'compact' ? 36 : 40) + 'px;display:flex;align-items:center;padding:0 18px;margin:2px 10px;border-radius:' + rk(8) + 'px;color:' + (it.active ? t.sidebarActiveText : t.sidebarText) + ';background:' + (it.active ? t.primary : 'transparent') + ';font-size:' + fsz(0) + 'px">' +
+      '<div style="width:14px;height:14px;border-radius:4px;background:' + (it.active ? t.primaryText : mixHex(t.sidebarBg, '#FFFFFF', 0.28)) + ';opacity:' + (it.active ? '0.9' : '0.8') + ';margin-right:10px"></div>' +
+      escapeHtml(it.label) + '</div>'
+  ).join('');
+  return '<div style="width:100%;height:100%;background:' + t.sidebarBg + ';display:flex;flex-direction:column;padding:18px 0">' +
+    '<div style="height:44px;display:flex;align-items:center;gap:10px;padding:0 18px;margin-bottom:8px">' +
+      '<div style="width:28px;height:28px;background:' + t.primary + ';border-radius:' + rk(8) + 'px"></div>' +
+      '<div style="color:' + t.primaryText + ';font-size:' + fsz(2) + 'px;font-weight:600">' + escapeHtml(c.brand || ctx.spec.name || '工作台') + '</div>' +
+    '</div>' + itemHtml + '</div>';
+}
+function compTopbar(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:space-between;padding:0 24px">' +
+    '<div style="font-size:' + fsz(4) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || '') + '</div>' +
+    '<div style="display:flex;align-items:center;gap:16px;color:' + t.muted + ';font-size:' + fsz(-1) + 'px">' +
+      '<div>消息</div><div>帮助</div>' +
+      '<div style="width:1px;height:18px;background:' + t.line + '"></div>' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+        '<div style="width:28px;height:28px;background:' + t.primarySoft + ';border-radius:50%;color:' + t.primary + ';display:flex;align-items:center;justify-content:center;font-size:' + fsz(-2) + 'px">' + escapeHtml(String(c.user || '用').slice(0, 1)) + '</div>' +
+        '<div>' + escapeHtml(c.user || '') + '</div>' +
+      '</div>' +
+    '</div></div>';
+}
+function compNav(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;display:flex;align-items:center;gap:8px;padding:0 16px">' +
+    c.items.map(it => '<div style="height:32px;padding:0 16px;display:flex;align-items:center;border-radius:' + rk(8) + 'px;background:' + (it.active ? t.primarySoft : t.pillBg) + ';color:' + (it.active ? t.primary : t.muted) + ';font-size:' + fsz(-1) + 'px">' + escapeHtml(it.label) + '</div>').join('') +
+  '</div>';
+}
+function compTabs(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;display:flex;align-items:flex-end;gap:20px;padding:0 16px">' +
+    c.items.map(it => '<div style="height:100%;display:flex;align-items:center;font-size:' + fsz(0) + 'px;color:' + (it.active ? t.primary : t.muted) + ';border-bottom:2px solid ' + (it.active ? t.primary : 'transparent') + '">' + escapeHtml(it.label) + '</div>').join('') +
+  '</div>';
+}
+function compModal(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;background:' + t.modalBackdrop + ';display:flex;align-items:center;justify-content:center">' +
+    '<div style="width:520px;background:' + t.surface + ';border:1px solid ' + t.line + ';border-radius:' + rk(10) + 'px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.14)">' +
+      '<div style="height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid ' + t.line + '">' +
+        '<div style="font-size:' + fsz(2) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || '弹窗') + '</div>' +
+        '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2l10 10M12 2L2 12" stroke="' + t.muted + '" stroke-width="1.4"/></svg>' +
+      '</div>' +
+      '<div style="padding:16px 20px;display:flex;flex-direction:column;gap:10px">' + c.fields.map(f =>
+        '<div style="display:flex;align-items:center;gap:12px"><div style="width:76px;font-size:' + fsz(-1) + 'px;color:' + t.muted + ';text-align:right;flex-shrink:0">' + escapeHtml(f.label) + '</div>' + fieldBox(f, 0) + '</div>'
+      ).join('') + '</div>' +
+      '<div style="height:60px;display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:0 20px;border-top:1px solid ' + t.line + '">' +
+        c.buttons.map((b, i) => btnHtml(b, i === c.buttons.length - 1 ? 'primary' : 'default')).join('') +
+      '</div>' +
+    '</div></div>';
+}
+// 列表条目补足：需求写「通知 20 条」时模型常只给 8–12 条示例，按 minItems 循环补，标题带序号
+function buildListItems(c) {
+  const src = (c.items || []).slice();
+  const need = Math.max(c.minItems || 0, src.length);
+  const out = src.slice();
+  let i = 0;
+  while (src.length && out.length < need) {
+    const it = { ...src[i % src.length] };
+    it.title = (it.title || '') + ' ' + String(out.length + 1);
+    out.push(it);
+    i++;
+  }
+  return out;
+}
+function compList(c, sec) {
+  const t = TK();
+  const listItems = buildListItems(c);
+  return '<div style="width:100%;height:100%;padding:' + sp(12) + 'px 16px;display:flex;flex-direction:column;gap:' + sp(8) + 'px;overflow:hidden">' +
+    ((c.title || sectionTitleFor(sec)) ? '<div style="font-size:' + fsz(0) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title || sectionTitleFor(sec)) + '</div>' : '') +
+    listItems.map(it => '<div style="display:flex;align-items:center;gap:10px;padding:' + sp(8) + 'px 10px;background:' + t.metricsBg + ';border-radius:' + rk(8) + 'px">' +
+      '<div style="width:6px;height:6px;border-radius:50%;background:' + t.primary + ';flex-shrink:0"></div>' +
+      '<div style="flex:1;min-width:0"><div style="font-size:' + fsz(-1) + 'px;color:' + t.text + ';overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + escapeHtml(it.title) + '</div>' +
+      (it.desc ? '<div style="font-size:' + fsz(-2) + 'px;color:' + t.muted + ';overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + escapeHtml(it.desc) + '</div>' : '') + '</div>' +
+      (it.tag ? '<div style="font-size:' + fsz(-2) + 'px;color:' + t.primary + ';background:' + t.primarySoft + ';border-radius:4px;padding:2px 8px;flex-shrink:0">' + escapeHtml(it.tag) + '</div>' : '') +
+    '</div>').join('') + '</div>';
+}
+function compBanner(c) {
+  const t = TK();
+  return '<div style="width:100%;height:100%;display:flex;align-items:center;gap:14px;padding:0 20px;background:' + t.bannerBg + '">' +
+    '<div style="width:36px;height:36px;border-radius:18px;background:' + t.primary + ';flex-shrink:0"></div>' +
+    '<div><div style="font-size:' + fsz(1) + 'px;font-weight:600;color:' + t.text + '">' + escapeHtml(c.title) + '</div>' +
+    '<div style="font-size:' + fsz(-1) + 'px;color:' + t.muted + ';margin-top:2px">' + escapeHtml(c.text) + '</div></div></div>';
+}
+function renderComponent(c, ctx, sec) {
+  switch (c.type) {
+    case 'sidebar': return compSidebar(c, ctx);
+    case 'topbar': return compTopbar(c);
+    case 'nav': return compNav(c);
+    case 'tabs': return compTabs(c);
+    case 'form': return compForm(c, ctx, sec);
+    case 'metrics': return compMetrics(c);
+    case 'card': return compCard(c);
+    case 'chart': return compChart(c, ctx);
+    case 'table': return compTable(c, sec);
+    case 'list': return compList(c, sec);
+    case 'banner': return compBanner(c);
+    case 'button': return '<div style="padding:14px 16px">' + btnHtml(c.label, c.kind) + '</div>';
+    case 'modal': return compModal(c);
+    default: return '<div style="padding:14px 16px;font-size:13px;color:#1F2937;line-height:1.7">' + escapeHtml(c.text || '') + '</div>';
+  }
+}
+
+function renderSpecHtml(spec) {
+  const tk = tokensForSpec(spec);
+  const prevTk = RENDER_TK;
+  RENDER_TK = tk;
+  try {
+    const warnings = [];
+    const scripts = [];
+    const cdn = new Set();
+    // 需求文案先落地再渲染：模型把文案单独列在 copy 里时，必须写进组件才看得见
+    const copyRes = applySpecCopy(spec);
+    spec = copyRes.spec;
+    for (const w of copyRes.warnings) if (!warnings.includes(w)) warnings.push(w);
+    const multi = spec.pages.length > 1;
+    const pagesHtml = [];
+    const modalPages = [];
+    let n = 0; // uid 跨页递增：图表/表单控件的 DOM id 不能页内从 1 重来
+    for (const page of spec.pages) {
+      const blocks = specToBlocks(page, tk);
+      // 弹窗不参与流布局：它固定覆盖在页面上、默认隐藏，否则会常显盖住整页
+      const modalBlocks = blocks.filter(b => b.role === 'modal');
+      const geos = layoutPage({ ...page, blocks: blocks.filter(b => b.role !== 'modal') }, multi, tk);
+      const ctx = { spec, page, scripts, cdn, warnings, uid: () => (++n), tk };
+      const renderInner = (blockId, title) => {
+        const sec = page.sections.find(s => s.id === blockId);
+        let inner = '';
+        try {
+          inner = (sec ? sec.components : []).map(c => renderComponent(c, ctx, sec)).join('\n');
+        } catch (e) {
+          warnings.push('区块「' + (title || blockId) + '」渲染失败：' + ((e && e.message) || e));
+        }
+        if (!inner) inner = renderFallbackBlock({ block: { title: title || blockId } }, new Error('规格里没有可渲染的组件'));
+        return inner;
+      };
+      const chunks = geos.map(geo => wrapSpecBlock(geo, renderInner(geo.block.id, geo.block.title)));
+      const modals = modalBlocks.map(b => '<div id="' + b.id + '-root" class="proto-block proto-modal" data-proto-block="' + b.id + '" data-proto-modal="' + b.id + '" data-proto-title="' + escapeHtml(b.title) + '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
+      if (modals.length) modalPages.push(modals.length);
+      pagesHtml.push({ id: page.id, html: '<section class="proto-page"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '">\n' + chunks.concat(modals).join('\n') + '\n</section>' });
+    }
+    if (modalPages.length) scripts.push(renderModalScript());
+    if (multi) scripts.push(renderPageSwitchScript());
+    const cdnTags = [...cdn].map(u => '<script src="' + u + '"></script>').join('\n');
+    const html = [
+      '<!doctype html>',
+      '<html lang="zh-CN">',
+      '<head>',
+      '<meta charset="utf-8">',
+      '<title>' + escapeHtml(spec.name) + '</title>',
+      '<style>',
+      buildBaseCss(tk),
+      '</style>',
+      '</head>',
+      '<body>',
+      multi ? renderPageNav(spec) : '',
+      pagesHtml.map(p => p.html).join('\n'),
+      cdnTags,
+      scripts.length ? '<script>\n' + scripts.join('\n') + '\n</script>' : '',
+      '</body>',
+      '</html>',
+    ].filter(x => x !== '').join('\n');
+    const blockCount = pagesHtml.reduce((a, p) => a + (p.html.match(/class="proto-block"/g) || []).length, 0);
+    // 极限测试要的数字：最大表格行数、总元件估算（区块 + 块内元素）
+    let maxTableRows = 0;
+    for (const page of spec.pages) for (const sec of page.sections) for (const c of sec.components) {
+      if (c.type === 'table') maxTableRows = Math.max(maxTableRows, Math.max(c.rows.length, c.minRows));
+    }
+    return { html, warnings, pagesHtml, pageChunks: pagesHtml, tokens: tk, stats: { pages: spec.pages.length, blocks: blockCount, maxTableRows } };
+  } finally {
+    RENDER_TK = prevTk;
+  }
+}
+
+/* ============================================================
+ * 五步流水线：规划 → 生成内容 → 组装 → 校验 → 修复
+ * 每步产物落盘到 OUT/page-<jobId>/，失败只重跑那一步；同一 jobId 可续跑。
+ * ============================================================ */
+const PIPELINE_TOTAL = 6;
+
+function parseLastJson(text) {
+  const s = String(text || '');
+  const a = s.indexOf('{');
+  const b = s.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(s.slice(a, b + 1)); } catch (e) { return null; }
+}
+function tryParseJson(text) {
+  const s = String(text || '').trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = fence ? fence[1] : s;
+  try { return JSON.parse(body); } catch (e) { return null; }
+}
+
+/* 截断自动续写：把已输出内容作为前缀，让模型「从断点继续」，最多续 3 次 */
+async function callAIWithContinuation(cfg, messages, opts, check, label) {
+  let acc = '';
+  let rounds = 0;
+  let msgs = messages;
+  for (let round = 0; round <= 3; round++) {
+    rounds = round + 1;
+    let chunk = '';
+    try {
+      chunk = await callAI(cfg, msgs, { ...opts, noStretch: true });
+    } catch (e) {
+      if (!e || !e.truncated) throw e;
+      chunk = e.partial || '';
+    }
+    acc += chunk;
+    if (check(acc)) return { text: acc, rounds };
+    if (round === 3) break;
+    msgs = messages.concat([
+      { role: 'assistant', content: acc.slice(-8000) },
+      { role: 'user', content: '上面的输出被截断了。请从断点继续输出剩余内容：不要重复已经输出的部分，不要开场白，直接接着写。' },
+    ]);
+  }
+  return { text: acc, rounds, incomplete: true };
+}
+
+async function askModelJson(cfg, promptFile, userText, opts = {}) {
+  const system = readFileSync(promptFile, 'utf8');
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: userText },
+  ];
+  let lastErr = '';
+  const tries = Math.max(2, num(cfg.maxRetry, 2) + 1);
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const r = await callAIWithContinuation(cfg, messages, {
+      noJson: false, maxTokens: opts.maxTokens || 8192, temperature: opts.temperature == null ? 0.2 : opts.temperature,
+      jobId: opts.jobId,
+    }, s => !!tryParseJson(s), opts.label || 'json');
+    const obj = tryParseJson(r.text);
+    if (obj) return obj;
+    lastErr = r.incomplete ? '输出被反复截断' : '输出不是合法 JSON';
+    messages.push({ role: 'assistant', content: r.text.slice(0, 4000) });
+    messages.push({ role: 'user', content: '上次输出不是合法 JSON（' + lastErr + '）。请只输出一个 JSON 对象，不要解释、不要代码块围栏。' });
+  }
+  throw new Error('模型没有返回可用的 JSON：' + lastErr);
+}
+
+/* ============================================================
+ * 需求优先：抽取 → 逐条消费 → 覆盖率核验 → 未覆盖回炉
+ * 用户原话先变成可逐条验收的清单（proto/req/1）：页面/区块/字段/数据量/风格/
+ * 布局/交互/文案各一条。规划必须逐条消费，渲染完再逐条对账；漏了的只回炉
+ * 对应部分（修规格），不整页推倒重画。
+ * ============================================================ */
+const EXTRACT_REQ_MD = () => join(HERE, 'prompt', 'extract-req.md');
+const VERIFY_REQ_MD = () => join(HERE, 'prompt', 'verify-req.md');
+const REQ_KINDS = ['page', 'section', 'component', 'field', 'data', 'count', 'style', 'layout', 'interaction', 'copy'];
+const REQ_METRICS = ['pageCount', 'tableRows', 'tableCount', 'chartCount', 'modalCount', 'sidebarItems', 'tabsCount', 'fieldCount', 'metricsCount', 'listCount', 'listItems', 'navItems', 'formCount', 'buttonCount', 'sectionCount'];
+const REQ_DESIGN_PATHS = ['theme', 'primaryHue', 'density', 'radius', 'fontSize', 'nav', 'sidebarWidth', 'cardCols', 'topbar'];
+const REQ_STORE = new Map();
+
+function reqFilePath(jobId) { return join(OUT, 'page-' + jobId, '0-requirements.json'); }
+function saveReq(jobId, req) {
+  REQ_STORE.set(jobId, req);
+  try {
+    mkdirSync(join(OUT, 'page-' + jobId), { recursive: true });
+    writeFileSync(reqFilePath(jobId), JSON.stringify(req, null, 2), 'utf8');
+  } catch (e) { /* 落盘失败不影响本次生成，内存里还有 */ }
+}
+function loadReq(jobId) {
+  if (!jobId) return null;
+  if (REQ_STORE.has(jobId)) return REQ_STORE.get(jobId);
+  try {
+    const p = reqFilePath(jobId);
+    if (existsSync(p)) {
+      const r = parseLastJson(readFileSync(p, 'utf8'));
+      if (r && Array.isArray(r.items)) { REQ_STORE.set(jobId, r); return r; }
+    }
+  } catch (e) { /* 读不到就当没有 */ }
+  return null;
+}
+
+// 单条验收方式归一化：只收五种可判定类型，判不了的条目直接丢弃（宁少不假）
+function normalizeReqCheck(raw) {
+  const c = raw && typeof raw === 'object' ? raw : {};
+  const type = ['text', 'copy', 'count', 'design', 'interaction'].includes(String(c.type)) ? String(c.type) : '';
+  if (!type) return null;
+  if (type === 'text' || type === 'copy') {
+    const atoms = (Array.isArray(c.atoms) ? c.atoms : [c.atoms])
+      .filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()).slice(0, 4);
+    if (!atoms.length) return null;
+    return { type, atoms };
+  }
+  if (type === 'count') {
+    const metric = REQ_METRICS.includes(String(c.metric)) ? String(c.metric) : '';
+    const min = Math.round(num(c.min, 0));
+    if (!metric || min < 1) return null;
+    return { type, metric, min: Math.min(500, min) };
+  }
+  if (type === 'design') {
+    const path = REQ_DESIGN_PATHS.includes(String(c.path)) ? String(c.path) : '';
+    if (!path || c.value == null || c.value === '') return null;
+    const out = { type, path, value: c.value };
+    const tol = num(c.tol, 0);
+    if (tol > 0) out.tol = tol;
+    return out;
+  }
+  const value = ['modal', 'collapse', 'tab', 'switch', 'filter'].includes(String(c.value)) ? String(c.value) : '';
+  if (!value) return null;
+  return { type, value };
+}
+
+function normalizeReqDesign(raw) {
+  const d = raw && typeof raw === 'object' ? raw : {};
+  const out = {
+    styleRequest: String(d.styleRequest || '').slice(0, 400),
+    theme: ['light', 'dark'].includes(String(d.theme)) ? String(d.theme) : 'light',
+    primaryHue: ['green', 'blue', 'purple', 'orange', 'red', 'cyan', 'gray'].includes(String(d.primaryHue)) ? String(d.primaryHue) : 'green',
+    density: ['compact', 'normal', 'loose'].includes(String(d.density)) ? String(d.density) : 'normal',
+    radius: ['small', 'normal', 'large'].includes(String(d.radius)) ? String(d.radius) : 'normal',
+    fontSize: Math.min(20, Math.max(11, Math.round(num(d.fontSize, 14)))),
+    nav: d.nav === 'top' ? 'top' : 'left',
+    sidebarWidth: Math.min(400, Math.max(160, Math.round(num(d.sidebarWidth, 220)))),
+    cardCols: Math.min(6, Math.max(1, Math.round(num(d.cardCols, 3)))),
+    topbar: d.topbar === true,
+  };
+  return out;
+}
+
+// 需求清单归一化：id 重编（r1…）、kind/check 白名单、pageCount 夹区间；
+// 抽取模型偶尔多给字段/坏字段，坏条目丢弃而不是让整份清单失败。
+function normalizeReq(raw, userPrompt) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const seen = new Set();
+  const items = [];
+  for (const it of (Array.isArray(r.items) ? r.items : [])) {
+    if (!it || typeof it !== 'object') continue;
+    const kind = REQ_KINDS.includes(String(it.kind)) ? String(it.kind) : 'component';
+    const text = String(it.text || '').trim().slice(0, 60);
+    // 「通知列表 20 条」说的是条目数不是列表个数：listCount 大数一律改判 listItems，避免覆盖率算错
+    if (it.check && String(it.check.type) === 'count' && String(it.check.metric) === 'listCount' && num(it.check.min, 0) > 3) {
+      it.check = { ...it.check, metric: 'listItems' };
+    }
+    if (!text) continue;
+    const check = normalizeReqCheck(it.check);
+    if (!check) continue;
+    let id = 'r' + (items.length + 1);
+    while (seen.has(id)) id += 'x';
+    seen.add(id);
+    items.push({ id, kind, text, check });
+  }
+  const pc = r.pageCount && typeof r.pageCount === 'object' ? r.pageCount : {};
+  return {
+    language: 'proto/req/1',
+    goal: String(r.goal || userPrompt || '').slice(0, 80),
+    name: String(r.name || '').slice(0, 20),
+    pageCount: { min: Math.min(12, Math.max(1, Math.round(num(pc.min, 1)))), exact: pc.exact === true },
+    design: normalizeReqDesign(r.design),
+    items,
+  };
+}
+
+async function extractRequirements(cfg, userPrompt, jobId) {
+  const t0 = Date.now();
+  const raw = await askModelJson(cfg, EXTRACT_REQ_MD(), userPrompt, { maxTokens: 4096, temperature: 0.1, label: 'req', jobId });
+  const req = normalizeReq(raw, userPrompt);
+  req.jobId = jobId;
+  req.ms = Date.now() - t0;
+  if (!req.items.length) throw new Error('需求清单是空的（抽取模型没拆出可验收条目）');
+  saveReq(jobId, req);
+  return req;
+}
+
+// 需求清单注入规划：一行设计设定 + 逐条带判定方式，模型照着填，不靠猜
+function reqBriefText(req) {
+  if (!req) return '';
+  const lines = ['【需求清单（proto/req/1）——逐条消费，一条都不能丢】'];
+  lines.push('总目标：' + (req.goal || ''));
+  lines.push('页数下限：' + req.pageCount.min + (req.pageCount.exact ? '（要精确）' : '（只许多不许少）'));
+  if (req.design.styleRequest) lines.push('风格原话：' + req.design.styleRequest);
+  lines.push('设计设定：' + JSON.stringify(req.design));
+  for (const it of req.items) lines.push('- ' + it.id + ' [' + it.kind + '] ' + it.text + ' → ' + JSON.stringify(it.check));
+  lines.push('生成前先对照本清单：每个 page 条目单独成页；每个 count 的 min 写进对应组件（tableRows→表格 minRows，listItems→列表 minItems，chartCount→图表个数，metricsCount→指标卡个数，fieldCount→表单字段数）；风格/布局落到 designTokens/layout；交互落到 interactions；文案落到 copy 与组件；页面数 ≥ ' + req.pageCount.min + '。');
+  return lines.join('\n\n');
+}
+
+function normText(s) { return String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase(); }
+
+function htmlTextOf(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ').trim();
+}
+/* 需求文案落地：spec.copy 是模型单独列出的「指定文案」，渲染器必须把它写进目标组件，
+ * 否则文案只活在规格里、页面看不见——覆盖率会误判成 100%。落点按 where 的头部匹配
+ * section.id / component.id / page.id；匹配不到记 warning，交给覆盖率核验暴露。 */
+function applySpecCopy(spec) {
+  const warnings = [];
+  const copy = Array.isArray(spec.copy) ? spec.copy : [];
+  if (!copy.length) return { spec, warnings };
+  let out;
+  try { out = JSON.parse(JSON.stringify(spec)); } catch (e) { return { spec, warnings: ['规格拷贝失败，文案未应用'] }; }
+  const byId = (id) => {
+    for (const p of out.pages) {
+      if (p.id === id) return { obj: p, kind: 'page' };
+      for (const sec of p.sections) {
+        if (sec.id === id) return { obj: sec, kind: 'section', page: p };
+        for (const c of sec.components) if (c.id === id) return { obj: c, kind: 'comp', sec };
+      }
+    }
+    return null;
+  };
+  for (const cp of copy) {
+    const where = String(cp.where || '').trim();
+    const text = String(cp.text || '');
+    if (!where || !text) continue;
+    const mm = /^([^.]+)(?:\.(.+))?$/.exec(where);
+    if (!mm) { warnings.push('文案「' + text + '」落点「' + where + '」无法解析，已跳过'); continue; }
+    let hit = byId(mm[1]);
+    if (!hit) { warnings.push('文案「' + text + '」落点「' + where + '」在规格里找不到，已跳过'); continue; }
+    const slot = String(mm[2] || '').toLowerCase();
+    // 若命中的是 section 且该 section 只有一个组件，视同命中那个组件
+    const targetSec = hit.kind === 'section' ? hit.obj : (hit.kind === 'comp' ? null : null);
+    const comp = hit.kind === 'comp' ? hit.obj : (targetSec && targetSec.components && targetSec.components.length === 1 ? targetSec.components[0] : null);
+    const isButtonSlot = /button|按钮/.test(slot);
+    if (isButtonSlot) {
+      const buttons = comp && Array.isArray(comp.buttons) ? comp.buttons : (targetSec && Array.isArray(targetSec.buttons) ? targetSec.buttons : null);
+      if (buttons && buttons.length) {
+        const idx = Math.min(Number((slot.match(/\d+/) || [0])[0]) || 0, buttons.length - 1);
+        if (typeof buttons[idx] === 'string') buttons[idx] = text;
+        else if (buttons[idx] && typeof buttons[idx] === 'object') buttons[idx].label = text;
+        continue;
+      }
+      warnings.push('文案「' + text + '」要落到「' + where + '」的按钮，但该处没有按钮');
+      continue;
+    }
+    if (hit.kind === 'page') { hit.obj.title = text; continue; }
+    if (!slot || slot === 'title' || slot.includes('title') || slot.includes('标题')) {
+      // 页面渲染用的是「组件」title，section.title 只是布局标签；两边都写才不会出现
+      // 「规格里有标题、页面上没有」的空标题块
+      if (hit.kind === 'section') {
+        hit.obj.title = text;
+        for (const c of (hit.obj.components || [])) if (c && typeof c.title === 'string') c.title = text;
+        continue;
+      }
+      if (comp) { comp.title = text; continue; }
+    }
+    if (slot.includes('label') || slot.includes('字段') || slot.includes('placeholder')) {
+      const fields = comp && Array.isArray(comp.fields) ? comp.fields : null;
+      if (fields && fields.length) {
+        const idx = Math.min(Number((slot.match(/\d+/) || [0])[0]) || 0, fields.length - 1);
+        fields[idx].label = text;
+        continue;
+      }
+    }
+    if (typeof hit.obj.text === 'string') { hit.obj.text = text; continue; }
+    if (comp && typeof comp.text === 'string') { comp.text = text; continue; }
+    warnings.push('文案「' + text + '」落点「' + where + '」不是可写文本槽，已跳过');
+  }
+  return { spec: out, warnings };
+}
+// 弹窗交互：默认隐藏，点同名按钮/文字打开，点取消/关闭/遮罩关闭。
+function renderModalScript() {
+  return '(function(){\n' +
+    '  var modals=document.querySelectorAll("[data-proto-modal]");\n' +
+    '  document.addEventListener("click",function(e){\n' +
+    '    var t=e.target;if(!t||!t.closest)return;\n' +
+    '    var inModal=t.closest("[data-proto-modal]");\n' +
+    '    if(inModal){\n' +
+    '      var txt=(t.textContent||"").trim();var tag=t.tagName?t.tagName.toLowerCase():"";\n' +
+    '      if(txt==="取消"||txt==="关闭"||txt==="关闭弹窗"||tag==="svg"||t.closest("svg")||t===inModal)inModal.hidden=true;\n' +
+    '      return;\n' +
+    '    }\n' +
+    '    var btn=t.closest("button,a,[role=button]")||t;\n' +
+    '    var s=(btn.textContent||"").trim();if(!s)return;\n' +
+    '    for(var i=0;i<modals.length;i++){\n' +
+    '      var ti=(modals[i].getAttribute("data-proto-title")||"").trim();\n' +
+    '      if(ti&&(s===ti||s.indexOf(ti)>=0||(s.length>=2&&ti.indexOf(s)>=0))){modals[i].hidden=false;return;}\n' +
+    '    }\n' +
+    '  });\n' +
+    '})();';
+}
+// 规格里所有字符串值都算「页面上应该能看见」：标题/标签/文案/表格数据/图表分类都在里面
+function specTextOf(spec) {
+  const parts = [];
+  const walk = v => {
+    if (typeof v === 'string') { if (v.trim()) parts.push(v); }
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(spec && spec.pages);
+  return parts.join(' ');
+}
+
+/* 覆盖率指标：能数、能比对的全部由代码算，模型只补判「文字/位置」这种规则判不了的 */
+function measureSpec(spec, html) {
+  const tk = tokensForSpec(spec);
+  const metrics = {
+    pageCount: spec.pages.length, sectionCount: 0, tableRows: 0, tableCount: 0, chartCount: 0,
+    modalCount: 0, tabsCount: 0, listCount: 0, sidebarItems: 0, navItems: 0, fieldCount: 0,
+    metricsCount: 0, formCount: 0, buttonCount: 0, listItems: 0,
+  };
+  for (const page of spec.pages) {
+    let secN = 0;
+    for (const sec of page.sections) {
+      if (!/^(sidebar|topbar|nav|tabs)$/.test(sec.kind)) secN++;
+      for (const c of sec.components) {
+        switch (c.type) {
+          case 'table': metrics.tableCount++; metrics.tableRows = Math.max(metrics.tableRows, Math.max(c.rows.length, c.minRows)); break;
+          case 'chart': metrics.chartCount++; break;
+          case 'modal': metrics.modalCount++; break;
+          case 'tabs': metrics.tabsCount += c.items.length; break;
+          case 'list': metrics.listCount++; metrics.listItems = Math.max(metrics.listItems, Math.max(c.items.length, c.minItems || 0)); break;
+          case 'sidebar': metrics.sidebarItems = Math.max(metrics.sidebarItems, c.items.length); break;
+          case 'nav': metrics.navItems = Math.max(metrics.navItems, c.items.length); break;
+          case 'metrics': metrics.metricsCount = Math.max(metrics.metricsCount, c.items.length); break;
+          case 'form': metrics.formCount++; metrics.fieldCount = Math.max(metrics.fieldCount, c.fields.length); metrics.buttonCount += c.buttons.length; break;
+          default: break;
+        }
+      }
+    }
+    metrics.sectionCount = Math.max(metrics.sectionCount, secN);
+  }
+  const ixs = new Set((spec.interactions || []).map(x => x.type));
+  if (metrics.modalCount > 0) ixs.add('modal');
+  if (metrics.tabsCount > 0) ixs.add('tab');
+  if (spec.pages.length > 1) ixs.add('switch');
+  if (spec.pages.some(p => p.sections.some(s => s.kind === 'filter'))) ixs.add('filter');
+  const hasTopbar = !!(spec.layout && spec.layout.topbar === true) || spec.pages.some(p => p.sections.some(s => s.kind === 'topbar'));
+  // 文本类需求只能用「页面实际文字」判定：混入规格字段会让没落地的文案也判成覆盖（覆盖率虚高）
+  const htmlText = htmlTextOf(html);
+  const text = htmlText || specTextOf(spec);
+  const hasModalMarkup = /data-proto-modal/.test(String(html || ''));
+  return { metrics, tokens: tk, ixs, hasTopbar, hasModalMarkup, pages: spec.pages.length, text, norm: normText(text) };
+}
+
+function designCovered(c, m) {
+  const tk = m.tokens;
+  const radiusMap = { small: 8, normal: 12, large: 18 };
+  switch (c.path) {
+    case 'theme': {
+      const ok = tk.theme === String(c.value);
+      return { covered: ok, where: 'theme=' + tk.theme, reason: ok ? '' : '主题是 ' + tk.theme + '，要求 ' + c.value };
+    }
+    case 'primaryHue': {
+      const fam = hueFamily(tk.primary);
+      const ok = fam === String(c.value);
+      return { covered: ok, where: '主色 ' + tk.primary + '（' + fam + '）', reason: ok ? '' : '主色是 ' + fam + ' 系，要求 ' + c.value };
+    }
+    case 'density': {
+      const ok = tk.density === String(c.value);
+      return { covered: ok, where: 'density=' + tk.density, reason: ok ? '' : '密度是 ' + tk.density + '，要求 ' + c.value };
+    }
+    case 'radius': {
+      const named = radiusMap[String(c.value)];
+      const want = named != null ? named : Number(c.value);
+      const tol = num(c.tol, 0) || (named != null ? 6 : 2);
+      const ok = Number.isFinite(want) && Math.abs(tk.radius - want) <= tol;
+      return { covered: ok, where: 'radius=' + tk.radius, reason: ok ? '' : '圆角 ' + tk.radius + 'px，要求 ' + c.value };
+    }
+    case 'fontSize': {
+      const tol = num(c.tol, 0) || 2;
+      const ok = Math.abs(tk.fontSize - Number(c.value)) <= tol;
+      return { covered: ok, where: 'fontSize=' + tk.fontSize, reason: ok ? '' : '字号 ' + tk.fontSize + 'px，要求 ' + c.value };
+    }
+    case 'nav': {
+      const ok = tk.nav === String(c.value);
+      return { covered: ok, where: 'nav=' + tk.nav, reason: ok ? '' : '导航位置是 ' + tk.nav + '，要求 ' + c.value };
+    }
+    case 'sidebarWidth': {
+      const tol = num(c.tol, 0) || 12;
+      const ok = Math.abs(tk.sidebarWidth - Number(c.value)) <= tol;
+      return { covered: ok, where: 'sidebarWidth=' + tk.sidebarWidth, reason: ok ? '' : '侧栏宽 ' + tk.sidebarWidth + 'px，要求 ' + c.value };
+    }
+    case 'cardCols': {
+      const ok = tk.cardCols === Number(c.value);
+      return { covered: ok, where: 'cardCols=' + tk.cardCols, reason: ok ? '' : '卡片 ' + tk.cardCols + ' 列，要求 ' + c.value };
+    }
+    case 'topbar': {
+      const ok = m.hasTopbar === !!c.value;
+      return { covered: ok, where: 'topbar=' + m.hasTopbar, reason: ok ? '' : (m.hasTopbar ? '有顶栏，要求没有' : '没有顶栏，要求有') };
+    }
+    default:
+      return { covered: false, reason: '未知设计项 ' + c.path };
+  }
+}
+
+function evalCheck(item, m) {
+  const c = item.check || {};
+  if (c.type === 'text' || c.type === 'copy') {
+    const hit = c.atoms.filter(a => m.norm.includes(normText(a)));
+    const ok = c.type === 'text' ? hit.length > 0 : hit.length === c.atoms.length;
+    const lost = c.atoms.filter(a => !hit.includes(a));
+    return { covered: ok, where: hit.join(' / '), reason: ok ? '' : '页面文字里找不到「' + lost.join('」「') + '」' };
+  }
+  if (c.type === 'count') {
+    const got = Number(m.metrics[c.metric] || 0);
+    const ok = got >= c.min;
+    return { covered: ok, where: c.metric + '=' + got, reason: ok ? '' : (c.metric + ' 只有 ' + got + '，要求 ≥ ' + c.min) };
+  }
+  if (c.type === 'design') return designCovered(c, m);
+  if (c.type === 'interaction') {
+    // 弹窗这类交互不能只看规格里写了：页面上要有真正的弹窗结构（隐藏层也算），否则不算落地
+    const ok = m.ixs.has(c.value) && (c.value !== 'modal' || m.hasModalMarkup === true);
+    return { covered: ok, where: 'interactions=' + [...m.ixs].join(','), reason: ok ? '' : '没有对应交互（' + c.value + '）' };
+  }
+  return { covered: false, reason: '未知判定方式' };
+}
+
+// 采信模型自评的条件：where 必须能在页面文字里找到具体中文位置，
+// 否则「我觉得有」会虚高覆盖率——宁可不采信。
+function evidenceOk(where, norm) {
+  const w = String(where || '');
+  const frags = w.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+  if (!frags.length) return false;
+  const n = normText(norm);
+  return frags.some(f => n.includes(normText(f)));
+}
+
+async function verifyCoverageByModel(cfg, req, missing, spec, m, jobId) {
+  const system = readFileSync(VERIFY_REQ_MD(), 'utf8');
+  const specBrief = JSON.stringify({
+    pages: spec.pages.map(p => ({
+      title: p.title,
+      sections: p.sections.map(s => ({
+        kind: s.kind, title: s.title,
+        components: s.components.map(c => ({
+          type: c.type, title: c.title || '', label: c.label || '',
+          items: (c.items || []).length, fields: (c.fields || []).length, buttons: c.buttons || [],
+          rows: (c.rows || []).length, columns: (c.columns || []).map(x => x.label).slice(0, 8),
+        })),
+      })),
+    })),
+    designTokens: m.tokens,
+    interactions: [...m.ixs],
+    metrics: m.metrics,
+  });
+  const content = [
+    '需求清单里这些条目规则没找到，请核对：',
+    JSON.stringify(missing.map(x => ({ id: x.id, text: x.text, check: x.check }))),
+    '页面规格摘要：' + specBrief,
+    '页面可见文字（可能截断）：' + m.text.slice(0, 6000),
+    '逐条输出 covered 与 where（where 写页面上具体的中文位置，找不到就写空并判 false）。',
+  ].join('\n\n');
+  const r = await callAIWithContinuation(cfg, [
+    { role: 'system', content: system },
+    { role: 'user', content },
+  ], { maxTokens: 2048, temperature: 0.1, jobId }, s => !!tryParseJson(s), 'verify');
+  const obj = tryParseJson(r.text) || {};
+  const out = {};
+  for (const x of (Array.isArray(obj.results) ? obj.results : [])) {
+    if (x && x.id) out[String(x.id)] = { covered: !!x.covered, where: String(x.where || '') };
+  }
+  return out;
+}
+
+async function checkCoverage(cfg, req, spec, html, jobId, opts = {}) {
+  const m = measureSpec(spec, html);
+  // htmlOnly：单次生成模式只有 HTML 文本，数量/设计/交互类需求在该模式下无法核验，
+  // 标记 skipped 而不是报缺失（否则单次模式覆盖率永远是错的，反而掩盖真正的文案丢失）。
+  const rows = (req.items || []).map(it => {
+    if (opts.htmlOnly && (it.check.type === 'design' || it.check.type === 'count' || it.check.type === 'interaction')) {
+      return { id: it.id, kind: it.kind, text: it.text, check: it.check, covered: null, skipped: true, where: '单次模式不核验', reason: '单次模式无法核验数量/设计/交互', by: 'rule' };
+    }
+    const r = evalCheck(it, m);
+    return { id: it.id, kind: it.kind, text: it.text, check: it.check, covered: !!r.covered, where: r.where || '', reason: r.reason || '', by: 'rule' };
+  });
+  const miss = rows.filter(r => r.covered === false);
+  if (miss.length && opts.model !== false && cfg.aiReqVerifyModel !== false) {
+    try {
+      const mr = await verifyCoverageByModel(cfg, req, miss, spec, m, jobId);
+      for (const row of miss) {
+        const x = mr[row.id];
+        // 模型说「有」不算数：文案类还要 atoms 全部能在页面文字里找到；
+        // 否则「规格摘要里有、页面上没有」会被自评放过（实测表格标题就是这么漏的）
+        const atoms = (row.check && row.check.atoms) || [];
+        const atomsOk = !atoms.length || atoms.every(a => m.text.includes(a));
+        if (x && x.covered && evidenceOk(x.where, m.norm) && atomsOk) {
+          row.covered = true;
+          row.by = 'model';
+          row.where = x.where;
+          row.reason = '';
+        }
+      }
+    } catch (e) { /* 自评失败不阻断：规则判定为准，缺的照样报出来 */ }
+  }
+  const judged = rows.filter(r => r.covered !== null);
+  const covered = judged.filter(r => r.covered).length;
+  const expectedPages = (req.pageCount && req.pageCount.min) || 1;
+  // 页数下限单独置顶：抽到 page items 的清单不一定有 pageCount，req.pageCount 是总闸门；
+  // 有 page items 时缺页也会表现为「页面条目未覆盖」，但页数闸门更直接，所以两条都留。
+  if (!opts.htmlOnly && spec.pages.length < expectedPages && !rows.some(r => r.id === 'r-pagecount')) {
+    rows.push({ id: 'r-pagecount', kind: 'count', text: '页面数 ≥ ' + expectedPages, check: { type: 'count', metric: 'pageCount', min: expectedPages }, covered: false, where: 'pages=' + spec.pages.length, reason: '页数只有 ' + spec.pages.length + '，要求 ≥ ' + expectedPages, by: 'rule' });
+  }
+  const allJudged = rows.filter(r => r.covered !== null);
+  const ok = allJudged.every(r => r.covered);
+  const report = {
+    ok,
+    total: allJudged.length,
+    covered: allJudged.filter(r => r.covered).length,
+    ratio: allJudged.length ? Math.round((allJudged.filter(r => r.covered).length / allJudged.length) * 1000) / 10 : 100,
+    missing: rows.filter(r => r.covered === false),
+    skipped: rows.filter(r => r.covered === null).length,
+    rows,
+    design: req.design || null,
+    tokens: m.tokens,
+    pages: spec.pages.length,
+    expectedPages,
+  };
+  if (jobId) {
+    try { writeFileSync(join(OUT, 'page-' + jobId, '4-coverage.json'), JSON.stringify(report, null, 2), 'utf8'); } catch (e) { /* 落盘失败不影响结果 */ }
+  }
+  return report;
+}
+
+async function repairCoverage(cfg, spec, coverage, req, userPrompt, jobId) {
+  const system = readFileSync(SPEC_MD(), 'utf8');
+  const content = [
+    '原始需求：' + userPrompt,
+    reqBriefText(req),
+    '当前规格（完整 JSON）：' + JSON.stringify(spec),
+    '渲染后逐条核验，下面这些需求没有覆盖（必须补上，一条都不能丢）：',
+    (coverage.missing || []).map(x => '- ' + x.id + ' [' + x.kind + '] ' + x.text + '（判定：' + JSON.stringify(x.check) + '；' + (x.reason || '') + '）').join('\n'),
+    '落点要求（文案/字段类缺失必须写进组件文字，否则渲染后照样判缺失）：',
+    '- 文案/字段：写进对应组件的 title、label、desc 或 fields[].label（卡片字段用 fields），表格列名用 columns[].label；',
+    '- 指定文案：同时加到 copy[]（where 写组件 id 或 section id，如 "card-customer.fields"）；',
+    '- 数量类：写进组件的 minRows/minItems/items 个数；',
+    coverage.pages < coverage.expectedPages ? '页面数 ' + coverage.pages + ' 少于要求的 ' + coverage.expectedPages + ' 页，必须补页。' : '',
+    '只输出修正后的完整规格 JSON（proto/spec/1）：保留已覆盖的内容，补齐缺失项；designTokens/layout/interactions/copy 同步补齐，不许为了省事删页面或删区块。不要解释。',
+  ].filter(Boolean).join('\n\n');
+  const r = await callAIWithContinuation(cfg, [
+    { role: 'system', content: system },
+    { role: 'user', content },
+  ], { maxTokens: 8192, temperature: 0.2, jobId }, s => !!tryParseJson(s), 'repair-req');
+  const obj = tryParseJson(r.text);
+  if (!obj) throw new Error('需求回炉没有返回合法规格 JSON');
+  return normalizeSpec(obj, userPrompt);
+}
+
+/* 兜底补入：回炉 3 轮仍没落位的文案/字段，不能就这么丢。
+ * 优先落到目标页的卡片字段/列表条目（最接近原意的位置），实在没有落点才加一个文字块；
+ * 每条都记进 warnings，报告里能查到「哪几条是兜底补的」。 */
+function applyReqFallback(spec, coverage) {
+  const missing = (coverage.missing || []).filter(x => x.check && (x.check.type === 'text' || x.check.type === 'copy'));
+  if (!missing.length) return { spec, added: 0 };
+  let out;
+  try { out = JSON.parse(JSON.stringify(spec)); } catch (e) { return { spec, added: 0 }; }
+  const atomsOf = (x) => (x.check.atoms || []).slice();
+  let added = 0;
+  for (const x of missing) {
+    const atoms = atomsOf(x);
+    if (!atoms.length) continue;
+    const joined = atoms.join(' / ');
+    // 目标页：用二字片段（bigram）重合度挑最像的页；都比不上才落第一页
+    // （只按完整词匹配会把「订单状态筛选标签」当整体，永远匹配不到「订单管理」页）
+    const text = String(x.text || '');
+    const grams = [];
+    for (let i = 0; i < text.length - 1; i++) { const g = text.slice(i, i + 2); if (/[\u4e00-\u9fa5]{2}/.test(g)) grams.push(g); }
+    let page = out.pages[0], best = 0;
+    for (const p of out.pages) {
+      const hay = p.title + ' ' + p.sections.map(s => (s.title || '') + ' ' + (s.components || []).map(c => (c.title || '') + (c.label || '')).join(' ')).join(' ');
+      const score = grams.reduce((a, g) => a + (hay.includes(g) ? 1 : 0), 0);
+      if (score > best) { best = score; page = p; }
+    }
+    // 页签类缺失（状态筛选标签等）：优先补成该页 tabs 的页签，比在页面底部加一行文字更像原设计
+    const tabs = page.sections.flatMap(s => (s.components || [])).find(c => c && c.type === 'tabs');
+    if (tabs && /标签|页签|Tab|筛选/.test(text)) {
+      if (!Array.isArray(tabs.items)) tabs.items = [];
+      for (const a of atoms) {
+        if (!tabs.items.some(it => it && it.label === a) && tabs.items.length < 8) tabs.items.push({ label: a, active: false });
+      }
+      added++;
+      continue;
+    }
+    const card = page.sections.flatMap(s => (s.components || [])).find(c => c && c.type === 'card');
+    const list = page.sections.flatMap(s => (s.components || [])).find(c => c && c.type === 'list');
+    const isField = /字段|卡片/.test(String(x.text || ''));
+    if (card && isField) {
+      if (!Array.isArray(card.fields)) card.fields = [];
+      for (const a of atoms) {
+        if (!card.fields.some(f => f && f.label === a)) card.fields.push({ label: a, value: '' });
+      }
+      added++;
+      continue;
+    }
+    if (list && /列表|通知|记录|条目/.test(String(x.text || ''))) {
+      if (!Array.isArray(list.items)) list.items = [];
+      for (const a of atoms) {
+        if (!list.items.some(it => it && it.title === a)) list.items.push({ title: a, desc: '', tag: '' });
+      }
+      added++;
+      continue;
+    }
+    // 最后落点：该页加一个文字块（同一页只加一块，多条文案合并）
+    let slot = page.sections.find(s => s.id === 'req-fallback-text');
+    if (!slot) {
+      slot = { id: 'req-fallback-text', kind: 'text', title: '需求补充', span: 'full', h: 72, components: [{ type: 'text', id: 'req-fallback-text-c', text: joined }] };
+      page.sections.push(slot);
+    } else {
+      slot.components[0].text = (slot.components[0].text ? slot.components[0].text + ' / ' : '') + joined;
+    }
+    added++;
+  }
+  return { spec: out, added };
+}
+
+/* 结构校验：收尾、块数、必要标签 */
+function checkPrototypeHtml(html, expectedBlocks) {
+  const problems = [];
+  const s = String(html || '');
+  if (!/<\/html>\s*$/i.test(s.trim())) problems.push('HTML 没有以 </html> 收尾');
+  if (!/<body[\s>]/i.test(s)) problems.push('缺少 <body>');
+  if (!/<head[\s>]/i.test(s)) problems.push('缺少 <head>');
+  const blocks = (s.match(/class="proto-block"/g) || []).length;
+  if (expectedBlocks != null && blocks !== expectedBlocks) problems.push('区块数不对：规划 ' + expectedBlocks + ' 块，实际 ' + blocks + ' 块');
+  const nodes = (s.match(/<(?:div|span|td|th|p|h[1-6]|input|select|button)\b/gi) || []).length;
+  return { ok: problems.length === 0, problems, blocks, nodes };
+}
+
+/* 视觉指标：用 scripts/visual-metrics.py 把源 HTML 按 1440×900 截图，与 Axure 渲染图逐块比。
+ * 没装 python/PIL/Chrome 时返回 { ok:false, error }，上层只记 soft 提示，不阻断生成。 */
+async function measureVisualDiff(cfg, htmlPath, previewPath) {
+  try {
+    if (!htmlPath || !previewPath || !existsSync(htmlPath) || !existsSync(previewPath)) {
+      return { ok: false, error: '缺少源页或预览图' };
+    }
+    const py = effectivePython(cfg);
+    const r = await run(py, [
+      join(HERE, 'scripts', 'visual-metrics.py'),
+      '--source-html', htmlPath,
+      '--preview', previewPath,
+      '--viewport', '1440x900',
+    ], { env: pythonEnv(cfg), timeout: 180000 });
+    const j = parseLastJson(r.out);
+    if (!j || !j.ok) return { ok: false, error: (j && j.error) || (r.err || r.out || '').slice(-200) || '脚本没有输出' };
+    return { ok: true, mean: j.visual && j.visual.mean, blocks: j.visual && j.visual.blocks, align: j.align };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
+}
+
+/* 产物校验：Axure 官方程序集加载 + 官方 HTML 编译 + 结构零问题 */
+async function verifyRpFile(rpPath, opts = {}) {
+  if (!rpPath || !existsSync(rpPath)) return { ok: false, accepted: false, problems: ['没有生成 .rp 文件'], blocking: ['没有生成 .rp 文件'], soft: [] };
+  const blocking = [];
+  const soft = [];
+  const nc = await run(process.execPath, [join(VENDOR, 'scripts', 'native-check.mjs'), rpPath, '--compile', '--json'], { timeout: 180000 });
+  const native = parseLastJson(nc.out);
+  const nst = native && native.status;
+  let accepted = nst === 'accepted';
+  if (nst === 'unavailable' || nst === 'unsupported' || nst === 'skipped') {
+    // 目标版本是 Axure 9（或本机没装对应程序集）时编译桥不可用：
+    // 退回「加载级」校验，这不算失败，但要在响应里说清楚——别让用户以为编译级过了。
+    const nc2 = await run(process.execPath, [join(VENDOR, 'scripts', 'native-check.mjs'), rpPath, '--json'], { timeout: 120000 });
+    const n2 = parseLastJson(nc2.out);
+    accepted = !!(n2 && n2.status === 'accepted');
+    if (accepted) {
+      soft.push('编译级跳过：本机没有 RP' + (native && native.version ? native.version : '？') + ' 的编译桥（' + nst + '），已通过加载级校验');
+    } else if (n2 && (n2.status === 'unavailable' || n2.status === 'unsupported' || n2.status === 'skipped')) {
+      // 本机连对应版本的 Axure 都没装：原生加载级也跑不了，这时只做结构校验，
+      // 但必须明说「没做原生校验」，不能假装通过——报告与前端都会看到这条软提示。
+      soft.push('原生校验跳过：本机没有 RP' + (native && native.version ? native.version : '？') + ' 程序集（' + nst + '/' + n2.status + '），只做了结构校验');
+    } else {
+      blocking.push('加载级校验：' + (n2 ? n2.status : ('校验脚本无输出：' + (nc2.err || nc2.out || '').slice(-200))));
+    }
+  } else if (!accepted) {
+    blocking.push('v11 编译：' + (native ? nst : ('校验脚本失败：' + (nc.err || nc.out || '').slice(-200))));
+  }
+  const rr = await run(process.execPath, [join(VENDOR, 'scripts', 'rp-read.mjs'), rpPath, '--json'], { timeout: 120000 });
+  const read = parseLastJson(rr.out);
+  const rpProblems = (read && Array.isArray(read.problems)) ? read.problems : [];
+  for (const p of rpProblems.slice(0, 10)) blocking.push('结构：' + (p && p.message ? p.message : JSON.stringify(p)));
+  // 第四道关：视觉指标（源页截图 vs Axure 渲染，mean 越低越好）。算不出来只记 soft，不判失败。
+  const visual = opts.visual || null;
+  if (visual && visual.ok && Number.isFinite(visual.mean)) {
+    if (visual.mean > 12) soft.push('视觉差异 ' + visual.mean + '%（阈值 12%）：源页与 Axure 渲染差距偏大，建议减少渐变/阴影/自定义字体');
+  } else if (visual && visual.error) {
+    soft.push('视觉指标没算出来：' + String(visual.error).slice(0, 120));
+  }
+  return { ok: blocking.length === 0, accepted, problems: [...blocking, ...soft], blocking, soft, native, read, visual };
+}
+
+function locateFailedComponents(spec, problems) {
+  const text = (problems || []).join('\n');
+  const hits = [];
+  for (const page of spec.pages) {
+    for (const sec of page.sections) {
+      if (text.includes(sec.id)) hits.push({ page: page.id, section: sec.id });
+      for (const c of sec.components) {
+        if (text.includes(c.id)) hits.push({ page: page.id, section: sec.id, component: c.id });
+      }
+    }
+  }
+  return hits;
+}
+
+async function repairSpec(cfg, spec, problems, targets, userPrompt, jobId, req) {
+  const system = readFileSync(SPEC_MD(), 'utf8');
+  const content = [
+    '原始需求：' + userPrompt,
+    ...(req ? [reqBriefText(req), '修转换问题时不许删需求清单里的任何条目；确实要删数据请保留区块与字段，只改导致转换失败的属性。'] : []),
+    '当前规格：' + JSON.stringify(spec),
+    '渲染后转换/编译没通过，问题：\n' + problems.slice(0, 6).join('\n'),
+    targets.length ? '优先检查这些区块/组件：' + JSON.stringify(targets) : '请整体检查规格，修掉会导致转换失败的地方。',
+    '只输出修正后的完整规格 JSON（proto/spec/1），其它内容保持不变，不要解释。',
+  ].join('\n\n');
+  const r = await callAIWithContinuation(cfg, [
+    { role: 'system', content: system },
+    { role: 'user', content },
+  ], { maxTokens: 8192, temperature: 0.2, jobId }, s => !!tryParseJson(s), 'repair');
+  const obj = tryParseJson(r.text);
+  if (!obj) throw new Error('修复轮没有返回合法规格 JSON');
+  return normalizeSpec(obj, userPrompt);
+}
+
+/* 主路径：需求优先 → 规格渲染 → 覆盖率核验 → 校验闭环（含断点续跑）
+ * 步骤 1 抽取需求、2 规划、3 渲染、4 组装、5 覆盖率核验（含回炉）、6 转换校验与修复。 */
+async function generateBySpec(cfg, userPrompt, hooks = {}) {
+  // 测试钩子：强制规格失败，验证「回退到分块时需求清单与覆盖率不丢」
+  if (process.env.PROTO_FORCE_SPEC_FAIL === '1') throw new Error('强制规格渲染失败（PROTO_FORCE_SPEC_FAIL=1）');
+  const jobId = hooks.jobId || randomUUID().slice(0, 8);
+  const dir = join(OUT, 'page-' + jobId);
+  mkdirSync(dir, { recursive: true });
+  const t0 = Date.now();
+  const warnings = [];
+  const repairs = [];
+  const reqRepairs = [];
+  const timings = {};
+  const prog = (step, detail) => { if (hooks.jobId) jobPipe(hooks.jobId, step, PIPELINE_TOTAL, detail); };
+  const maxRepair = Math.max(0, Math.min(3, num(cfg.aiSpecRepairRounds, 2)));
+  const maxReqRepair = Math.max(0, Math.min(4, num(cfg.aiReqRepairRounds, 3)));
+
+  /* ── 1. 需求清单：用户原话 → 可逐条验收的清单（生成前就有验收依据） ── */
+  let req = hooks.req || loadReq(jobId);
+  if (!req && cfg.aiReqFirst !== false) {
+    prog(1, '抽取需求清单');
+    try {
+      req = await extractRequirements(cfg, userPrompt, jobId);
+      const stat = Object.entries(req.items.reduce((a, x) => { a[x.kind] = (a[x.kind] || 0) + 1; return a; }, {})).map(([k, v]) => k + '×' + v).join(' ');
+      warnings.push('需求清单 ' + req.items.length + ' 条（' + stat + '），页数下限 ' + req.pageCount.min);
+    } catch (e) {
+      warnings.push('需求抽取失败（' + ((e && e.message) || e) + '）：本次按原始需求直接规划，无法逐条核验覆盖率');
+    }
+  } else if (req) {
+    prog(1, '复用需求清单（' + req.items.length + ' 条）');
+  } else {
+    prog(1, '跳过需求清单（aiReqFirst 关闭）');
+  }
+  const planUserText = req ? userPrompt + '\n\n' + reqBriefText(req) : userPrompt;
+
+  /* ── 2. 规划：只出规格 JSON，逐条消费需求清单 ── */
+  prog(2, '规划页面、区块与组件');
+  const planFile = join(dir, '1-plan.json');
+  const promptFile = join(dir, '1-prompt.txt');
+  const promptKey = userPrompt.slice(0, 500);
+  // 续跑只认同一份需求：需求改了还套用旧规格，会生成与用户当前输入不符的页面。
+  const samePrompt = existsSync(promptFile) && readFileSync(promptFile, 'utf8') === promptKey;
+  if (!existsSync(promptFile)) writeFileSync(promptFile, promptKey, 'utf8');
+  let spec = null;
+  if (hooks.resume && samePrompt && existsSync(planFile)) {
+    const j = parseLastJson(readFileSync(planFile, 'utf8'));
+    spec = j && Array.isArray(j.pages) ? j : null;
+    if (spec) warnings.push('已复用上次的规格（中断续跑），跳过规划调用');
+  }
+  if (!spec) {
+    const raw = await askModelJson(cfg, SPEC_MD(), planUserText, { maxTokens: 8192, temperature: 0.2, label: 'plan', jobId });
+    spec = normalizeSpec(raw, userPrompt);
+  }
+  // 用户在前端改过设计设定：只覆盖令牌与布局，不动页面/区块/数据
+  if (hooks.designOverrides && typeof hooks.designOverrides === 'object') {
+    const ov = hooks.designOverrides;
+    spec = normalizeSpec({
+      ...spec,
+      designTokens: { ...(spec.designTokens || {}), ...(ov.designTokens || {}) },
+      layout: { ...(spec.layout || {}), ...(ov.layout || {}) },
+    }, userPrompt);
+  }
+  const pagesBefore = spec.pages.length;
+  spec = splitOversizedPages(spec);
+  if (spec.pages.length > pagesBefore) {
+    warnings.push('一页装不下，已自动拆成 ' + spec.pages.length + ' 页（' + spec.pages.map(p => p.title).join(' / ') + '）');
+  }
+  if (req && spec.pages.length < req.pageCount.min) {
+    warnings.push('页数 ' + spec.pages.length + ' 少于要求 ' + req.pageCount.min + '，覆盖率核验后会回炉补页');
+  }
+  writeFileSync(planFile, JSON.stringify(spec, null, 2), 'utf8');
+
+  /* ── 3. 生成内容：本地渲染，逐页落盘 ── */
+  const tRender = Date.now();
+  prog(3, '渲染 ' + spec.pages.length + ' 个页面的区块');
+  let rendered = renderSpecHtml(spec);
+  const persistRender = () => {
+    for (const pg of rendered.pageChunks) writeFileSync(join(dir, '2-' + pg.id + '.html'), pg.html, 'utf8');
+    writeFileSync(join(dir, '2-render.html'), rendered.html, 'utf8');
+  };
+  persistRender();
+  // 分段计时：模型规划 vs 本地渲染 vs 校验转换（详情里要让人看懂「这几十秒花在哪」）
+  const msPlan = tRender - t0;
+  const msRender = Date.now() - tRender;
+
+  /* ── 4. 组装 ── */
+  prog(4, '组装整页 HTML');
+  const htmlPath = join(dir, '3-assemble.html');
+  writeFileSync(htmlPath, rendered.html, 'utf8');
+  // 同时在 OUT 根放一份：前端「原网页」预览与历史记录按 basename 在根目录找文件，
+  // 只写子目录会让预览 404（任务列表能点开、左栏却是 {"error":"没有这个页面"}）。
+  const pubPath = join(OUT, 'spec-' + jobId + '.html');
+  writeFileSync(pubPath, rendered.html, 'utf8');
+  let structural = checkPrototypeHtml(rendered.html, rendered.stats.blocks);
+  if (!structural.ok) warnings.push('结构校验：' + structural.problems.join('；'));
+
+  /* ── 5. 覆盖率核验：逐条对账，缺失只回炉对应部分 ── */
+  let coverage = null;
+  let msCoverage = 0;
+  if (req) {
+    const tCov = Date.now();
+    prog(5, '逐条核验需求覆盖率（' + req.items.length + ' 条）');
+    coverage = await checkCoverage(cfg, req, spec, rendered.html, jobId);
+    let rounds = 0;
+    while (!coverage.ok && rounds < maxReqRepair) {
+      rounds++;
+      const first = coverage.missing[0] || { text: '页数不足' };
+      prog(5, '补齐缺失需求（' + rounds + '/' + maxReqRepair + '）：' + first.text);
+      try {
+        const pagesBeforeRepair = spec.pages.length;
+        spec = await repairCoverage(cfg, spec, coverage, req, userPrompt, jobId);
+        spec = splitOversizedPages(spec);
+        if (spec.pages.length > pagesBeforeRepair) {
+          const tip = '补齐后一页装不下，已再拆成 ' + spec.pages.length + ' 页（' + spec.pages.map(p => p.title).join(' / ') + '）';
+          if (!warnings.includes(tip)) warnings.push(tip);
+        }
+        rendered = renderSpecHtml(spec);
+        writeFileSync(planFile, JSON.stringify(spec, null, 2), 'utf8');
+        persistRender();
+        writeFileSync(htmlPath, rendered.html, 'utf8');
+        writeFileSync(pubPath, rendered.html, 'utf8');
+        structural = checkPrototypeHtml(rendered.html, rendered.stats.blocks);
+        coverage = await checkCoverage(cfg, req, spec, rendered.html, jobId);
+        reqRepairs.push({ round: rounds, missing: coverage.missing.length, ok: coverage.ok, missingText: coverage.missing.map(x => x.id + ' ' + x.text).slice(0, 6) });
+        writeFileSync(join(dir, '5-req-repair-' + rounds + '.json'), JSON.stringify({ round: rounds, coverage }, null, 2), 'utf8');
+      } catch (e) {
+        reqRepairs.push({ round: rounds, error: (e && e.message) || String(e) });
+        break;
+      }
+    }
+    // 回炉仍没落位的文案/字段：兜底补进页面（不静默丢），补完再核验一次
+    if (!coverage.ok) {
+      const fb = applyReqFallback(spec, coverage);
+      if (fb.added > 0) {
+        spec = splitOversizedPages(fb.spec);
+        rendered = renderSpecHtml(spec);
+        writeFileSync(planFile, JSON.stringify(spec, null, 2), 'utf8');
+        persistRender();
+        writeFileSync(htmlPath, rendered.html, 'utf8');
+        writeFileSync(pubPath, rendered.html, 'utf8');
+        structural = checkPrototypeHtml(rendered.html, rendered.stats.blocks);
+        coverage = await checkCoverage(cfg, req, spec, rendered.html, jobId, { model: false });
+        warnings.push('回炉后仍有 ' + fb.added + ' 条文案没落到组件，已兜底补入页面（优先卡片字段/列表条目，其次页面底部文字块）');
+      }
+    }
+    msCoverage = Date.now() - tCov;
+    if (!coverage.ok) {
+      warnings.push('需求覆盖率 ' + coverage.ratio + '%（' + coverage.covered + '/' + coverage.total + '），未覆盖：' + coverage.missing.map(x => x.id + ' ' + x.text).slice(0, 6).join('；'));
+    }
+    if (spec.pages.length < coverage.expectedPages) {
+      warnings.push('页数 ' + spec.pages.length + ' 少于要求 ' + coverage.expectedPages + '（已回炉 ' + reqRepairs.length + ' 次仍未补齐）');
+    }
+  } else {
+    prog(5, '跳过覆盖率核验（没有需求清单）');
+  }
+
+  /* ── 6. 校验：结构 → 转换 → 编译 ── */
+  let built = null;
+  let verify = null;
+  if (!hooks.noConvert) {
+    prog(6, '校验结构与 Axure 转换');
+    const attemptBuild = async () => {
+      const b = await buildRpFromHtmlPage(rendered.html, spec.name, hooks.jobId, hooks.rpVersion);
+      // 视觉指标是第四道关：拿源 HTML 截图与 Axure 渲染图比，差异过大记 soft 提示（不阻断，
+      // 因为 AI 生成的页面本来就允许有差异；阻断会让「差一点但能用」的产物直接丢失）。
+      const vis = await measureVisualDiff(cfg, pubPath, b.previewPath);
+      const v = await verifyRpFile(b.rpPath, { visual: vis });
+      return { built: b, verify: v };
+    };
+    try {
+      const r = await attemptBuild();
+      built = r.built; verify = r.verify;
+    } catch (e) {
+      verify = { ok: false, accepted: false, problems: ['转换失败：' + ((e && e.message) || e)] };
+    }
+
+    /* 修复：只回炉失败的区块/组件，最多 2 轮；修的时候不许丢需求清单 */
+    let round = 0;
+    while (!verify.ok && round < maxRepair) {
+      round++;
+      prog(6, '校验没通过，修正规格（' + round + '/' + maxRepair + ' 轮）');
+      const targets = locateFailedComponents(spec, verify.blocking || verify.problems);
+      try {
+        spec = await repairSpec(cfg, spec, verify.blocking || verify.problems, targets, userPrompt, jobId, req);
+        rendered = renderSpecHtml(spec);
+        writeFileSync(planFile, JSON.stringify(spec, null, 2), 'utf8');
+        persistRender();
+        writeFileSync(htmlPath, rendered.html, 'utf8');
+        writeFileSync(pubPath, rendered.html, 'utf8');
+        const r = await attemptBuild();
+        built = r.built; verify = r.verify;
+        repairs.push({ round, targets, problems: (verify.blocking || verify.problems).slice(0, 6), soft: verify.soft || [] });
+        writeFileSync(join(dir, '5-repair-' + round + '.json'), JSON.stringify({ round, targets, problems: verify.problems, ok: verify.ok }, null, 2), 'utf8');
+      } catch (e) {
+        repairs.push({ round, error: (e && e.message) || String(e) });
+        break;
+      }
+    }
+    if (!verify.ok) {
+      throw new Error('规格渲染的页面没通过校验：' + (verify.blocking || verify.problems).slice(0, 3).join('；'));
+    }
+    if (verify.soft && verify.soft.length) warnings.push(...verify.soft);
+    // 转换修复可能删区块/改文案：再按规则量一次覆盖率，掉了就明说（不再回炉，避免来回拉锯）
+    if (req && repairs.length) {
+      const after = await checkCoverage(cfg, req, spec, rendered.html, jobId, { model: false });
+      if (!after.ok) {
+        warnings.push('转换修复后需求覆盖率降到 ' + after.ratio + '%：' + after.missing.map(x => x.id + ' ' + x.text).slice(0, 4).join('；'));
+        coverage = after;
+      }
+    }
+    timings.build = Date.now() - t0;
+  }
+
+  const usage = usageOf(jobId);
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    jobId, prompt: userPrompt.slice(0, 200), mode: 'spec', ok: !verify ? null : verify.ok,
+    pages: spec.pages.length, blocks: rendered.stats.blocks, repairs: repairs.length,
+    reqRepairs: reqRepairs.length, coverage: coverage ? { ok: coverage.ok, ratio: coverage.ratio, covered: coverage.covered, total: coverage.total } : null,
+    usage, ms: Date.now() - t0, at: new Date().toISOString(),
+  }, null, 2), 'utf8');
+
+  return {
+    jobId, htmlPath: pubPath, specPath: planFile, html: rendered.html, spec,
+    built, verify, repairs, reqRepairs, req, coverage, warnings, chunked: false, mode: 'spec',
+    stats: {
+      ...rendered.stats, lines: rendered.html.split('\n').length, chars: rendered.html.length, usage,
+      ms: Date.now() - t0, msPlan, msRender, msCoverage, msVerify: Math.max(0, Date.now() - t0 - msPlan - msRender - msCoverage),
+    },
+  };
+}
+
+/* ============================================================
+ * 回退路径：分块 HTML（规划 → 逐块画 → 组装）
+ * 规格生成失败、或组件库覆盖不到时使用；每块独立调用，截断可续写。
+ * ============================================================ */
+const ROLE_DEFAULTS = {
+  sidebar: { h: 900, span: 'full' }, topbar: { h: 56, span: 'full' },
+  nav: { h: 44, span: 'full' }, tabs: { h: 44, span: 'full' },
+  filter: { h: 88, span: 'full' }, metrics: { h: 112, span: 'full' },
+  chart: { h: 260, span: 'half' }, table: { h: 340, span: 'full' },
+  form: { h: 320, span: 'half' }, list: { h: 300, span: 'full' },
+  text: { h: 80, span: 'full' }, banner: { h: 120, span: 'full' },
+  modal: { h: 420, span: 'full' }, footer: { h: 48, span: 'full' },
+  other: { h: 200, span: 'full' },
+};
+function normalizePlan(raw, userPrompt) {
+  const plan = raw && typeof raw === 'object' ? raw : {};
+  const pagesIn = Array.isArray(plan.pages) ? plan.pages : [];
+  const pages = [];
+  const usedPages = new Set();
+  for (let i = 0; i < pagesIn.length && pages.length < 6; i++) {
+    const p = pagesIn[i];
+    if (!p || typeof p !== 'object') continue;
+    let pid = safeId(p.id, 'page-' + (i + 1));
+    while (usedPages.has(pid)) pid += '-2';
+    usedPages.add(pid);
+    const usedBlocks = new Set();
+    const blocks = [];
+    const bs = Array.isArray(p.blocks) ? p.blocks : [];
+    for (let j = 0; j < bs.length && blocks.length < 16; j++) {
+      const b = bs[j];
+      if (!b || typeof b !== 'object') continue;
+      const role = ROLE_DEFAULTS[String(b.role)] ? String(b.role) : 'other';
+      let bid = safeId(b.id, role + '-' + (j + 1));
+      while (usedBlocks.has(bid)) bid += '-2';
+      usedBlocks.add(bid);
+      blocks.push({
+        id: bid, role, title: String(b.title || role).slice(0, 20),
+        elements: (Array.isArray(b.elements) ? b.elements : []).map(x => String(x)).slice(0, 20),
+        span: b.span === 'half' ? 'half' : ROLE_DEFAULTS[role].span,
+        h: Math.max(60, Math.min(900, num(b.h, ROLE_DEFAULTS[role].h))),
+      });
+    }
+    if (!blocks.length) continue;
+    pages.push({
+      id: pid, title: String(p.title || pid).slice(0, 30),
+      nav: (Array.isArray(p.nav) ? p.nav : []).map(x => String(x)).slice(0, 6),
+      blocks,
+    });
+  }
+  if (!pages.length) throw new Error('规划里没有可用页面');
+  return {
+    language: 'proto/plan/1',
+    name: String(plan.name || userPrompt || '原型').slice(0, 20),
+    // 分块路径也要把风格/布局落到页面上：design 是扁平令牌，layout 只收布局项。
+    design: Object.assign(normalizeDesignTokens(plan.design), {
+      styleRequest: String((plan.design && plan.design.styleRequest) || '').slice(0, 400),
+    }),
+    layout: normalizeLayout(plan.layout),
+    pages,
+  };
+}
+
+/* 分块路径的拆页：规划里的 blocks 直接按高度切，避免压缩成密不透风的一页 */
+function splitPlanPages(plan, maxH = PAGE_CONTENT_MAX, maxPages = 12) {
+  const flowH = blocks => {
+    const rows = [];
+    let cur = null;
+    for (const b of blocks) {
+      if (b.span === 'half') {
+        if (cur) { rows.push(cur.concat([b])); cur = null; } else cur = [b];
+      } else {
+        if (cur) { rows.push(cur); cur = null; }
+        rows.push([b]);
+      }
+    }
+    if (cur) rows.push(cur);
+    return rows.reduce((a, r) => a + Math.max(...r.map(b => b.h || 200)), 0) + 16 * Math.max(0, rows.length - 1);
+  };
+  const out = [];
+  for (const page of plan.pages) {
+    if (out.length >= maxPages) { out.push(page); continue; }
+    if (flowH(page.blocks) <= maxH) { out.push(page); continue; }
+    const groups = [];
+    let cur = [];
+    for (const b of page.blocks) {
+      if (cur.length && flowH(cur.concat([b])) > maxH) { groups.push(cur); cur = [b]; }
+      else cur.push(b);
+    }
+    if (cur.length) groups.push(cur);
+    groups.forEach((bs, gi) => {
+      const n = gi + 1;
+      out.push({
+        ...page,
+        id: gi === 0 ? page.id : page.id + '-p' + n,
+        title: gi === 0 ? page.title : page.title + '（' + n + '）',
+        blocks: gi === 0 ? bs : bs.map(b => ({ ...b, id: b.id + '-p' + n })),
+      });
+    });
+  }
+  while (out.length > maxPages) {
+    const last = out.pop();
+    const prev = out[out.length - 1];
+    const chrome = /^(sidebar|topbar|nav|tabs)$/;
+    const extra = last.blocks.filter(b => !chrome.test(String(b.role))).map(b => ({ ...b, id: last.id + '-' + b.id }));
+    prev.blocks.push(...extra);
+    if (extra.length) prev.title += '＋' + last.title;
+  }
+  return { ...plan, pages: out };
+}
+
+async function runPool(items, limit, worker) {
+  const out = new Array(items.length);
+  let next = 0;
+  const one = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await worker(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, one));
+  return out;
+}
+
+/* 引号内选择器置换：块内 CSS 只认 #<block>-root 前缀，脚本只改 getElementById/#id 两种明确写法 */
+function scopeCss(css, scope) {
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  while (i < n) {
+    const c = css[i];
+    if (/\s/.test(c)) { out += c; i++; continue; }
+    if (c === '@') {
+      const start = i;
+      let j = i;
+      while (j < n && css[j] !== ';' && css[j] !== '{') j++;
+      if (j < n && css[j] === ';') { out += css.slice(start, j + 1); i = j + 1; continue; }
+      if (j < n && css[j] === '{') {
+        let depth = 0, k = j;
+        for (; k < n; k++) {
+          if (css[k] === '{') depth++;
+          else if (css[k] === '}') { depth--; if (depth === 0) break; }
+        }
+        const head = css.slice(start, j + 1);
+        const body = css.slice(j + 1, k);
+        if (/^@(media|supports|container|layer)\b/i.test(head)) out += head + scopeCss(body, scope) + '}';
+        else out += head + body + '}';
+        i = k + 1;
+        continue;
+      }
+      out += css[start]; i = start + 1; continue;
+    }
+    if (c === '}') { out += '}'; i++; continue; }
+    let j = i;
+    while (j < n && css[j] !== '{' && css[j] !== '}') j++;
+    if (j >= n || css[j] === '}') { out += css.slice(i, j); i = j; continue; }
+    const selector = css.slice(i, j).trim();
+    let depth = 0, k = j;
+    for (; k < n; k++) {
+      if (css[k] === '{') depth++;
+      else if (css[k] === '}') { depth--; if (depth === 0) break; }
+    }
+    const body = css.slice(j + 1, k);
+    const scoped = selector.split(',').map(s => {
+      s = s.trim();
+      if (!s) return '';
+      if (s.startsWith('#' + scope)) return s;
+      if (/^\d+%$|^from$|^to$/i.test(s)) return s;
+      return '#' + scope + ' ' + s;
+    }).filter(Boolean).join(',');
+    if (scoped) out += scoped + '{' + body + '}';
+    i = k + 1;
+  }
+  return out;
+}
+
+/* 一块模型输出的清洗：抓片段、去围栏、抽 style/script、作用域化、去重 id */
+function extractFragment(raw) {
+  let s = String(raw || '').trim();
+  const fence = s.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  const i = s.search(/<div[\s>]/i);
+  if (i < 0) return { ok: false, reason: '没有 <div> 片段' };
+  s = s.slice(i);
+  const last = s.lastIndexOf('>');
+  if (last >= 0) s = s.slice(0, last + 1);
+  if (/<(?:!doctype|html|head|body)[\s>]/i.test(s)) return { ok: false, reason: '片段里夹了整页标签 html/head/body' };
+  if (!/<\/div>\s*$/i.test(s)) return { ok: false, reason: '最外层 div 没有闭合' };
+  if (s.length < 40) return { ok: false, reason: '片段太短' };
+  return { ok: true, html: s, lines: s.split('\n').length };
+}
+function rewriteIds(html, styleBlocks, scripts, blockId) {
+  const ids = new Set();
+  String(html).replace(/\bid\s*=\s*"([^"]+)"/gi, (m, id) => { ids.add(id); return m; });
+  String(html).replace(/\bid\s*=\s*'([^']+)'/gi, (m, id) => { ids.add(id); return m; });
+  if (!ids.size) return { html, styleBlocks, scripts };
+  const map = new Map();
+  for (const id of ids) {
+    if (id.startsWith(blockId + '-')) continue;
+    map.set(id, (blockId + '-' + id).replace(/[^A-Za-z0-9_-]/g, '-'));
+  }
+  if (!map.size) return { html, styleBlocks, scripts };
+  const esc = v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  html = html.replace(/\bid\s*=\s*"([^"]+)"/gi, (m, id) => (map.has(id) ? 'id="' + map.get(id) + '"' : m));
+  html = html.replace(/\bid\s*=\s*'([^']+)'/gi, (m, id) => (map.has(id) ? "id='" + map.get(id) + "'" : m));
+  const fixRefs = t => {
+    for (const [oldId, newId] of map) {
+      t = t.replace(new RegExp('getElementById\\(\\s*(["\'])' + esc(oldId) + '\\1\\s*\\)', 'g'), 'getElementById($1' + newId + '$1)');
+      t = t.replace(new RegExp('(["\'])#' + esc(oldId) + '(["\'])', 'g'), '$1#' + newId + '$2');
+    }
+    return t;
+  };
+  const fixCss = t => {
+    for (const [oldId, newId] of map) {
+      t = fixRefs(t);
+      t = t.replace(new RegExp('(^|[\\s,{;])(#)' + esc(oldId) + '(?![\\w-])', 'g'), '$1$2' + newId);
+    }
+    return t;
+  };
+  return {
+    html,
+    styleBlocks: styleBlocks.map(fixCss),
+    scripts: scripts.map(fixRefs),
+  };
+}
+function scopeFragment(raw, blockId) {
+  let s = String(raw || '').trim();
+  const scripts = [];
+  const styleBlocks = [];
+  const cdn = new Set();
+  s = s.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs, body) => {
+    const typeM = /type\s*=\s*["']([^"']+)["']/i.exec(attrs || '');
+    const srcM = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs || '');
+    if (srcM) { if (/echarts|chart\.js|chartjs/i.test(srcM[1])) cdn.add(srcM[1]); return ''; }
+    if ((typeM ? typeM[1] : '').toLowerCase() === 'application/json') return m;
+    if (String(body).trim()) scripts.push(body);
+    return '';
+  });
+  s = s.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, css) => { styleBlocks.push(css); return ''; });
+  s = s.replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '');
+  s = s.replace(/<link\b[^>]*>/gi, '').replace(/<meta\b[^>]*>/gi, '');
+  s = s.replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, '');
+  const fixed = rewriteIds(s, styleBlocks, scripts, blockId);
+  const css = fixed.styleBlocks.map(c => scopeCss(c, blockId + '-root')).join('\n');
+  return { html: fixed.html, css, scripts: fixed.scripts, cdn };
+}
+
+function buildBlockPrompt(plan, page, geo) {
+  const b = geo.block;
+  return [
+    '【整体】' + plan.name + (plan.pages.length > 1 ? '（共 ' + plan.pages.length + ' 页）' : ''),
+    '【当前页】' + page.title + (page.nav.length ? '｜页导航：' + page.nav.join(' / ') : ''),
+    '【本块】' + b.title + '（role=' + b.role + '）',
+    '【画布】' + geo.w + ' × ' + geo.h + ' px —— 根 div 的 width/height 必须写死这两个数',
+    '【必须包含】\n' + (b.elements.length ? b.elements.map((e, i) => (i + 1) + '. ' + e).join('\n') : '（按块名补齐合理要素）'),
+    '【块 id 前缀】' + b.id,
+    '【页面其它区块（不要重复画）】' + page.blocks.filter(x => x.id !== b.id).map(x => x.title).join('、'),
+    '只输出这一个区块的 HTML 片段。',
+  ].join('\n');
+}
+async function genBlockFragment(cfg, plan, page, geo, meta) {
+  const b = geo.block;
+  const messages = [
+    { role: 'system', content: readFileSync(CHUNK_BLOCK_MD(), 'utf8') },
+    { role: 'user', content: buildBlockPrompt(plan, page, geo) },
+  ];
+  let lastErr = '';
+  for (let attempt = 0; attempt <= 2; attempt++) {
+    const r = await callAIWithContinuation(cfg, messages, { noJson: true, maxTokens: 8192, temperature: 0.4, jobId: meta.jobId }, s => /<\/div>\s*$/i.test(String(s).trim()), 'block');
+    const got = extractFragment(r.text);
+    if (!got.ok) {
+      lastErr = got.reason;
+      messages.push({ role: 'assistant', content: r.text.slice(0, 6000) });
+      messages.push({ role: 'user', content: '上次输出不是可用的 HTML 片段（' + got.reason + '）。请只输出一个片段：最外层 <div id="' + b.id + '-root" style="width:' + geo.w + 'px;height:' + geo.h + 'px">…</div>，不要解释、不要代码块围栏、不要 <html>/<body>。' });
+      continue;
+    }
+    if (got.lines > meta.maxLines && attempt < 2) {
+      lastErr = '超过单块上限 ' + meta.maxLines + ' 行';
+      messages.push({ role: 'assistant', content: r.text.slice(0, 6000) });
+      messages.push({ role: 'user', content: '这块 ' + got.lines + ' 行，超过单块上限 ' + meta.maxLines + ' 行。请精简到 ' + meta.maxLines + ' 行以内：表格行数可用 JSON 数据交给程序渲染，不要逐行写 <tr>；减少装饰性文案，必需要素不能删。' });
+      continue;
+    }
+    const part = scopeFragment(got.html, b.id);
+    part.lines = got.lines;
+    part.attempts = attempt + 1;
+    return part;
+  }
+  throw new Error(lastErr || '模型没有返回可用的 HTML 片段');
+}
+
+function stripOuterDiv(html) {
+  const m = /^(\s*)<div\b([^>]*)>/i.exec(html);
+  if (!m) return { inner: html, style: '' };
+  const sm = /\bstyle\s*=\s*"([^"]*)"/i.exec(m[2]) || /\bstyle\s*=\s*'([^']*)'/i.exec(m[2]);
+  let inner = html.slice(m[0].length);
+  const k = inner.lastIndexOf('</div>');
+  if (k >= 0) inner = inner.slice(0, k) + inner.slice(k + '</div>'.length);
+  return { inner, style: sm ? sm[1] : '' };
+}
+function assemblePrototype(plan, pagesData) {
+  const multi = plan.pages.length > 1;
+  const scripts = [];
+  const cdn = new Set();
+  // 分块模式的区块 HTML 由模型写，但页面底色/导航样式仍由 design 令牌统一给，
+  // 否则模型画深色卡片、页面底色还是浅色。
+  let css = buildBaseCss(tokensForPlan(plan));
+  const pageStr = pagesData.map((pd, pi) => {
+    const blocksHtml = pd.blocks.map(({ geo, part }) => {
+      const b = geo.block;
+      let inner = '', extra = '';
+      if (part) {
+        const s = stripOuterDiv(part.html);
+        inner = s.inner;
+        extra = s.style ? (s.style.replace(/\s*$/, '') + ';') : '';
+        if (part.css) css += '\n' + part.css;
+        for (const sc of part.scripts || []) scripts.push(sc);
+        for (const u of part.cdn || []) cdn.add(u);
+      } else {
+        inner = '<div style="width:100%;height:100%;padding:14px 16px;color:#8A5A44;background:#FEF6F3;font-size:13px;line-height:1.7">' +
+          '<div style="font-weight:600;color:#B42318;margin-bottom:4px">「' + escapeHtml(b.title) + '」没有生成出来</div>' +
+          '<div>模型连续几次没有返回可用片段，已用占位块顶替，其余区块不受影响。</div></div>';
+      }
+      return '<div id="' + b.id + '-root" class="proto-block" style="' + extra + 'position:absolute;left:' + geo.x + 'px;top:' + geo.y + 'px;width:' + geo.w + 'px;height:' + geo.h + 'px">' + inner + '</div>';
+    }).join('\n');
+    return '<section class="proto-page"' + (pi === 0 ? '' : ' hidden') + ' data-proto-page="' + pd.page.id + '">\n' + blocksHtml + '\n</section>';
+  }).join('\n');
+  if (multi) scripts.push(renderPageSwitchScript());
+  return [
+    '<!doctype html>', '<html lang="zh-CN">', '<head>', '<meta charset="utf-8">',
+    '<title>' + escapeHtml(plan.name) + '</title>', '<style>', css, '</style>', '</head>', '<body>',
+    multi ? renderPageNav(plan) : '', pageStr,
+    [...cdn].map(u => '<script src="' + u + '"></script>').join('\n'),
+    scripts.length ? '<script>\n' + scripts.join('\n') + '\n</script>' : '',
+    '</body>', '</html>',
+  ].filter(x => x !== '').join('\n');
+}
+
+async function generateHtmlChunked(cfg, userPrompt, hooks = {}) {
+  const jobId = hooks.jobId || randomUUID().slice(0, 8);
+  const dir = join(OUT, 'page-' + jobId);
+  mkdirSync(dir, { recursive: true });
+  const t0 = Date.now();
+  const warnings = [];
+  const prog = (step, detail) => { if (hooks.jobId) jobPipe(hooks.jobId, step, PIPELINE_TOTAL, detail); };
+
+  /* 1. 需求清单：回退路径同样先有验收依据，规划/整块生成/覆盖率核验都对着它做 */
+  let req = hooks.req || loadReq(jobId);
+  if (!req && cfg.aiReqFirst !== false) {
+    prog(1, '抽取需求清单');
+    try {
+      req = await extractRequirements(cfg, userPrompt, jobId);
+      warnings.push('需求清单 ' + req.items.length + ' 条，页数下限 ' + req.pageCount.min);
+    } catch (e) {
+      warnings.push('需求抽取失败（' + ((e && e.message) || e) + '）：本次按原始需求直接规划');
+    }
+  } else {
+    prog(1, req ? '复用需求清单（' + req.items.length + ' 条）' : '跳过需求清单（aiReqFirst 关闭）');
+  }
+  if (req && req.pageCount && req.pageCount.min > SPEC_MAX_PAGES) req.pageCount.min = SPEC_MAX_PAGES;
+
+  /* 2. 规划：只出页面/区块/组件，规格里带 styleRequest 与 layout 意图 */
+  prog(2, '规划页面与区块');
+  const planFile = join(dir, '1-plan.json');
+  const promptFile = join(dir, '1-prompt.txt');
+  const promptKey = userPrompt.slice(0, 500);
+  const samePrompt = existsSync(promptFile) && readFileSync(promptFile, 'utf8') === promptKey;
+  if (!existsSync(promptFile)) writeFileSync(promptFile, promptKey, 'utf8');
+  let plan = null;
+  if (hooks.resume && samePrompt && existsSync(planFile)) {
+    plan = parseLastJson(readFileSync(planFile, 'utf8'));
+    if (plan && Array.isArray(plan.pages) && plan.pages.length) warnings.push('已复用上次的分块规划（中断续跑）');
+  }
+  if (!plan || !Array.isArray(plan.pages)) {
+    const planText = req ? userPrompt + '\n\n' + reqBriefText(req) : userPrompt;
+    plan = normalizePlan(await askModelJson(cfg, CHUNK_PLAN_MD(), planText, { maxTokens: 4096, temperature: 0.2, label: 'plan', jobId }), userPrompt);
+  }
+  if (hooks.designOverrides && typeof hooks.designOverrides === 'object') {
+    const ov = hooks.designOverrides;
+    plan = normalizePlan({ ...plan, design: { ...(plan.design || {}), ...(ov.designTokens || {}), ...(ov.layout || {}) } }, userPrompt);
+  }
+  const pagesBefore = plan.pages.length;
+  plan = splitPlanPages(plan);
+  if (plan.pages.length > pagesBefore) {
+    warnings.push('一页装不下，已自动拆成 ' + plan.pages.length + ' 页（' + plan.pages.map(p => p.title).join(' / ') + '）');
+  }
+  if (req && plan.pages.length < req.pageCount.min) {
+    // 分块模式的页数完全由规划决定，补页需要重规划；先如实记下来，覆盖率段落里还会再核一次
+    warnings.push('页数 ' + plan.pages.length + ' 少于要求 ' + req.pageCount.min + '，分块模式不会自动缩水，但这次规划没拆够页');
+  }
+  writeFileSync(planFile, JSON.stringify(plan, null, 2), 'utf8');
+
+  const multi = plan.pages.length > 1;
+  const conc = Math.max(1, Math.min(4, num(cfg.aiChunkConcurrency, 3)));
+  const maxLines = Math.max(120, Math.min(2000, num(cfg.aiBlockMaxLines, 600)));
+  const planTk = tokensForPlan(plan);
+  const totalBlocks = plan.pages.reduce((a, p) => a + layoutPage({ ...p, blocks: p.blocks }, multi, planTk).length, 0);
+  let done = 0;
+  const pagesData = [];
+  for (const page of plan.pages) {
+    const geos = layoutPage({ ...page, blocks: page.blocks }, multi, planTk);
+    const items = geos.map((g, i) => ({ geo: g, no: i + 1 }));
+    const results = await runPool(items, conc, async it => {
+      done++;
+      prog(3, '画第 ' + done + '/' + totalBlocks + ' 块：' + it.geo.block.title);
+      // 断点续跑：上一轮已经落盘的块直接复用，不用再花一次模型调用
+      const blockFile = join(dir, '2-block-' + it.geo.block.id + '.json');
+      if (hooks.resume && existsSync(blockFile)) {
+        const saved = parseLastJson(readFileSync(blockFile, 'utf8'));
+        if (saved && saved.html) {
+          prog(3, '复用第 ' + done + '/' + totalBlocks + ' 块：' + it.geo.block.title);
+          return { geo: it.geo, part: { html: saved.html, css: saved.css || '', scripts: saved.scripts || [], lines: saved.lines || 0, attempts: 0, reused: true } };
+        }
+      }
+      try {
+        const part = await genBlockFragment(cfg, plan, page, it.geo, { no: it.no, maxLines, jobId });
+        writeFileSync(join(dir, '2-block-' + it.geo.block.id + '.json'), JSON.stringify({ html: part.html, css: part.css, scripts: part.scripts, lines: part.lines }, null, 2), 'utf8');
+        return { geo: it.geo, part };
+      } catch (e) {
+        warnings.push('「' + it.geo.block.title + '」区块没画出来：' + ((e && e.message) || e));
+        return { geo: it.geo, part: null, error: (e && e.message) || String(e) };
+      }
+    });
+    pagesData.push({ page, blocks: results });
+  }
+
+  /* 4. 组装 */
+  prog(4, '组装整页 HTML');
+  const html = assemblePrototype(plan, pagesData);
+  const htmlPath = join(dir, '3-assemble.html');
+  writeFileSync(htmlPath, html, 'utf8');
+  // OUT 根也放一份，前端「原网页」与历史记录按 basename 找文件（只写子目录会 404）
+  const pubPath = join(OUT, 'assemble-' + jobId + '.html');
+  writeFileSync(pubPath, html, 'utf8');
+
+  /* 5. 覆盖率核验：分块模式只有 HTML 文本，只核文案/区块类需求，数量与设计类如实标「不核验」 */
+  let coverage = null;
+  if (req) {
+    prog(5, '核验需求覆盖率（' + req.items.length + ' 条）');
+    const pseudoSpec = { name: plan.name || '', pages: [] };
+    try {
+      coverage = await checkCoverage(cfg, req, pseudoSpec, html, jobId, { htmlOnly: true });
+      if (!coverage.ok) {
+        warnings.push('需求覆盖率 ' + coverage.ratio + '%（' + coverage.covered + '/' + coverage.total + '）：未覆盖 ' + coverage.missing.map(x => x.id + ' ' + x.text).slice(0, 5).join('；'));
+      }
+      if (plan.pages.length < coverage.expectedPages) {
+        warnings.push('页数 ' + plan.pages.length + ' 少于要求 ' + coverage.expectedPages + '（分块模式没有自动补页，请改用规格模式或重试）');
+      }
+    } catch (e) {
+      warnings.push('覆盖率核验失败（' + ((e && e.message) || e) + '）');
+    }
+  } else {
+    prog(5, '跳过覆盖率核验（没有需求清单）');
+  }
+
+  const usage = usageOf(jobId);
+  prog(6, '完成');
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    jobId, prompt: userPrompt.slice(0, 200), mode: 'chunked', pages: plan.pages.length,
+    blocks: totalBlocks, warnings: warnings.length, coverage: coverage ? { ok: coverage.ok, ratio: coverage.ratio } : null,
+    usage, ms: Date.now() - t0, at: new Date().toISOString(),
+  }, null, 2), 'utf8');
+  return {
+    jobId, htmlPath: pubPath, specPath: planFile, html, plan, warnings, chunked: true, mode: 'chunked', req, coverage,
+    stats: { pages: plan.pages.length, blocks: totalBlocks, lines: html.split('\n').length, chars: html.length, usage, ms: Date.now() - t0 },
+  };
+}
+
+/* ---------- 生成入口：规格 → 分块 → 单次，逐级回退 ---------- */
+async function generateHtml(cfg, userPrompt, hooks = {}) {
+  // 需求优先：先抽一份清单，三个模式共用同一个 jobId 和同一份清单，回退也不丢。
+  if (!hooks.jobId) hooks = { ...hooks, jobId: randomUUID().slice(0, 8) };
+  if (!hooks.req && cfg.aiReqFirst !== false) {
+    try {
+      hooks = { ...hooks, req: await extractRequirements(cfg, userPrompt, hooks.jobId) };
+    } catch (e) {
+      hooks = { ...hooks, reqError: (e && e.message) || String(e) };
+      console.error('[ai] 需求抽取失败，按原始需求继续：', (e && e.message) || e);
+    }
+  }
+  // 兼容老开关：文档里写的是 config.aiChunked（默认 true），关掉它就是「老的单次生成」；
+  // 新配置用 aiMode 三分（spec / chunked / single），aiChunked=false 优先于 aiMode。
+  const legacyOff = cfg.aiChunked === false;
+  // 规格开关（aiSpecMode）关掉 → 跳过规格，直接分块；老开关 aiChunked=false → 单次。
+  const mode = legacyOff || cfg.aiMode === 'single' ? 'single'
+    : cfg.aiSpecMode === false ? 'chunked'
+    : String(cfg.aiMode || 'spec');
+  const tried = [];
+  if (mode === 'spec' || mode === 'auto') {
+    try {
+      return await generateBySpec(cfg, userPrompt, hooks);
+    } catch (e) {
+      if (e && e.canceled) throw e;
+      tried.push('规格渲染：' + ((e && e.message) || e));
+      console.error('[ai] 规格渲染失败，回退分块生成：', (e && e.message) || e);
+    }
+  }
+  if (mode !== 'single') {
+    try {
+      const r = await generateHtmlChunked(cfg, userPrompt, hooks);
+      r.tried = tried;
+      return r;
+    } catch (e) {
+      if (e && e.canceled) throw e;
+      tried.push('分块生成：' + ((e && e.message) || e));
+      console.error('[ai] 分块生成失败，回退单次生成：', (e && e.message) || e);
+    }
+  }
+  const r = await generateHtmlSingle(cfg, userPrompt, hooks);
+  r.tried = tried;
+  r.chunked = false;
+  r.mode = 'single';
+  r.stats = r.stats || {
+    pages: 1, blocks: (r.html.match(/class="[^"]*block[^"]*"/g) || []).length,
+    lines: r.html.split('\n').length, chars: r.html.length, usage: usageOf(r.jobId),
+  };
+  if (!r.stats.usage) r.stats.usage = usageOf(r.jobId);
+  r.warnings = legacyOff
+    ? ['已关闭分块生成（config.aiChunked=false）：使用单次生成，复杂页面可能被压缩。']
+    : tried.length
+    ? ['规格渲染与分块生成都没成功（' + tried.join('；') + '），已回退为单次生成，复杂页面可能被压缩。']
+    : ['按设置使用单次生成（aiMode=single）：复杂页面可能被单次输出长度压缩，建议改回 spec。'];
+  return r;
 }
 
 /* 用内部 HTTP 复用 /api/import-html 的整条流水线，避免逻辑重复 */
@@ -1125,6 +3688,25 @@ const server = http.createServer(async (req, res) => {
       for (const k of ['maxRetry', 'python', 'rpVersion']) {
         if (body[k] !== undefined) merge[k] = body[k];
       }
+      // 分块生成开关/上限：前端设置页可直接改，测试也用同一个接口关掉它做对照
+      if (body.aiChunked !== undefined) merge.aiChunked = !!body.aiChunked;
+      // 生成策略：spec = 规格渲染（默认）/ chunked = 分块 HTML / single = 单次 HTML
+      if (body.aiMode !== undefined) {
+        const m = String(body.aiMode);
+        if (['spec', 'chunked', 'single', 'auto'].includes(m)) merge.aiMode = m;
+      }
+      if (body.aiSpecRepairRounds !== undefined) {
+        const n = Number(body.aiSpecRepairRounds);
+        if (Number.isFinite(n)) merge.aiSpecRepairRounds = Math.max(0, Math.min(3, Math.round(n)));
+      }
+      if (body.aiBlockMaxLines !== undefined) {
+        const n = Number(body.aiBlockMaxLines);
+        if (Number.isFinite(n)) merge.aiBlockMaxLines = Math.max(120, Math.min(2000, Math.round(n)));
+      }
+      if (body.aiChunkConcurrency !== undefined) {
+        const n = Number(body.aiChunkConcurrency);
+        if (Number.isFinite(n)) merge.aiChunkConcurrency = Math.max(1, Math.min(4, Math.round(n)));
+      }
       if (body.nativeWidgets && typeof body.nativeWidgets === 'object') {
         const cur = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
         merge.nativeWidgets = {
@@ -1172,6 +3754,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         ok: true, step: j.step, label: j.label, total: j.total,
         elapsedMs: Date.now() - j.startedAt, canceled: j.canceled,
+        detail: j.detail || '', pipe: j.pipe || null,
       });
     }
     if (req.method === 'POST' && path === '/api/cancel') {
@@ -1470,14 +4053,23 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/generate') {
       const body = await readBody(req);
       if (!body.prompt || !body.prompt.trim()) return send(res, 400, { error: '请先写需求' });
-      const cfg = loadConfig();
+      let cfg = loadConfig();
+      // 本次请求临时指定生成策略（不改磁盘配置）：设置面板与「生成方式」对照测试都靠它。
+      if (body.aiMode && ['auto', 'spec', 'chunked', 'single'].includes(String(body.aiMode))) {
+        cfg = { ...cfg, aiMode: String(body.aiMode) };
+      }
+      if (body.aiSpecMode === false) cfg = { ...cfg, aiSpecMode: false };
+      if (body.aiSpecMode === true) cfg = { ...cfg, aiSpecMode: true };
+      // 对照：关掉需求优先（不谈清单），用来量「有清单 vs 没清单」的差距
+      if (body.aiReqFirst === false) cfg = { ...cfg, aiReqFirst: false };
+      if (body.aiReqFirst === true) cfg = { ...cfg, aiReqFirst: true };
       const t0 = Date.now();
 
       /* 只出 HTML（第一步） */
       if (body.stage === 'html') {
         const hJob = String(body.jobId || '').slice(0, 64);
         if (hJob) { beginJob(hJob); stageOf(hJob, 'read'); } // 真实阶段：模型正在写网页
-        const h = await generateHtml(cfg, body.prompt.trim());
+        const h = await generateHtml(cfg, body.prompt.trim(), { jobId: hJob || undefined, rpVersion: body.rpVersion, noConvert: true, resume: !!body.resume, designOverrides: body.designOverrides });
         if (hJob) stageOf(hJob, 'extract'); // 网页写完
         const title = (h.html.match(/<title[^>]*>([^<]{1,40})<\/title>/i) || [])[1] || body.prompt.trim().slice(0, 20);
         const relName = basename(h.htmlPath);
@@ -1485,10 +4077,18 @@ const server = http.createServer(async (req, res) => {
           id: h.jobId, kind: 'prompt', stage: 'html',
           title: title.trim(), source: body.prompt.trim(),
           htmlName: relName,
+          mode: h.mode, strategy: h.mode === 'spec' ? '规格渲染' : h.mode === 'chunked' ? '分块生成' : '单次生成',
+          stats: h.stats,
           seconds: Math.round((Date.now() - t0) / 100) / 10,
           time: new Date().toISOString(),
         });
-        return send(res, 200, { ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, title: title.trim(), elapsedMs: Date.now() - t0 });
+        return send(res, 200, {
+          ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, title: title.trim(), elapsedMs: Date.now() - t0,
+          mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
+          repaired: (h.repairs || []).length, tried: h.tried || [], verify: h.verify || null, repairs: h.repairs || [],
+          coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
+          design: h.spec ? designRow(h.spec) : null,
+        });
       }
 
       let result;
@@ -1503,25 +4103,128 @@ const server = http.createServer(async (req, res) => {
       /* 先生成 HTML，再转 Axure（第二步，用户能看到中间产物） */
       const aiJobId = String(body.jobId || '').slice(0, 64);
       if (aiJobId) { beginJob(aiJobId); stageOf(aiJobId, 'read'); } // 真实阶段：模型正在理解/写网页
-      const h = await generateHtml(cfg, body.prompt.trim());
+      const h = await generateHtml(cfg, body.prompt.trim(), {
+        jobId: aiJobId || undefined, rpVersion: body.rpVersion, noConvert: !!body.htmlOnly, resume: !!body.resume,
+        designOverrides: body.designOverrides,
+      });
       if (aiJobId) stageOf(aiJobId, 'extract'); // 网页已生成，开始拆成元件
       const relName = basename(h.htmlPath);
       if (body.htmlOnly) {
-        return send(res, 200, { ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, elapsedMs: Date.now() - t0 });
+        return send(res, 200, {
+          ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, elapsedMs: Date.now() - t0,
+          mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
+          repaired: (h.repairs || []).length, tried: h.tried || [],
+          coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
+          design: h.spec ? designRow(h.spec) : null,
+        });
       }
-      const built = await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''), body.rpVersion);
+      const built = h.built || await buildRpFromHtmlPage(h.html, body.prompt.trim().slice(0, 30), String(body.jobId || ''), body.rpVersion);
       const pretty = built.rpName || '';
       pushHistory({
         id: built.jobId || h.jobId, kind: 'prompt', stage: 'axure',
         title: (built.source && built.source.name) || h.jobId, source: body.prompt.trim(),
         rpName: pretty, htmlName: relName,
+        mode: h.mode, strategy: h.mode === 'spec' ? '规格渲染' : h.mode === 'chunked' ? '分块生成' : '单次生成',
+        stats: h.stats, seconds: Math.round((Date.now() - t0) / 100) / 10,
         preview: pretty ? '/api/preview?name=' + encodeURIComponent(pretty.replace(/\.rp$/i, '')) : null,
         rpBytes: built.rpBytes || 0, pages: (built.source && built.source.pages) || 1,
         nodes: (built.source && built.source.nodes) || 0,
-        seconds: Math.round((Date.now() - t0) / 100) / 10,
         time: new Date().toISOString(),
       });
-      return send(res, 200, { ...built, htmlName: relName, elapsedMs: Date.now() - t0 });
+      return send(res, 200, {
+        ...built, htmlName: relName, elapsedMs: Date.now() - t0,
+        mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
+        repaired: (h.repairs || []).length, tried: h.tried || [],
+        verify: h.verify ? { ok: h.verify.ok, accepted: h.verify.accepted } : null,
+        coverage: h.coverage || null, req: h.req ? { items: h.req.items, pageCount: h.req.pageCount } : null, reqRepairs: h.reqRepairs || [],
+        design: h.spec ? designRow(h.spec) : null,
+      });
+    }
+    /* 生成前预览设计设定：抽需求 + 规划，只回清单与规格/令牌，不渲染、不转换 */
+    if (req.method === 'POST' && path === '/api/preview-design') {
+      try {
+        const body = await readBody(req);
+        const prompt = String(body.prompt || '').trim();
+        if (!prompt) return send(res, 400, { ok: false, error: '请先写需求' });
+        const cfg = loadConfig();
+        const jobId = String(body.jobId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || randomUUID().slice(0, 8);
+        let reqObj = null;
+        let reqError = '';
+        try { reqObj = await extractRequirements(cfg, prompt, jobId); } catch (e) { reqError = (e && e.message) || String(e); }
+        const planText = reqObj ? prompt + '\n\n' + reqBriefText(reqObj) : prompt;
+        const raw = await askModelJson(cfg, SPEC_MD(), planText, { maxTokens: 8192, temperature: 0.2, label: 'plan', jobId });
+        let spec = normalizeSpec(raw, prompt);
+        spec = splitOversizedPages(spec);
+        const dir = join(OUT, 'page-' + jobId);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, '1-plan.json'), JSON.stringify(spec, null, 2), 'utf8');
+        if (reqObj) writeFileSync(join(dir, '0-requirements.json'), JSON.stringify(reqObj, null, 2), 'utf8');
+        return send(res, 200, {
+          ok: true, jobId, req: reqObj, reqError, spec, pages: spec.pages.length,
+          design: designRow(spec),
+          warnings: reqObj ? [] : ['需求抽取失败：' + (reqError || '未知原因') + '，渲染时无法逐条核验覆盖率'],
+        });
+      } catch (e) {
+        return send(res, 500, { ok: false, error: (e && e.message) || String(e) });
+      }
+    }
+    /* 改规格本地重渲染：不重跑模型，只重新渲染（规格文件随任务保存，可反复调） */
+    if (req.method === 'POST' && path === '/api/rerender-spec') {
+      try {
+        const body = await readBody(req);
+        const cfg = loadConfig();
+        // 规格不合法（pages 全被过滤掉、字段全缺）属于输入问题，返 400 让前端说人话，不落到 500
+        let spec = null;
+        let specErr = '';
+        try {
+          spec = body.spec && Array.isArray(body.spec.pages) ? normalizeSpec(body.spec, '重渲染') : null;
+        } catch (e) { specErr = (e && e.message) || String(e); }
+        const wantJob = String(body.jobId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!spec && wantJob) {
+          const f = join(OUT, 'page-' + wantJob, '1-plan.json');
+          if (existsSync(f)) {
+            const j = parseLastJson(readFileSync(f, 'utf8'));
+            try {
+              if (j && Array.isArray(j.pages)) spec = normalizeSpec(j, '重渲染');
+            } catch (e) { specErr = (e && e.message) || String(e); }
+          }
+        }
+        if (!spec) return send(res, 400, { ok: false, error: specErr || '没有可用的规格：body.spec 或已存在的 jobId 二者给一个' });
+        // 设计设定改了（用户在前端直接改主色/侧栏宽/卡片列数）：只合并令牌重渲染，不重跑模型
+        const ov = body.overrides && typeof body.overrides === 'object' ? body.overrides : {};
+        if ((ov.designTokens && typeof ov.designTokens === 'object') || (ov.layout && typeof ov.layout === 'object')) {
+          spec = {
+            ...spec,
+            designTokens: { ...(spec.designTokens || {}), ...(ov.designTokens || {}) },
+            layout: { ...(spec.layout || {}), ...(ov.layout || {}) },
+          };
+          try { spec = normalizeSpec(spec, '重渲染'); } catch (e) { specErr = (e && e.message) || String(e); }
+          if (!spec) return send(res, 400, { ok: false, error: '改后的设计设定不合法：' + specErr });
+        }
+        const jobId = wantJob || randomUUID().slice(0, 8);
+        const dir = join(OUT, 'page-' + jobId);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, '1-plan.json'), JSON.stringify(spec, null, 2), 'utf8');
+        const rendered = renderSpecHtml(spec);
+        writeFileSync(join(dir, '3-assemble.html'), rendered.html, 'utf8');
+        const htmlName = 'spec-' + jobId + '.html';
+        writeFileSync(join(OUT, htmlName), rendered.html, 'utf8');
+        const structural = checkPrototypeHtml(rendered.html, rendered.stats.blocks);
+        // 重渲染后对着同一份需求清单再核一次；默认只用规则判定（不额外调模型），要模型复核就传 verifyModel
+        const reqObj = loadReq(jobId);
+        let coverage = null;
+        if (reqObj) {
+          try { coverage = await checkCoverage(cfg, reqObj, spec, rendered.html, jobId, { model: !!body.verifyModel }); } catch (e) { /* 核验失败不影响重渲染本身 */ }
+        }
+        return send(res, 200, {
+          ok: true, jobId, htmlName, stats: rendered.stats,
+          warnings: rendered.warnings, structural, coverage, design: designRow(spec),
+          req: reqObj ? { items: reqObj.items, pageCount: reqObj.pageCount } : null,
+          elapsedMs: 0,
+        });
+      } catch (e) {
+        return send(res, 500, { ok: false, error: (e && e.message) || String(e) });
+      }
     }
     if (req.method === 'GET' && path.startsWith('/download/')) {
       const name = basename(path.slice(10));

@@ -569,7 +569,7 @@ function renderRun(t) {
 // 「第几步」只有一个来源：后端 /api/progress 真的报了什么就点亮什么。
 // 报不出来（AI 生成阶段、服务没响应）就整排变淡，标题写「可能在这几步之间」，
 // 绝不再按秒数猜一个精确的位置。
-function paintSteps(t, step) {
+function paintSteps(t, step, pipe) {
   const box = $('#steps');
   const known = typeof step === 'number' && step >= 0;
   const names = STEP_TEXT[t.kind === 'prompt' ? 'prompt' : 'file'];
@@ -588,11 +588,54 @@ function paintSteps(t, step) {
     // AI 生成阶段后端要等模型把网页写完才报下一个点，中途停在「理解需求」看着像卡死。
     // 这里把真实情况写出来（已用秒数仍由 clock 单独刷新），不假装推进。
     const waiting = t.kind === 'prompt' && step <= 1;
+    // AI 五步流水线的真实进度直接并进标题行：独立小块在窄右栏里会被挤掉，用户只看得见标题。
+    let pipetxt = '';
+    if (pipe && pipe.total) {
+      const d = (t && t._prog && t._prog.detail) ? ' · ' + t._prog.detail : '';
+      pipetxt = '\n流程 第 ' + pipe.step + '/' + pipe.total + ' 步：' + (PIPE_TEXT[pipe.step - 1] || '') + d;
+    }
     title.textContent = base + ' · 第 ' + (step + 1) + '/' + names.length + ' 步：' + names[step]
-      + (waiting ? '（模型正在写网页，通常 20–60 秒）' : '');
+      + (waiting ? '（模型正在写网页，通常 20–60 秒）' : '') + pipetxt;
+    title.style.whiteSpace = 'pre-line';
   } else {
     title.textContent = base + '（可能在这几步之间）';
   }
+  paintPipe(t, pipe || null);
+}
+
+/* AI 生成有自己的五步流水线：外层步骤条不动，这里单独写「真实第几步 / 共几步 + 正在干什么」 */
+const PIPE_TEXT = ['抽取需求', '规划页面与区块', '生成内容', '组装整页', '核验需求覆盖率', '校验与转换（失败自动修复）'];
+function paintPipe(t, pipe) {
+  const el = document.getElementById('runPipe');
+  if (!el) return;
+  if (!pipe || !pipe.total) { el.hidden = true; el.textContent = ''; return; }
+  const detail = (t && t._prog && t._prog.detail) ? ' · ' + t._prog.detail : '';
+  el.hidden = false;
+  el.textContent = '生成流程 第 ' + pipe.step + '/' + pipe.total + ' 步：' + (PIPE_TEXT[pipe.step - 1] || '') + detail;
+}
+
+/* 需求覆盖率徽章：100% 绿、有缺口红；缺失逐条在提示区展开 */
+function paintCoverage(t) {
+  const b = $s('#covBadge');
+  if (!b) return;
+  const c = t && t.coverage;
+  if (!c || !c.total) { b.hidden = true; b.className = ''; b.textContent = ''; return; }
+  b.hidden = false;
+  b.className = c.ok ? 'ok' : 'bad';
+  b.textContent = c.ok
+    ? '需求覆盖 100%（' + c.covered + '/' + c.total + '）'
+    : '需求覆盖 ' + c.ratio + '%（' + c.covered + '/' + c.total + '）· 缺 ' + (c.missing ? c.missing.length : 0) + ' 条';
+  b.title = c.ok ? '需求清单逐条已覆盖' : (c.missing || []).map(x => x.id + ' ' + x.text).join('\n');
+}
+
+/* 设计设定一行：主题 · 主色 · 侧栏 · 列数 · 密度 · 字号 · 圆角（令牌，可读可反馈，不丢在提示里） */
+function designLine(d) {
+  if (!d) return '';
+  const th = d.theme === 'dark' ? '深色' : '浅色';
+  const dn = { compact: '紧凑', loose: '宽松', normal: '标准' }[d.density] || d.density || '';
+  const nv = d.nav === 'top' ? '顶部导航' : '左侧菜单';
+  return th + ' · 主色 ' + (d.primary || '') + ' · ' + nv + (d.nav === 'top' ? '' : ' ' + d.sidebarWidth + 'px')
+    + ' · 卡片 ' + d.cardCols + ' 列 · 密度 ' + dn + ' · 字号 ' + d.fontSize + 'px · 圆角 ' + d.radius + 'px';
 }
 
 function startClock(t) {
@@ -628,13 +671,21 @@ function pollProgress(t) {
   let miss = 0;
   const alive = () => TASKS.includes(t) && t.id === CUR && (t.status === 'running' || t.status === 'queued');
   const ask = async () => {
-    if (!alive()) { clearInterval(progTimer); progTimer = null; return; }
+    if (!alive()) {
+      clearInterval(progTimer); progTimer = null;
+      // 任务已经结束：把流水线提示收掉，别让「第 1/5 步」留在已完成的任务上
+      const pel = document.getElementById('runPipe');
+      if (pel) { pel.hidden = true; pel.textContent = ''; }
+      const h = document.getElementById('runHint');
+      if (h) h.textContent = '';
+      return;
+    }
     try {
       const p = await api('/api/progress?id=' + encodeURIComponent(t.id));
       if (p && p.ok && typeof p.step === 'number') {
         miss = 0;
         t._prog = p;
-        paintSteps(t, p.step);
+        paintSteps(t, p.step, p.pipe);
         return;
       }
       miss++;
@@ -820,6 +871,7 @@ function _renderDoneBody(t) {
   if (t.seconds) bits.push(t.seconds + ' 秒');
   if (t.time) bits.push(new Date(t.time).toLocaleString('zh-CN', { hour12: false }));
   $('#pMeta').textContent = bits.join(' · ');
+  paintCoverage(t);
   // 详情行：源文件叫什么、用的哪条路、产物落在哪
   const det = $s('#pDetail');
   if (det) {
@@ -828,6 +880,35 @@ function _renderDoneBody(t) {
     if (t.htmlName) rows.push(['源文件', t.htmlName]);
     if (t.rpName) rows.push(['产物', t.rpName + (t.rpSize ? '  ' + Math.round(t.rpSize / 1024) + ' KB' : '')]);
     if (t.previewName) rows.push(['目录', t.previewName]);
+    if (t.strategy) {
+      // 分段：规划（模型）/ 渲染（本地模板）/ 校验转换（import-html + 编译），一次看明白时间花在哪
+      const g = t.genStats || {};
+      const sec = v => Math.round(v / 100) / 10;
+      const parts = [];
+      if (g.msPlan) parts.push('规划 ' + sec(g.msPlan) + ' 秒');
+      if (g.msVerify) parts.push('校验转换 ' + sec(g.msVerify) + ' 秒');
+      const tail = parts.length ? '（' + parts.join(' · ') + '，共 ' + sec(t.genMs || 0) + ' 秒）'
+        : (t.genMs ? ' · 本次 ' + sec(t.genMs) + ' 秒' : '');
+      rows.push(['生成方式', t.strategy + (t.repaired ? '（自动修复 ' + t.repaired + ' 轮）' : '') + tail]);
+    }
+    if (t.genStats && t.genStats.pages) {
+      rows.push(['页面规模', t.genStats.pages + ' 页 · ' + (t.genStats.blocks || 0) + ' 区块 · ' + (t.genStats.lines || 0) + ' 行 HTML'
+        + (t.genStats.maxTableRows ? ' · 表格最大 ' + t.genStats.maxTableRows + ' 行' : '')]);
+    }
+    if (t.genStats && t.genStats.usage) {
+      const u = t.genStats.usage;
+      rows.push(['模型调用', u.calls + ' 次 · ' + (u.total || 0) + ' tokens（入 ' + (u.prompt || 0) + ' / 出 ' + (u.completion || 0) + '）']);
+    }
+    if (t.genTried && t.genTried.length) rows.push(['回退记录', t.genTried.join('；')]);
+    if (t.req && t.req.items) rows.push(['需求清单', t.req.items.length + ' 条 · 页数下限 ' + ((t.req.pageCount && t.req.pageCount.min) || 1)]);
+    if (t.coverage && t.coverage.total) {
+      rows.push(['需求覆盖', t.coverage.ratio + '%（' + t.coverage.covered + '/' + t.coverage.total + '）'
+        + (t.coverage.skipped ? ' · ' + t.coverage.skipped + ' 条未核验' : '')]);
+    }
+    if (t.design) rows.push(['设计设定', designLine(t.design)]);
+    if (t.reqRepairs && t.reqRepairs.length) {
+      rows.push(['需求回炉', t.reqRepairs.map(x => x.error ? ('失败：' + x.error) : ('第 ' + x.round + ' 轮 → ' + (x.ok ? '已补齐' : ('仍缺 ' + x.missing + ' 条')))).join('；')]);
+    }
     if (t.versions && t.versions.length > 1) rows.push(['历史版本', t.versions.length + ' 个']);
     det.innerHTML = rows.map(([k, v]) => `<span><i>${esc(k)}</i>${esc(String(v))}</span>`).join('');
     det.hidden = true;   // 元信息收进「详情」，默认不占高度
@@ -845,6 +926,7 @@ function _renderDoneBody(t) {
   if (t.kind === 'prompt') tips.push('这个页面是 AI 生成的，某些文案和数字是编的，落地前替换成真实数据。');
   if (t.nodes && t.nodes > 800) tips.push(`元件数量偏多（${t.nodes} 个），Axure 里打开会比较慢。`);
   if (!t.previewData && !t.previewName && !t.preview) tips.push('这条没有预览图，但仍可以用 Axure 打开。');
+  if (t.genWarnings && t.genWarnings.length) for (const w of t.genWarnings.slice(0, 4)) tips.push('生成提醒：' + w);
   tips.push('图表、图标、复杂阴影可能被近似处理，细节请在 Axure 里核对。');
   if (tips.length) {
     notes.className = 'collapsed';
@@ -852,6 +934,18 @@ function _renderDoneBody(t) {
       + '<div class="nt-body">' + tips.map(x => '· ' + esc(x)).join('<br>') + '</div>';
     const _nt = $s('#notes');
     _nt.onclick = () => { _nt.classList.toggle('collapsed'); _nt.querySelector('.nt-hint').textContent = _nt.classList.contains('collapsed') ? tips.length + ' 条说明，点开看' : '收起'; };
+    // 未覆盖的需求逐条列出来（不是一句「覆盖率不足」），用户能直接对着补
+    const _miss = (t.coverage && !t.coverage.ok && t.coverage.missing) || [];
+    if (_miss.length) {
+      const _body = _nt.querySelector('.nt-body');
+      if (_body) {
+        const div = document.createElement('div');
+        div.className = 'covlist';
+        div.innerHTML = '<b>没覆盖到的需求（' + _miss.length + ' 条）</b><br>'
+          + _miss.map(m => '· ' + esc(m.id) + ' ' + esc(m.text) + (m.where ? '（当前：' + esc(String(m.where).slice(0, 60)) + '）' : '')).join('<br>');
+        _body.appendChild(div);
+      }
+    }
   } else notes.className = 'clean';
 
   // 预览（上传任务没有 preview 字段时按 id 回退，否则结果图是空白）
@@ -973,7 +1067,7 @@ async function rebuildAiFromPrompt(t) {
   t.status = 'queued'; t.stage = null; t.err = null; saveTasks(); renderTasks();
   show('running'); renderRun(t);
   try {
-    const r = await post('/api/generate', { prompt: t.prompt, mode: 'axure', jobId: t.id });
+    const r = await post('/api/generate', { prompt: t.prompt, mode: 'axure', jobId: t.id, resume: true });
     const src = r.source || {};
     Object.assign(t, {
       status: 'done', stage: '完成', rpName: r.rpName || null, rpSize: r.rpBytes || null,
@@ -1294,6 +1388,8 @@ async function runQueue() {
         mode: next._mode || 'html',
         rpVersion: (() => { const seg = $s('#genSeg'); const on = seg ? [...seg.children].find(b => b.classList.contains('on')) : null; return on ? Number(on.dataset.rp) === 11 ? 11 : 9 : undefined; })(),
         jobId: next.id,
+        // 用户在设计设定行改过的令牌/布局（没改就是 undefined，后端按模型规划走）
+        designOverrides: (window._designPref && window._designPref()) || undefined,
         stage: (next._mode || 'html') === 'html' ? 'html' : undefined
       }, { signal }, 2);
     } else {
@@ -1327,6 +1423,19 @@ async function runQueue() {
       srcW: src.w || null,
       srcH: src.h || null,
       images: src.images || null,
+      // 本次实际走了哪条路（规格渲染 / 分块 / 单次），耗时与规模都记下来，详情里能看
+      mode: r.mode || null,
+      strategy: r.mode === 'spec' ? '规格渲染' : r.mode === 'chunked' ? '分块生成' : r.mode === 'single' ? '单次生成' : null,
+      genMs: r.stats && r.stats.ms ? r.stats.ms : null,
+      genStats: r.stats || null,
+      genWarnings: r.warnings || [],
+      genTried: r.tried || [],
+      repaired: r.repaired || 0,
+      // 需求优先：清单、逐条覆盖率、回炉记录、设计设定都留给结果页显示
+      req: r.req || null,
+      coverage: r.coverage || null,
+      reqRepairs: r.reqRepairs || [],
+      design: r.design || null,
     });
     try {
       const plan = await api('/api/tree?name=' + encodeURIComponent(next.previewName || r.htmlName || ''));
@@ -1913,6 +2022,8 @@ async function openSet() {
     renderModels();
     const oc = $('#cfgOut');
     if (oc) oc.value = c.outDir || '';
+    const am = $('#cfgAiMode');
+    if (am) am.value = ['auto', 'spec', 'chunked', 'single'].includes(c.aiMode) ? c.aiMode : 'auto';
   } catch (e) { /* 忽略 */ }
   const oh = $('#outHint');
   if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已经转好的文件会一起搬过去。'; }
@@ -1942,7 +2053,8 @@ async function saveSet() {
   const rpBtn = $$('#rpSeg button').find(b => b.classList.contains('on'));
   // 设置里存的是「设置面板」的选择；以前误读了 AI 面板的临时选择，导致设置永远不生效
   const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
-  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp };
+  const _aiMode = $('#cfgAiMode') && ['auto', 'spec', 'chunked', 'single'].includes($('#cfgAiMode').value) ? $('#cfgAiMode').value : 'auto';
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode };
   try {
     await post('/api/config', body);
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
@@ -2054,6 +2166,90 @@ function bind() {
   $s('#btnNew2').onclick = openFilePicker;
   $s('#btnNew2Ai').onclick = openAiPanel;
   $s('#btnAiGo').onclick = () => submitPrompt();
+
+  /* 设计设定：生成前先看「这份需求会被拆成几页、什么风格」，改完本地重渲染（不重跑模型） */
+  let _designPreview = null;
+  let _designPref = null;
+  function fillDesignRow(d) {
+    if (!d) return;
+    const set = (sel, v) => { const el = $s(sel); if (el && v !== undefined && v !== null) el.value = v; };
+    set('#dTheme', d.theme === 'dark' ? 'dark' : 'light');
+    set('#dPrimary', /^#[0-9a-f]{6}$/i.test(d.primary || '') ? d.primary : '#1C6B52');
+    set('#dSidebar', d.sidebarWidth || 220);
+    set('#dNav', d.nav === 'top' ? 'top' : 'left');
+    set('#dCols', String(d.cardCols || 3));
+    set('#dDensity', d.density || 'normal');
+    set('#dFont', d.fontSize || 14);
+    set('#dRadius', d.radius || 12);
+  }
+  function readDesignRow() {
+    const val = sel => { const el = $s(sel); return el ? el.value : ''; };
+    return {
+      designTokens: {
+        theme: val('#dTheme') || 'light',
+        primary: val('#dPrimary') || '#1C6B52',
+        density: val('#dDensity') || 'normal',
+        fontSize: Number(val('#dFont')) || 14,
+        radius: Number(val('#dRadius')) || 12,
+      },
+      layout: {
+        nav: val('#dNav') || 'left',
+        sidebarWidth: Number(val('#dSidebar')) || 220,
+        cardCols: Number(val('#dCols')) || 3,
+      },
+    };
+  }
+  if ($s('#btnDesign')) $s('#btnDesign').onclick = async () => {
+    const prompt = (($('#ta') && $('#ta').value) || '').trim();
+    if (!prompt) { toast('先写需求，再点「设计设定」'); return; }
+    const btn = $s('#btnDesign');
+    const msg = $s('#dRowMsg');
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = '抽取需求…';
+    if (msg) { msg.className = 'dmsg'; msg.textContent = '模型正在抽需求清单、规划页面（约 10–30 秒）…'; }
+    try {
+      const r = await post('/api/preview-design', { prompt });
+      _designPreview = r;
+      _designPref = readDesignRow();
+      fillDesignRow(r.design);
+      const row = $s('#designRow');
+      if (row) row.hidden = false;
+      if (msg) {
+        if (r.req && r.req.items && r.req.items.length) {
+          msg.className = 'dmsg ok';
+          msg.textContent = '需求 ' + r.req.items.length + ' 条 · ' + r.pages + ' 页 · 页数下限 ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · 改完点「按这份设定重渲染」';
+        } else {
+          msg.className = 'dmsg bad';
+          msg.textContent = (r.warnings && r.warnings[0]) || '需求抽取失败';
+        }
+      }
+    } catch (e) {
+      if (msg) { msg.className = 'dmsg bad'; msg.textContent = (e && e.message) || '预览失败'; }
+    } finally { btn.disabled = false; btn.textContent = old; }
+  };
+  if ($s('#btnRerender')) $s('#btnRerender').onclick = async () => {
+    if (!_designPreview || !_designPreview.jobId) { toast('先点「设计设定」抽出规格，再改设定重渲染'); return; }
+    const msg = $s('#dRowMsg');
+    const btn = $s('#btnRerender');
+    btn.disabled = true;
+    if (msg) { msg.className = 'dmsg'; msg.textContent = '本地重渲染中（不调模型）…'; }
+    try {
+      const ov = readDesignRow();
+      const r = await post('/api/rerender-spec', { jobId: _designPreview.jobId, overrides: ov });
+      _designPref = ov;
+      _designPreview.design = r.design || _designPreview.design;
+      const c = r.coverage;
+      if (msg) {
+        msg.className = (c && !c.ok) ? 'dmsg bad' : 'dmsg ok';
+        msg.textContent = '已重渲染 ' + r.htmlName + ' · 需求覆盖 ' + (c ? (c.ratio + '%（' + c.covered + '/' + c.total + '）') : '未核验')
+          + ' · 之后点「生成」会带着这份设定';
+      }
+    } catch (e) {
+      if (msg) { msg.className = 'dmsg bad'; msg.textContent = (e && e.message) || '重渲染失败'; }
+    } finally { btn.disabled = false; }
+  };
+  // 生成时带上用户改过的设计设定（后端规划后合并令牌，页面区块与数据不动）
+  window._designPref = () => _designPref;
   // 新任务页：两种来源在这切换，默认 HTML
   {
     const nt2 = $('#newTabs');

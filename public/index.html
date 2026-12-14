@@ -177,6 +177,7 @@ header button{-webkit-app-region:no-drag}
 .run-r .rt{margin-top:6px}
 #running .rt{font-size:15px;font-weight:500}
 #running .rc{font-size:12px;color:var(--muted);margin-top:6px;font-variant-numeric:tabular-nums}
+#runPipe{display:inline-block;margin-top:8px;font-size:12px;line-height:1.5;color:#1C6B52;background:#E8F3EF;border:1px solid #CBE5DB;border-radius:8px;padding:6px 10px}
 #steps{margin-top:26px;display:flex;flex-direction:column;gap:11px;align-items:flex-start;min-width:210px}
 .step{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--faint);transition:.2s}
 .step .r{
@@ -422,6 +423,21 @@ button#btnNewAi:hover{background-color:var(--brand-h);color:#fff}
 .ai-ft #mode{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .ai-ft #mode > button{white-space:nowrap}
 .ai-ft #pTime{white-space:nowrap}
+/* 设计设定行：生成前一行看全（主题/主色/侧栏宽/列数/密度/字号/圆角），改完本地重渲染，不重跑模型 */
+.drow{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:9px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel,#fff)}
+.drow>b{font-size:12px;color:var(--ink)}
+.drow label{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted)}
+.drow input[type=number]{width:58px}
+.drow select{font-size:11.5px}
+.drow input[type=color]{width:34px;height:24px;padding:0;border:1px solid var(--line);border-radius:4px;background:none}
+.drow .dmsg{font-size:11.5px;color:var(--muted)}
+.drow .dmsg.ok{color:var(--ok,#1C6B52)}
+.drow .dmsg.bad{color:var(--danger,#B42318)}
+#covBadge{font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+#covBadge.ok{color:#1C6B52;background:#E8F3EF;border-color:#CBE5DB}
+#covBadge.bad{color:#B42318;background:#FEF3F2;border-color:#FECDCA}
+.covlist{margin:6px 0 0;padding:0 0 0 16px;font-size:12px;color:#B42318}
+.covlist li{margin:2px 0}
 .ai-ft .prim{margin-left:auto;flex:0 0 auto;height:34px;padding:0 20px;border-radius:8px;background:var(--brand);color:#fff;font-size:13px;font-weight:500}
 .ai-ft .prim:hover{background:var(--brand-h)}
 .ai-ft .prim:active{background:var(--brand-a)}
@@ -651,6 +667,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
         <aside class="run-r">
           <div class="rt" id="runTitle">正在拆这个页面</div>
           <div class="rc" id="runClock">已用 0 秒</div>
+          <div id="runPipe" hidden></div>
           <div id="steps">
             <div class="step" id="st1"><span class="r"></span><span class="st">读页面结构</span></div>
             <div class="step" id="st2"><span class="r"></span><span class="st">拆成元件</span></div>
@@ -668,6 +685,19 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
       <p>写清页面叫什么、有哪些区块。生成后先看到能打开的网页，满意了再转成 Axure 原型。</p>
     </div>
     <textarea id="ta" placeholder="例如：做一个项目列表页，顶部标题栏带「新建项目」按钮，下面三个筛选标签，再下面一张表格，八行数据"></textarea>
+    <div id="designRow" class="drow" hidden>
+      <b>设计设定</b>
+      <label>主题<select id="dTheme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+      <label>主色<input id="dPrimary" type="color" value="#1C6B52"></label>
+      <label>侧栏宽<input id="dSidebar" type="number" min="160" max="400" step="10">px</label>
+      <label>导航<select id="dNav"><option value="left">左侧菜单</option><option value="top">顶部导航</option></select></label>
+      <label>卡片列数<select id="dCols"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+      <label>密度<select id="dDensity"><option value="compact">紧凑</option><option value="normal">标准</option><option value="loose">宽松</option></select></label>
+      <label>字号<input id="dFont" type="number" min="11" max="20" step="1"></label>
+      <label>圆角<input id="dRadius" type="number" min="2" max="24" step="1"></label>
+      <button type="button" id="btnRerender" class="ghost">按这份设定重渲染</button>
+      <span class="dmsg" id="dRowMsg"></span>
+    </div>
     <div class="ai-ft">
       <div id="mode">
         <button data-mode="html" class="on">先出网页看</button>
@@ -676,15 +706,17 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
       </div>
       <span class="p-hint" id="pTime">大约 15–30 秒</span>
       <select id="aiModel" class="aimodel" title="用哪套模型生成"></select>
+      <button id="btnDesign" class="ghost" title="先看这份需求会被拆成哪些页面、什么风格，再决定生成">设计设定</button>
       <button id="btnAiGo" class="prim">生成</button>
     </div>
     <div class="p-hint">「先出网页看」先给一个能看的网页，满意了再转；「一步出原型」一路做完，中间那份网页也能回看。</div>
+    <div class="p-hint" id="aiLimit">复杂页面会自动拆成多页 / 分块生成，不再被单次输出长度截断。<span id="aiLimitNum">实测上限：8 页后台（每页 3–6 区块）→ 8 页原型 47 区块 303 KB，约 16 秒；单表 60 行只是数据数组，不占模型输出；一页装不下会自动拆页。</span></div>
     <div id="aiNote" hidden></div>
   </div>
 </div>
 <div id="done">
         <div class="hd">
-          <b id="pTitle">—</b><span class="meta" id="pMeta"></span>
+          <b id="pTitle">—</b><span class="meta" id="pMeta"></span><span id="covBadge" hidden></span>
           <button type="button" class="hd-more" id="btnDetail">详情</button>
           <div id="pDetail" class="pdetail" hidden></div>
           <select id="verSel" class="versel" hidden></select>
@@ -768,6 +800,20 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
         <section class="set-sec on" data-sec="model">
           <p class="shint mlead">想配几套就配几套，AI 生成那边挑一个用。只有「AI 起草」走这里，网页转原型在本地跑，不碰网络。</p>
           <div id="modelList"></div>
+          <div class="srow">
+            <div class="sdet">
+              <p class="slab">生成方式</p>
+              <p class="shint">复杂页面用「规格渲染」：模型只写页面/区块/组件规格，HTML 由本地组件库渲染，能出多页、表格 30 行只是数据数组，不会被单次输出长度截断。规格失败会自动回退分块、再回退单次。「单次生成」是旧版整页一次写完，页面一复杂就会被压掉后半截。</p>
+            </div>
+            <div class="sctl">
+              <select id="cfgAiMode" class="aimodel" title="AI 起草用哪种生成方式">
+                <option value="auto">自动（规格 → 分块 → 单次，推荐）</option>
+                <option value="spec">规格渲染（只出规格 JSON，本地渲染）</option>
+                <option value="chunked">分块生成（先出 HTML 片段）</option>
+                <option value="single">单次生成（旧版）</option>
+              </select>
+            </div>
+          </div>
           <div class="madd">
             <button class="btn2" id="btnAddModel" type="button">＋ 添加一个模型</button>
             <button class="btn2" id="btnTestModel" type="button">测试选中的</button>
@@ -844,6 +890,6 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 <div id="toast"></div>
 <input type="file" id="fileIn" accept=".html,.htm" hidden>
 
-<script src="/static/app.js?v=20261215d"></script>
+<script src="/static/app.js?v=20261215h"></script>
 </body>
 </html>
