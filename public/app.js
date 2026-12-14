@@ -302,6 +302,19 @@ function selectTask(id) {
   const _ds0 = $s('#doneSeg');
   if (_ds0) {
     _ds0.hidden = false;
+    // 版本降级要当场看见：选了 11 但页面含表单控件时后端按 9 出稿，不能只在折叠说明里提一句
+    let _dgd = document.getElementById('doneSegDegraded');
+    if (t.rpWarning) {
+      if (!_dgd) {
+        _dgd = document.createElement('span');
+        _dgd.id = 'doneSegDegraded';
+        _dgd.style.cssText = 'color:#B45309;font-size:12px;margin:0 8px 0 4px;white-space:nowrap';
+        _ds0.parentNode.insertBefore(_dgd, _ds0);
+      }
+      _dgd.textContent = '已按 Axure 9 生成（11 不支持表单控件）';
+      _dgd.title = t.rpWarning;
+      _dgd.hidden = false;
+    } else if (_dgd) _dgd.hidden = true;
     const _curV = String(Number(t.rpVersionUsed) === 11 ? 11 : 9);
     [..._ds0.children].forEach(b => {
       b.classList.toggle('on', b.dataset.rp === _curV);

@@ -2230,7 +2230,9 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   const relY = Math.round(cur.absY - parentAbsY);
   const out = {
     id,
-    type: cur.kind === 'box' ? 'box' : cur.kind,
+    // rplang 节点白名单里没有 'vector'（E_NODE_TYPE）：矢量图先落 box，
+    // 真有可转换路径时后面的 vectorImporter 分支再补 paths。
+    type: (cur.kind === 'box' || cur.kind === 'vector') ? 'box' : cur.kind,
     // 负偏移是真实布局（负 margin、居中溢出、定位图标外挂），夹到 0 会让多个元件叠在父左上角；
     // 交给布局层按父内区叠加，Axure 也允许元件落在父边界外。
     x: cur === state.rootRef ? 0 : relX,
@@ -2244,6 +2246,27 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   if (out.type === 'box') out.layout = 'stack';
   // 表格结构语义：table/tr 的组名即结构标记（layout.py 按「表格 N/表格行 N」前缀提升为
   // 原生编组）。rp1 的 rplang 白名单不接受 isGroup 扩展键（编译 E_PROPERTY），故只用 name。
+  // 可读元件名：Axure 图层面板直接显示 name，采集 id（html_label_65）没法辨认。
+  // 按「控件类型/标签语义 + 文本」给中文名，重名加序号；表格组名（cur.name）优先。
+  if (!out.name) {
+    const TAG_CN = { NAV:'导航', ASIDE:'侧边栏', HEADER:'页头', FOOTER:'页脚', MAIN:'主内容', SECTION:'区块', ARTICLE:'文章', FORM:'表单', TABLE:'表格', THEAD:'表头', TBODY:'表体', TR:'表格行', TD:'单元格', TH:'表头格', UL:'列表', OL:'列表', LI:'列表项', DL:'描述列表', FIGURE:'图片区', FIGCAPTION:'图注', DIALOG:'弹窗', LABEL:'标签', BUTTON:'按钮', A:'链接', INPUT:'输入框', SELECT:'下拉框', TEXTAREA:'多行文本', IMG:'图片', SVG:'图标', CANVAS:'图形', VIDEO:'视频', DETAILS:'折叠面板', SUMMARY:'折叠标题', P:'文字', SPAN:'文字', H1:'标题', H2:'标题', H3:'标题' };
+    const KIND_CN = { label:'文字', image:'图片', vector:'图形', divider:'分割线', table:'表格', row:'表格行', cell:'单元格', checkbox:'复选框', radio:'单选框' };
+    const trimName = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 10);
+    let nm = '';
+    if (cur.kind === 'label') nm = trimName(cur.text);
+    else if (cur.kind === 'image') { const a = String(cur.alt || ''); nm = (a && a !== 'CANVAS_HIT' && a !== 'emoji-icon' && !a.startsWith('http')) ? trimName(a) : '图片'; }
+    else if (cur.kind === 'box' || cur.kind === 'vector') {
+      const t = (cur.tag || '').toUpperCase();
+      if (cur.kind === 'vector') nm = t === 'SVG' ? '图标' : '图形';
+      else nm = TAG_CN[t] || '区块';
+    } else nm = KIND_CN[cur.kind] || '区块';
+    if (!nm) nm = '区块';
+    state.nameCount = state.nameCount || new Map();
+    const n = (state.nameCount.get(nm) || 0) + 1;
+    state.nameCount.set(nm, n);
+    out.name = n > 1 ? nm + ' ' + n : nm;
+    if (process.env.PROTO_DEBUG) console.error('[nm]', cur.kind, cur.tag || '', '->', out.name);
+  }
   if (cur.name) out.name = cur.name;
   const safeFill = sanitizeColor(cur.fill);
   if (safeFill) {

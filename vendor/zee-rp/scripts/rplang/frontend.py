@@ -2236,6 +2236,14 @@ class Frontend:
                   "icon": "img", "sparkline": "img",
                   "dynamic-panel": "panel", "repeater": "rep", "divider": "line"}[kind]
         clean_id = re.sub(r"[^A-Za-z0-9_-]", "-", logical.rsplit("/", 1)[-1])
+        # 可读优先：HTML 导入的节点带中文 name（「订单管理」「表格行」），
+        # 直接作为元件名写进 Axure 图层面板；native 名（txt-html_label_3）只在重名时兜底。
+        readable = re.sub(r"[\r\n]+", " ", str(source.get("name") or "")).strip()
+        if readable and readable not in self._used_native_names:
+            self._used_native_names.add(readable)
+            _pending_readable = readable
+        else:
+            _pending_readable = None
         raw_parts = [p for p in logical.split("/") if p != "root"]
         path_parts = [re.sub(r"[^A-Za-z0-9_-]", "-", p) for p in raw_parts]
         if not hasattr(self, "_used_native_names"):
@@ -2258,7 +2266,10 @@ class Frontend:
                 candidates.append(f"{prefix}-{'-'.join(path_parts[-2:])}")
             if len(path_parts) >= 3:
                 candidates.append(f"{prefix}-{'-'.join(path_parts)}")
-        name = next((c for c in candidates if c not in self._used_native_names), None)
+        if _pending_readable is not None:
+            name = _pending_readable
+        else:
+            name = next((c for c in candidates if c not in self._used_native_names), None)
         if name is None:
             base = candidates[-1]
             n_idx = 2
