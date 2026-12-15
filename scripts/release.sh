@@ -32,6 +32,14 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
 
+echo "== 4.5/5 重编壳层（Swift）=="
+# 壳层二进制不会随源码同步自动更新：不重编会留下旧壳（曾出现旧壳探 /api/doctor 被令牌校验 401 → 卡在启动页）
+if [ -f "$HERE/mac/ProtoStudio.swift" ] && command -v swiftc >/dev/null 2>&1; then
+  swiftc -O -target arm64-apple-macos12.0 "$HERE/mac/ProtoStudio.swift" -o "$HERE/mac/ProtoStudio.bin.tmp" 2>&1 | tail -3
+  cp "$HERE/mac/ProtoStudio.bin.tmp" "$DEV/Contents/MacOS/ProtoStudio"
+  rm -f "$HERE/mac/ProtoStudio.bin.tmp"
+fi
+
 echo "== 5/5 同步到正式版并打包 =="
 # 发布前先清理旧实例与占用 7788 的孤儿进程：否则新 node 会因端口占用启动失败、反复重启
 pkill -9 -x ProtoStudio 2>/dev/null || true
@@ -40,6 +48,7 @@ sleep 1
 # 用户数据与安装产物不能被源码覆盖：config.json 含 API Key，history.json 是任务历史
 rsync -a --exclude 'config.json' --exclude 'history.json' --exclude 'out' --exclude 'node_modules' \
   "$DEV/Contents/Resources/server/" "$LIVE/Contents/Resources/server/"
+cp "$DEV/Contents/MacOS/ProtoStudio" "$LIVE/Contents/MacOS/ProtoStudio"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$LIVE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$LIVE/Contents/Info.plist"
 codesign --force --deep --sign - "$LIVE" >/dev/null 2>&1
