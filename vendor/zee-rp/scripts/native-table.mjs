@@ -115,6 +115,20 @@ export function applyNativeTableModels(buffer, models, { rpVersion = 11 } = {}) 
       const label = model?.name || `表格 ${index + 1}`;
       try {
         if (!model?.cells?.length) throw new Error('表格模型为空');
+        // 合并单元格（colspan/rowspan）无法用原生 Table 表达，覆盖层方案在 Axure 11 里会露出
+        // 底层网格且文字错位（实测合并样本截图），含合并的表回退原组（视觉正确、形状可编辑）。
+        if (model.hasMerges === true || (Array.isArray(model.visualMerges) && model.visualMerges.length)) {
+          reports.push({ name: label, ok: false, skipped: true, reason: 'merged-cells',
+            message: '含合并单元格（colspan/rowspan>1），原生 Table 无法表达合并外观，已回退原组', fallback: 'group' });
+          continue;
+        }
+        // 组不在页级图（表格在动态面板状态里）时跳过：否则会克隆出页级 Table 副本，
+        // 且 removeGroup 找不到组报错后 current 已被 renameTable 覆盖 → 页面多出重复表格。
+        if (!findGroup(parsePayload(pageRecord(current)), label)) {
+          reports.push({ name: label, ok: false, skipped: true, reason: 'group-not-found',
+            message: '表格不在页级图（可能在动态面板状态中），跳过原生 Table 转换，保留原组', fallback: 'group' });
+          continue;
+        }
         const width = model.columnWidths.reduce((a, b) => a + b, 0);
         const height = model.rowHeights.reduce((a, b) => a + b, 0);
         const cloneName = `${label} (原生)`;
@@ -147,8 +161,9 @@ export function applyNativeTableModels(buffer, models, { rpVersion = 11 } = {}) 
         writeFileSync(cloned, repairTableParent(readFileSync(cloned), cloneName));
         if (overlayId) writeFileSync(cloned, promoteOverlayTemplate(readFileSync(cloned), overlayId, cloneName));
         setNativeTable(cloned, filled, spec);
-        current = renameTable(readFileSync(filled), cloneName, label);
-        current = removeGroup(current, label);
+        // 事务式提交：改名与删原组都成功后才替换 current，失败不污染已生成缓冲。
+        const renamed = renameTable(readFileSync(filled), cloneName, label);
+        current = removeGroup(renamed, label);
         reports.push({ name: label, rows: model.rowHeights.length, columns: model.columnWidths.length,
           merges: spec.visualMerges.length, ok: true });
       } catch (error) {

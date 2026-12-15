@@ -240,8 +240,18 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         const pageSummary = readRp(current, { path: 'page.rp' });
         const targetPageName = pageSummary.pages[0]?.name;
         const group = findLayer(baseGraph, label);
-        const bodyLayer = group ? findChildLayer(baseGraph, group, '表体') : null;
-        const firstRow = bodyLayer ? childIds(baseGraph, bodyLayer).map(id => baseGraph.objects.get(id)).find(o => o?.className === 'Axure:DiagramObject:Layer') : null;
+        // 表格可能被动态面板折叠进 PanelState 记录（页级图里找不到组）。这时不能照样克隆中继器，
+        // 否则页级出现一份中继器副本、面板状态里原表格组还在 → 重复且错位。跳过转换、保留原组。
+        if (!group) {
+          reports.push({ name: label, ok: false, skipped: true, reason: 'group-not-found',
+            message: '表格不在页级图（可能在动态面板状态中），跳过中继器转换，保留原组', fallback: 'group' });
+          continue;
+        }
+        const bodyLayer = findChildLayer(baseGraph, group, '表体');
+        const bodyRows = bodyLayer ? childIds(baseGraph, bodyLayer).map(id => baseGraph.objects.get(id)).filter(o => o?.className === 'Axure:DiagramObject:Layer') : [];
+        // 单行表头时「表头行 1」可能嵌在 表体 里，直接取第一个 Layer 会把表头当头行 → 中继器起点
+        // 压到表头位置并把表头盖住（弹窗样例即此现象）。优先取名字不是「表头*」的首个行层。
+        const firstRow = bodyRows.find(o => !/^表头/.test(nameOf(o))) ?? bodyRows[0] ?? null;
         const firstShape = firstRow ? childIds(baseGraph, firstRow).map(id => baseGraph.objects.get(id)).find(o => o?.className === 'Axure:DiagramObject:VectorShape') : null;
         const anchor = firstShape ? shapeXY(baseGraph, firstShape) : null;
         const x = anchor?.x ?? model.x;
@@ -263,6 +273,14 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         let graph = parsePayload(rec), strings = [...rec.strings];
         const repeater = [...graph.objects.values()].find(o => o.className === 'Axure:DiagramObject:Repeater' && nameOf(o) === repName);
         if (!repeater) throw new Error(`克隆后的中继器 "${repName}" 不存在`);
+        // 库模板中继器自带 OnBeforeItemLoad 交互（Item.Score/Last_Name/First_Name），克隆时必须清掉，
+        // 否则引用不存在的列与已删除模板元件，运行时会写字/报错。
+        const ixEntry = repeater.body.entries.find(([k]) => k.text === 'InteractionMap');
+        if (ixEntry) {
+          const ixId = ixEntry[1]?.value;
+          repeater.body.entries = repeater.body.entries.filter(([k]) => k.text !== 'InteractionMap');
+          try { removeDeep(graph, ixId); } catch { /* 交互树残留不影响 */ }
+        }
         const baseId = field(repeater.body, 'BaseDiagram').value;
         const base = graph.objects.get(baseId);
         const dataSet = graph.objects.get(field(repeater.body, 'Data').value);
@@ -345,21 +363,27 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         const pageDiagram = pageDiagramId(graph);
         const group2 = findLayer(graph, label);
         if (group2) {
-          // 表头可能是整块「表头 / 表头 N」容器（多行 thead），也可能把「表头行 N」直接挂在
-          // 表格组下（单行 thead 被压平）。两种都要提升，否则 removeDeep(group2) 会把
-          // 未提升的表头行一起删掉。
-          const groupKids = childIds(graph, group2).map(id => graph.objects.get(id)).filter(Boolean);
+          // 表头可能是整块「表头 / 表头 N」容器（多行 thead），也可能是「表头行 N」层，
+          // 且常嵌在「表体」层里（单行 th 的表格：表格 1 > 表体 > 表头行 1）。必须递归找：
+          // 之前只看表格组直接子级，找不到就直接删组，把表头一起丢了。
           const isLayer = o => o?.className === 'Axure:DiagramObject:Layer';
-          const headerContainers = groupKids.filter(o => isLayer(o) && /^表头(?: \d+)?$/.test(nameOf(o)));
-          const headerLayers = headerContainers.length
-            ? headerContainers
-            : groupKids.filter(o => isLayer(o) && /^表头行(?:\s|$)/.test(nameOf(o)));
+          const allLayers = [];
+          const kidsOf = id => { const obj = graph.objects.get(id); return obj ? childIds(graph, obj) : []; };
+          const collectLayers = id => { for (const cid of kidsOf(id)) { const o = graph.objects.get(cid); if (!o) continue; if (isLayer(o)) allLayers.push(o); collectLayers(cid); } };
+          collectLayers(group2.id);
+          const contains = (ancestorId, nodeId) => { for (const cid of kidsOf(ancestorId)) { if (cid === nodeId || contains(cid, nodeId)) return true; } return false; };
+          const containers = allLayers.filter(o => /^表头(?: \d+)?$/.test(nameOf(o)));
+          const outerContainers = containers.filter(c => !containers.some(p => p !== c && contains(p.id, c.id)));
+          const headerLayers = outerContainers.length
+            ? outerContainers
+            : allLayers.filter(o => /^表头行(?:\s|$)/.test(nameOf(o)));
           for (const headerLayer of headerLayers) {
             detachFromParent(graph, headerLayer.id);
             const pageDiagramObject = graph.objects.get(pageDiagram);
             childrenNode(pageDiagramObject).items.push({ tag: 3, value: headerLayer.id });
             setParentDiagram(graph, headerLayer, pageDiagram);
-            for (const id of childIds(graph, headerLayer)) setParentDiagram(graph, graph.objects.get(id), headerLayer.id);
+            const fixKids = (id) => { for (const cid of kidsOf(id)) { setParentDiagram(graph, graph.objects.get(cid), id); fixKids(cid); } };
+            fixKids(headerLayer.id);
           }
           removeDeep(graph, group2.id);
         }

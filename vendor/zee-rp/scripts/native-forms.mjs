@@ -255,6 +255,7 @@ export function materializeNativeControlGraph(graph, strings, config, styleDefau
     e.put(widget.body, 'list-options', e.list(options.map((label, index) => e.ref(e.object('Axure:SelectObject', { object: e.str(label), selected: e.bool(selected.has(index)) }).id))));
   }
   writeWidget(e, widget, config, styleDefaultsSource, version);
-  if (config.slotName) replaceNativeSlot(e, widget, config.slotName);
+  const referenceName = config.slotName || config.bgName;
+  if (referenceName) replaceNativeSlot(e, widget, referenceName);
   return { ...report, kind, id: widget.id };
 }

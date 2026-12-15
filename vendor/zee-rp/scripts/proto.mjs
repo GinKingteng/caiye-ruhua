@@ -461,7 +461,8 @@ export function buildInteractiveRp(
             placeholder: inp.placeholder, maxLength: inp.maxLength, readOnly: inp.readOnly,
             value: inp.value, text: inp.text, checked: inp.checked, group: inp.group,
             options: inp.options, selectedIndex: inp.selectedIndex, multiple: inp.multiple,
-            selectedIndices: inp.selectedIndices };
+            selectedIndices: inp.selectedIndices,
+            slotName: inp.slotName, bgName: inp.bgName };
           const report = materializeNativeControlBuffer(buf, { ...config, pageName: 'Page 1' });
           buf = report.file;
           inputReports.push({ page: pageLabel, name: inp.name, kind: config.kind, id: report.id, geometry: report.geometry });

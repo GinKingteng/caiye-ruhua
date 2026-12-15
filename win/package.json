@@ -1,12 +1,12 @@
 {
   "name": "caiye-ruhua-win",
-  "productName": "裁页入画",
-  "version": "0.9.0-beta.18",
+  "productName": "\u88c1\u9875\u5165\u753b",
+  "version": "0.9.0-beta.19",
   "private": true,
-  "description": "裁页入画 · Windows 外壳",
+  "description": "\u88c1\u9875\u5165\u753b \u00b7 Windows \u5916\u58f3",
   "main": "main.js",
   "author": {
-    "name": "青藤坊",
+    "name": "\u9752\u85e4\u574a",
     "email": "GinKingteng@users.noreply.github.com"
   },
   "license": "UNLICENSED",
