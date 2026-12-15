@@ -18,7 +18,8 @@ rsync -a --exclude node_modules --exclude config.json --exclude history.json "$H
 echo "== 2/5 重启开发实例（7799）=="
 lsof -ti :7799 | xargs kill -9 2>/dev/null || true
 sleep 1
-( cd "$DEV/Contents/Resources/server" && PORT=7799 PROTO_OUT=/tmp/cyrh-dev-out SMOKE=1 \
+# 测试实例必须与正式版隔离数据目录：否则 smoke/check/ui-check 产生的测试任务会写进正式 history.json
+( cd "$DEV/Contents/Resources/server" && PORT=7799 PROTO_OUT=/tmp/cyrh-dev-out PROTO_DATA=/tmp/cyrh-dev-data SMOKE=1 \
     nohup "$NODE" server.mjs > /tmp/srvDev.log 2>&1 & )
 sleep 4
 
