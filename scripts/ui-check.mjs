@@ -100,6 +100,45 @@ const CHECK_JS = `(async () => {
     }
   }
 
+  // 7. 选一个 HTML 文件后，运行中立刻能看见源网页（不等转换完成）——这条用户反复反馈过，必须常驻回归
+  try {
+    q('[data-nt="file"]').click(); await sleep(150);
+    const html = '<!doctype html><html><head><meta charset="utf-8"><title>预览回归</title></head><body style="background:#0b3b2e;color:#fff"><h1>预览回归测试页</h1></body></html>';
+    const inp = document.getElementById('fileIn');
+    const dt = new DataTransfer();
+    dt.items.add(new File([html], 'ui-check-preview.html', { type: 'text/html' }));
+    inp.files = dt.files;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    let okPrev = false, note = '';
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      await sleep(120);
+      const f = document.getElementById('runPrev');
+      const run = document.getElementById('running');
+      if (run && !run.hidden && f) {
+        let txt = '';
+        try { txt = f.contentDocument && f.contentDocument.body ? f.contentDocument.body.innerText : ''; } catch (e) {}
+        const sd = f.getAttribute('srcdoc') || '';
+        if (txt.includes('预览回归测试页') || sd.includes('预览回归测试页')) { okPrev = true; note = txt ? 'blob 已渲染' : 'srcdoc'; break; }
+      }
+      if (run && run.hidden && Date.now() > deadline - 6000) {
+        // 转换太快直接完成：至少源网页应能在结果页看到（左栏 /api/html）
+        const lf = document.getElementById('cmpL');
+        if (lf && (lf.getAttribute('src') || '').includes('/api/html')) { okPrev = true; note = '完成后可见'; }
+        break;
+      }
+    }
+    log('选文件后立刻显示源网页预览', okPrev, note);
+    const t1 = Date.now();
+    while (Date.now() - t1 < 25000) {
+      const r = document.getElementById('running');
+      if (!r || r.hidden) break;
+      await sleep(250);
+    }
+  } catch (e) {
+    log('选文件后立刻显示源网页预览', false, String(e && e.message || e));
+  }
+
   return R;
 })()`;
 
@@ -111,7 +150,7 @@ async function main() {
     await page.navigate(`${BASE}/?ui-check=1`, 20000);
     await new Promise(r => setTimeout(r, 1400));
 
-    const rows = await page.evaluate(CHECK_JS);
+    const rows = await page.evaluate(CHECK_JS, { timeoutMs: 40000 });
     const list = typeof rows === 'string' ? JSON.parse(rows) : rows;
     if (!Array.isArray(list)) throw new Error('走查脚本没有返回数组：' + JSON.stringify(list).slice(0, 200));
 
