@@ -69,6 +69,30 @@ import { tmpdir } from 'node:os';
 
 const PORT = process.env.PORT || 7788;
 const BASE = `http://127.0.0.1:${PORT}`;
+
+// 本地服务带会话令牌：从首页注入拿 window.__CAIYE_TOKEN，所有请求自动带 X-Caiye-Token（/cookie）。
+let __CAIYE_TOKEN = '';
+let __CAIYE_COOKIE = '';
+const __rawFetch = fetch;
+async function ensureToken() {
+  if (__CAIYE_TOKEN) return;
+  try {
+    const r = await __rawFetch(BASE + '/');
+    const html = await r.text();
+    const m = /window\.__CAIYE_TOKEN\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
+    if (m) { try { __CAIYE_TOKEN = JSON.parse(m[1]); } catch {} }
+    const sc = r.headers.get('set-cookie') || '';
+    const cm = /caiye_token=([^;]+)/.exec(sc);
+    if (cm) __CAIYE_COOKIE = 'caiye_token=' + cm[1];
+  } catch {}
+}
+async function apiFetch(url, opts = {}) {
+  await ensureToken();
+  const headers = { ...(opts.headers || {}) };
+  if (__CAIYE_TOKEN && !headers['X-Caiye-Token']) headers['X-Caiye-Token'] = __CAIYE_TOKEN;
+  if (__CAIYE_COOKIE) headers['Cookie'] = __CAIYE_COOKIE;
+  return __rawFetch(url, { ...opts, headers });
+}
 const ROOT = resolve(import.meta.dirname, '..');
 
 const ARGS = process.argv.slice(2);
@@ -95,7 +119,7 @@ async function convert(file, attempt = 1) {
   const t0 = Date.now();
   let res;
   try {
-    res = await fetch(BASE + '/api/import-html', {
+    res = await apiFetch(BASE + '/api/import-html', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ html, name: basename(file) }),
@@ -543,7 +567,7 @@ async function fetchImageBytes(e) {
     return Buffer.from(raw, 'base64');
   }
   if (e.imageKey) {
-    const res = await fetch(`${BASE}/api/asset?k=${encodeURIComponent(e.imageKey)}`);
+    const res = await apiFetch(`${BASE}/api/asset?k=${encodeURIComponent(e.imageKey)}`);
     if (!res.ok) return null;
     return Buffer.from(await res.arrayBuffer());
   }
@@ -663,7 +687,7 @@ async function measure(file) {
     // 兜底：产物目录读不到 spec（老产物 / 目录结构变了）时退回结构接口
     const dirName = String(d.previewPath || '').split('/').slice(-2)[0];
     try {
-      const treeRes = await fetch(`${BASE}/api/tree?name=${dirName}`);
+      const treeRes = await apiFetch(`${BASE}/api/tree?name=${dirName}`);
       const tree = await treeRes.json();
       if (!tree.ok) return { file: basename(file), ok: false, error: '结构接口失败' };
       frames = (tree.frames || []).map(fr => ({ ...fr, els: fr.els || [] }));

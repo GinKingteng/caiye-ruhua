@@ -194,7 +194,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.16';
+const APP_VERSION = '0.9.0-beta.17';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -332,8 +332,17 @@ function activeModel(cfg) {
 try {
   const _cfg = loadConfig();
   // 显式环境变量优先：隔离验证/临时实例不写用户正式产物目录
+  const _looksTemp = (v) => {
+    const t = String(v || '');
+    if (!t) return false;
+    if (process.env.TMPDIR && t.startsWith(process.env.TMPDIR)) return true;
+    return /^(?:\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/private\/var\/folders\/)/.test(t) || /Temp\\|tmp/i.test(t) && process.platform === 'win32';
+  };
   if (process.env.PROTO_OUT) OUT = process.env.PROTO_OUT;
-  else if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir)) OUT = _cfg.outDir;
+  else if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir) && !(!process.env.PROTO_DATA && _looksTemp(_cfg.outDir))) OUT = _cfg.outDir;
+  else if (_cfg && typeof _cfg.outDir === 'string' && isAbsPath(_cfg.outDir) && !process.env.PROTO_DATA) {
+    console.warn('[config] outDir 指向临时目录，已忽略并回退默认产物目录：', _cfg.outDir);
+  }
 } catch { /* 首次运行没有配置文件 */ }
 /* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
    有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */
@@ -348,6 +357,12 @@ function bundledPython() {
 
 function saveConfig(patch) {
   const next = { ...loadConfig(), ...patch };
+  // 防止隔离测试的临时产物目录被写进正式配置（真机实测踩过：outDir 被改成 /tmp/check-iso-*/out1，历史任务全看不到源网页）
+  if (!process.env.PROTO_DATA && typeof next.outDir === 'string') {
+    const t = next.outDir;
+    const isTemp = /^(?:\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/private\/var\/folders\/)/.test(t) || (process.env.TMPDIR && t.startsWith(process.env.TMPDIR));
+    if (isTemp) { next.outDir = loadConfig().outDir || ''; console.warn('[config] 拒绝把临时目录保存为产物目录：', t); }
+  }
   writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
   // 含 API Key，只让当前用户可读写
   try { chmodSync(CONFIG_PATH, 0o600); } catch {}

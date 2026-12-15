@@ -17,8 +17,32 @@ import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const PORT = process.argv[2] || 7788;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = Number(process.argv[2]) || 7788;
+let BASE = `http://127.0.0.1:${PORT}`;
+
+// 本地服务带会话令牌：先 GET / 从注入的 window.__CAIYE_TOKEN 取令牌，请求自动带 X-Caiye-Token / Cookie。
+let __CAIYE_TOKEN = '';
+let __CAIYE_COOKIE = '';
+const __rawFetch = fetch;
+async function ensureToken() {
+  if (__CAIYE_TOKEN) return;
+  try {
+    const r = await __rawFetch(BASE + '/');
+    const html = await r.text();
+    const m = /window\.__CAIYE_TOKEN\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
+    if (m) { try { __CAIYE_TOKEN = JSON.parse(m[1]); } catch {} }
+    const sc = r.headers.get('set-cookie') || '';
+    const cm = /caiye_token=([^;]+)/.exec(sc);
+    if (cm) __CAIYE_COOKIE = 'caiye_token=' + cm[1];
+  } catch {}
+}
+async function apiFetch(url, opts = {}) {
+  await ensureToken();
+  const headers = { ...(opts.headers || {}) };
+  if (__CAIYE_TOKEN && !headers['X-Caiye-Token']) headers['X-Caiye-Token'] = __CAIYE_TOKEN;
+  if (__CAIYE_COOKIE) headers['Cookie'] = __CAIYE_COOKIE;
+  return __rawFetch(url, { ...opts, headers });
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const SERVER_SRC = path.join(ROOT, 'server.mjs');
@@ -30,7 +54,7 @@ function bad(name, detail) { results.push({ ok: false, name, detail }); }
 
 /** 发 JSON 请求；返回 {status, data}，data 解析失败时退回文本 */
 async function j(p, opts) {
-  const r = await fetch(BASE + p, opts);
+  const r = await apiFetch(BASE + p, opts);
   const t = await r.text();
   let d;
   try { d = JSON.parse(t); } catch { d = t; }
@@ -137,7 +161,7 @@ function findGradient(node) {
 
 /** 带超时的 POST，用于转换（避免一个请求把检查挂住） */
 async function postJson(p, body, timeoutMs = 120000) {
-  const r = await fetch(BASE + p, { ...jsonPost(body), signal: AbortSignal.timeout(timeoutMs) });
+  const r = await apiFetch(BASE + p, { ...jsonPost(body), signal: AbortSignal.timeout(timeoutMs) });
   const t = await r.text();
   let d;
   try { d = JSON.parse(t); } catch { d = t; }
@@ -146,7 +170,33 @@ async function postJson(p, body, timeoutMs = 120000) {
 
 /* ---------------- 主流程 ---------------- */
 
+// 不指定端口时自起隔离实例（临时数据/产物目录 + 随机端口），测试绝不碰正式 config / history / 产物。
+let __isoChild = null, __isoDir = null;
+function cleanupIso() {
+  try { if (__isoChild && __isoChild.exitCode === null) __isoChild.kill('SIGKILL'); } catch {}
+  try { if (__isoDir) fs.rmSync(__isoDir, { recursive: true, force: true }); } catch {}
+}
+async function ensureServer() {
+  if (process.argv[2]) return; // 显式端口=用已有实例（隔离仍由调用方负责）
+  await new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const pr = s.address().port; s.close(() => { PORT = pr; resolve(); }); });
+  });
+  __isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-check-'));
+  __isoChild = spawn(process.execPath, [SERVER_SRC], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), PROTO_DATA: path.join(__isoDir, 'data'), PROTO_OUT: path.join(__isoDir, 'out'), PROTO_API_TOKEN: 'check-tok' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  BASE = `http://127.0.0.1:${PORT}`;
+  for (let i = 0; i < 100; i++) {
+    try { const r = await __rawFetch(BASE + '/api/health', { signal: AbortSignal.timeout(300) }); if (r.ok) return; } catch {}
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('隔离实例没起来');
+}
 async function main() {
+  await ensureServer();
   // 1. 服务在线
   let about = null;
   try {
@@ -296,7 +346,7 @@ async function main() {
       if (!keyed) {
         bad('贴图资源', `结构树里 ${imgs.length} 张图全带 b64，没有可走 /api/asset 的 imageKey`);
       } else {
-        const ar = await fetch(BASE + '/api/asset?k=' + encodeURIComponent(keyed.imageKey));
+        const ar = await apiFetch(BASE + '/api/asset?k=' + encodeURIComponent(keyed.imageKey));
         const buf = Buffer.from(await ar.arrayBuffer());
         const isPng = buf.slice(0, 4).toString('hex') === '89504e47';
         const type = ar.headers.get('content-type') || '';
@@ -370,7 +420,7 @@ async function main() {
   try {
     const big = 'x'.repeat(8.5 * 1024 * 1024);
     const t0 = Date.now();
-    const r = await fetch(BASE + '/api/import-html', {
+    const r = await apiFetch(BASE + '/api/import-html', {
       ...jsonPost({ html: big, name: 'big.html' }),
       signal: AbortSignal.timeout(30000),
     });
@@ -389,7 +439,7 @@ async function main() {
   for (const f of ['/', '/static/app.js']) {
     const name = '缓存头 ' + f;
     try {
-      const r = await fetch(BASE + f);
+      const r = await apiFetch(BASE + f);
       const cc = r.headers.get('cache-control') || '';
       await r.text(); // 释放连接
       /no-store/i.test(cc) ? ok(name, cc) : bad(name, `Cache-Control=${cc || '(缺)'}（期望 no-store）`);
@@ -398,7 +448,7 @@ async function main() {
 
   // 21. 路径穿越：/api/preview?name=../config.json 必须被拒，不能把配置吐出来
   try {
-    const r = await fetch(BASE + '/api/preview?name=' + encodeURIComponent('../config.json'));
+    const r = await apiFetch(BASE + '/api/preview?name=' + encodeURIComponent('../config.json'));
     const t = await r.text();
     const rejected = r.status >= 400 && r.status < 500;
     const leaked = /sk-[a-z0-9]{10,}|apiKey/i.test(t);
@@ -453,7 +503,7 @@ async function main() {
   // 26-27. 前端静态资源
   for (const f of ['/', '/static/app.js']) {
     try {
-      const r = await fetch(BASE + f);
+      const r = await apiFetch(BASE + f);
       const t = await r.text();
       r.status === 200 && t.length > 1000 ? ok('静态 ' + f, t.length + ' B') : bad('静态 ' + f, 'status ' + r.status);
     } catch (e) { bad('静态 ' + f, e.message); }
@@ -577,7 +627,7 @@ async function checkOutdirMigration() {
     for (let i = 0; i < 60; i++) {
       if (child.exitCode !== null) break;
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(300) });
+        const r = await apiFetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(300) });
         if (r.ok) { up = true; break; }
       } catch { /* 还没起来 */ }
       await sleep(100);
@@ -585,7 +635,7 @@ async function checkOutdirMigration() {
     if (!up) throw new Error('隔离实例没起来：' + errBuf.join('').slice(0, 200));
 
     const api = async (p, opts) => {
-      const r = await fetch(`http://127.0.0.1:${port}${p}`, { ...opts, headers: { ...(opts && opts.headers || {}), 'X-Caiye-Token': 'check-tok' }, signal: AbortSignal.timeout(20000) });
+      const r = await apiFetch(`http://127.0.0.1:${port}${p}`, { ...opts, headers: { ...(opts && opts.headers || {}), 'X-Caiye-Token': 'check-tok' }, signal: AbortSignal.timeout(20000) });
       return { status: r.status, data: JSON.parse(await r.text()) };
     };
     const problems = [];
@@ -617,6 +667,7 @@ async function checkOutdirMigration() {
 }
 
 function done() {
+  cleanupIso();
   const pass = results.filter(r => r.ok).length;
   const fail = results.length - pass;
   console.log('');
