@@ -272,6 +272,71 @@ jobs:
           if (Test-Path (Join-Path $base 'resources/chrome')) { throw '包里还带着 chrome 目录' }
           Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
 
+      # 解压后的真实包做一次运行级冒烟：用包里的 resources/server 起服务（Electron 外壳替身提供 Chromium），
+      # /api/health → 最小 HTML 转换（rpVersion=11，含 1 标题 + 1 输入框 + 1 表格）→ 产物 >1KB → rp-read 结构三零。
+      # 命令逻辑与本地同一入口：scripts/win-smoke.mjs（跨平台 Node 脚本，失败非零退出）。
+      - name: Smoke unpacked app server
+        shell: pwsh
+        env:
+          PROTO_API_TOKEN: ci-token-winsmoke
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $serverDir = Join-Path $base 'resources/server'
+          if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) {
+            # Verify package layout 已解压到同一目录；没有就重新解一次（步骤单独跑也成立）
+            $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
+            if (-not $zip) { throw '没产出 zip' }
+            Expand-Archive -Path $zip.FullName -DestinationPath $dir -Force
+            $base = $dir
+            if (-not (Test-Path (Join-Path $base 'resources'))) {
+              $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($sub) { $base = $sub.FullName }
+            }
+            $serverDir = Join-Path $base 'resources/server'
+            if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) { throw "解压包缺 server: $serverDir" }
+          }
+
+          # 转换用的浏览器：外壳替身（隐藏 Electron 窗口 + CDP），与上面的 Smoke with bundled runtime 同一套
+          $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'
+          if (-not (Test-Path $shell)) { throw "没装 electron: $shell" }
+          $shellLog = Join-Path $env:RUNNER_TEMP 'smoke-shell.log'
+          $shellProc = Start-Process -FilePath $shell `
+            -ArgumentList 'scripts/ci-electron-host.js', '--port', '9334' `
+            -WorkingDirectory $env:GITHUB_WORKSPACE `
+            -RedirectStandardOutput $shellLog -RedirectStandardError "$shellLog.err" `
+            -NoNewWindow -PassThru
+          try {
+            $shellOk = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $v = Invoke-WebRequest -Uri 'http://127.0.0.1:9334/json/version' -TimeoutSec 2 -UseBasicParsing
+                if ($v.StatusCode -eq 200) { Write-Host "shell: $($v.Content)"; $shellOk = $true; break }
+              } catch { }
+            }
+            if (-not $shellOk) {
+              Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+              Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+              throw '外壳（Electron）没起来'
+            }
+            $env:CAIYE_CDP_ENDPOINT = 'http://127.0.0.1:9334'
+            $outDir = Join-Path $env:RUNNER_TEMP 'winsmoke-out'
+            $dataDir = Join-Path $env:RUNNER_TEMP 'winsmoke-data'
+            if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+            if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+            node scripts/win-smoke.mjs --server-dir "$serverDir" --port 7792 --token $env:PROTO_API_TOKEN `
+              --out $outDir --data $dataDir
+            if ($LASTEXITCODE -ne 0) { throw "win-smoke 失败（退出码 $LASTEXITCODE）" }
+          } finally {
+            if ($shellProc) { Stop-Process -Id $shellProc.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:

@@ -392,7 +392,7 @@ export function buildInteractiveRp(
   planPath,
   outputRpPath,
   { cacheDir = DEFAULT_CACHE_DIR, backend, noInteractions = false, verbose = false, skipBaseline = false, sourcePath = null,
-    buildCacheRoot = null, pageCompileKeys = {}, captureNativeSummary, includeNativeUsage = false, compiledPlan, rpVersion = 9, nativeWidgetsPath = null, nativeRepeaters = false } = {}
+    buildCacheRoot = null, pageCompileKeys = {}, captureNativeSummary, includeNativeUsage = false, compiledPlan, rpVersion = 9, nativeWidgetsPath = null, nativeRepeaters = false, nativeTables = null } = {}
 ) {
   const buildT0 = Date.now();
   const absOut = resolve(outputRpPath);
@@ -560,15 +560,31 @@ export function buildInteractiveRp(
     // 原生 Table（仅 11 且开关打开）：按页索引取模型，失败时保留原组并记录原因。
     // nativeWidgets.repeaters（默认 off）：先把表格物化成原生 Repeater（中继器，行模板 + DataSet），
     // 成功替换的表格不再走原生 Table；Repeater 失败的表保留原组，仍然交给原生 Table 处理。
+    // nativeWidgets.tables（nativeTables=false）：关掉原生 Table 时，Repeater 跳过/失败的表
+    // （含合并单元格的表）一律回退到原来的组方案，绝不偷偷生成原生 Table。
     if (nativeTableModels && pageBuf) {
       const models = nativeTableModels[pIdx]?.tables ?? [];
       if (models.length) {
+        const tablesEnabled = nativeTables === null ? true : !!nativeTables;
         let tableModels = models;
         if (nativeRepeaters) {
           const repeaterResult = applyRepeaterTableModels(pageBuf, models, { rpVersion });
           pageBuf = repeaterResult.buffer;
-          nativeRepeaterReports.push(...repeaterResult.reports.map(r => ({ ...r, page: targetPageName })));
-          tableModels = models.filter((_, index) => !repeaterResult.reports[index]?.ok);
+          nativeRepeaterReports.push(...repeaterResult.reports.map(r => {
+            const report = { ...r, page: targetPageName };
+            if (!r.ok) {
+              report.fallback = tablesEnabled ? 'native-table' : 'group';
+              report.fallbackReason = r.reason === 'merged-cells'
+                ? '含合并单元格（colspan/rowspan>1），中继器行模板无法表达合并外观'
+                : `中继器物化失败：${r.error || r.message || '未知原因'}`;
+            }
+            return report;
+          }));
+          tableModels = tablesEnabled
+            ? models.filter((_, index) => !repeaterResult.reports[index]?.ok)
+            : [];
+        } else if (!tablesEnabled) {
+          tableModels = [];
         }
         if (tableModels.length) {
           const tableResult = applyNativeTableModels(pageBuf, tableModels, { rpVersion });

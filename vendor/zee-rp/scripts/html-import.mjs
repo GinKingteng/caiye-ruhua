@@ -742,6 +742,8 @@ async function extractInBrowserDom() {
       if (!rowHeights.length || !columnWidths.length || rowHeights.some(h => !h || h < 1) || columnWidths.some(w => !w || w < 1)) return;
       const cells = Array.from({ length: geom.rowCount }, () => Array(geom.cols).fill(''));
       const visualMerges = [];
+      let hasMerges = false;
+      let mergedCells = 0;
       for (const [cell, g] of geom.byCell) {
         const cs = getComputedStyle(cell);
         const raw = String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
@@ -754,6 +756,8 @@ async function extractInBrowserDom() {
         if (color && color !== '#000000') style.color = color;
         if (raw) cells[g.r][g.c] = { runs: [{ text: raw, ...(Object.keys(style).length ? { style } : {}) }] };
         if (g.cs > 1 || g.rs > 1) {
+          hasMerges = true;
+          mergedCells++;
           // 合并单元格的文字由覆盖层承载，锚点格必须留空，否则 set-native-table 拒绝多 run 覆盖
           if (raw) visualMerges.push({ row: g.r, column: g.c, rowSpan: g.rs, columnSpan: g.cs, text: raw });
           cells[g.r][g.c] = '';
@@ -766,6 +770,10 @@ async function extractInBrowserDom() {
         kind: 'table', name,
         x: geom.table.left, y: geom.table.top,
         rowHeights, columnWidths, cells, visualMerges,
+        // 是否含合并单元格（colspan>1 或 rowspan>1，含表头/数据/表尾；无文本的合并也算）。
+        // Repeater 行模板只有单一矩形几何，无法表达任意合并，按此标记整表回退原生 Table 或原组。
+        hasMerges,
+        mergedCells,
         // 表头行标记：Repeater 用它区分表头（提升为页级 Layer）与数据行（DataSet 行）
         headerRows: geom.headerRows,
       });
@@ -928,6 +936,125 @@ async function extractInBrowserDom() {
             triggerId: ixId(closer), targetIds,
             initiallyHidden: false,
           });
+        }
+      }
+
+      // (c2) modals 开关（nativeWidgets.modals，仅 rpVersion 11）：在 aria 弹窗之外补两类能力，
+      // 全部只在开关打开时生效；关着时不改任何既有产物 ——
+      //  1) 识别「点了才显示的隐藏弹窗容器」：明确弹窗语义的触发按钮（aria-haspopup=dialog /
+      //     data-toggle=modal / data-modal-open …）、指向 .modal/.dialog/.overlay 隐藏容器的
+      //     aria-controls / data-target，以及内联 onclick 里显示隐藏容器（含遮罩兄弟/role=dialog）
+      //     的按钮；2) 为弹窗补「关闭按钮（data-dismiss / close 类）」与「遮罩点击关闭」。
+      // 只承认能静态判定「谁打开、谁关闭」的弹窗；猜不出就跳过，不把隐藏内容硬塞进产物。
+      if (typeof window !== 'undefined' && window.__ZI_MODALS__) {
+        try {
+          const zmName = el => `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+          const zmDialogLike = el => {
+            if (!el || el.nodeType !== 1) return false;
+            if (el.matches('[role="dialog"], [aria-modal="true"], dialog')) return true;
+            return /(^|[\s_-])(modal|dialog|drawer|lightbox|overlay)([\s_-]|$)/i.test(` ${zmName(el)} `);
+          };
+          const zmMaskLike = el => /mask|backdrop|scrim|遮罩/i.test(zmName(el))
+            || (/(^|[\s_-])overlay([\s_-]|$)/i.test(zmName(el)) && !el.querySelector('[role="dialog"], [aria-modal="true"], dialog, .modal, .dialog'));
+          const zmMasks = dialogEl => [...(dialogEl.parentElement ? dialogEl.parentElement.children : [])]
+            .filter(sib => sib !== dialogEl && !ixVisible(sib) && zmMaskLike(sib));
+          const zmCode = el => String(el.getAttribute('onclick') || '');
+          const zmScriptShows = (trigger, el) => {
+            const code = zmCode(trigger);
+            if (!code || !el.id || !code.includes(el.id)) return false;
+            return /style\s*\.\s*display\s*=\s*['"](?!none)|style\s*\.\s*visibility\s*=\s*['"](?!hidden)|\.hidden\s*=\s*false|classList\s*\.\s*(add|remove|toggle)\([^)]*['"](show|open|active|visible|is-open)|\.show\s*\(\s*\)|showModal\s*\(/.test(code);
+          };
+          const zmStrongTrigger = el => el.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]');
+          const zmTargetIdsOf = trigger => {
+            const ids = [];
+            const add = v => { for (const tok of String(v || '').split(/[\s,]+/)) { const id = tok.replace(/^#/, '').trim(); if (id && !ids.includes(id)) ids.push(id); } };
+            for (const attr of ['aria-controls', 'data-target', 'data-bs-target', 'data-modal-open', 'data-modal-target']) add(trigger.getAttribute(attr));
+            const re = /(?:getElementById\(\s*['"]([\w:-]+)['"]\s*\)|(?:querySelector|querySelectorAll)\(\s*['"]#([\w:-]+)['"]\s*\))/g;
+            let m; const code = zmCode(trigger);
+            while ((m = re.exec(code))) { const id = m[1] || m[2]; if (id && !ids.includes(id)) ids.push(id); }
+            return ids;
+          };
+          const zmLiveIds = new Set(ixInteractions.map(i => i.triggerId).filter(Boolean));
+          const zmModalTargets = new Set(ixInteractions.filter(i => i.kind === 'modal').flatMap(i => i.targetIds || []));
+          const zmSeenClose = new Set(ixInteractions.filter(i => i.kind === 'modal-close').map(i => `${i.triggerId}|${(i.targetIds || []).join(',')}`));
+          const zmCloseText = /^(关闭|取消|返回|×|✕|✖|关闭弹窗|close|cancel)$/i;
+          const zmAddClose = (el, targets) => {
+            if (!el) return;
+            const tid = ixId(el);
+            const key = `${tid}|${targets.join(',')}`;
+            if (zmSeenClose.has(key)) return;
+            zmSeenClose.add(key);
+            ixInteractions.push({ kind: 'modal-close', event: 'click', mode: 'hide', triggerId: tid, targetIds: targets, initiallyHidden: false, source: 'modal', dedupe: true });
+          };
+          const zmClosers = dialogEl => [...dialogEl.querySelectorAll('button, a, [role="button"], [data-close], [data-dismiss], [data-modal-close], [data-bs-dismiss]')]
+            .filter(el => el.hasAttribute('data-close') || el.hasAttribute('data-modal-close')
+              || /^(modal|bs-modal)$/.test(el.getAttribute('data-dismiss') || '') || /^(modal|bs-modal)$/.test(el.getAttribute('data-bs-dismiss') || '')
+              || zmCloseText.test(String(el.textContent || '').trim())
+              || /(^|[\s_-])(close|btn-close|modal-close|icon-close)([\s_-]|$)/i.test(`${typeof el.className === 'string' ? el.className : ''}`));
+          const zmAttachClose = item => {
+            const els = (item.targetIds || []).map(id => document.getElementById(id)).filter(Boolean);
+            if (!els.length) return;
+            for (const closer of zmClosers(els[0])) zmAddClose(closer, item.targetIds);
+            for (const m of els.slice(1)) zmAddClose(m, item.targetIds);
+          };
+          // 已有 aria 弹窗（上面的 (c) 分支）也补上「data-dismiss / 关闭类按钮」与「遮罩点击关闭」
+          for (const item of ixInteractions.filter(i => i.kind === 'modal')) zmAttachClose(item);
+          // 新识别：明确弹窗触发按钮，或其指向的隐藏容器本身像弹窗
+          const zmDeclAttrs = ['aria-controls', 'data-target', 'data-bs-target'];
+          const cands = [...document.querySelectorAll('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target], [aria-controls], [data-target], [data-bs-target], [onclick]')];
+          for (const trigger of cands) {
+            if (trigger.closest('[role="dialog"], [aria-modal="true"]')) continue;
+            if (trigger.id && zmLiveIds.has(trigger.id)) continue;
+            if (trigger.id && zmModalTargets.has(trigger.id)) continue;
+            const strong = zmStrongTrigger(trigger);
+            const hasDecl = zmDeclAttrs.some(a => trigger.hasAttribute(a));
+            const ids = zmTargetIdsOf(trigger);
+            if (!strong && !ids.length) continue;
+            const own = ids.map(id => document.getElementById(id)).filter(el => el && el !== trigger && !el.contains(trigger) && !trigger.contains(el));
+            let dialogEl = null;
+            for (const el of own) {
+              const hidden = !ixVisible(el);
+              if (!hidden && !strong) continue;
+              // 纯 onclick 引用（没有 aria-controls/data-target 声明）必须能读出「它在显示这个容器」
+              if (!strong && !hasDecl && !zmScriptShows(trigger, el)) continue;
+              const dialogShape = zmDialogLike(el)
+                || !!el.querySelector('[role="dialog"], [aria-modal="true"], .modal, .dialog')
+                || zmMasks(el).length > 0;
+              if (!dialogShape) continue;
+              dialogEl = el; break;
+            }
+            if (!dialogEl && strong) {
+              const hs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog, .modal, .dialog, [class*="modal-"], [id*="modal"], [class*="dialog-"], [id*="dialog"]')]
+                .filter(el => !ixVisible(el) && el !== trigger && !el.contains(trigger) && !trigger.contains(el)
+                  && !(el.id && zmLiveIds.has(el.id)) && !(el.id && zmModalTargets.has(el.id)));
+              if (hs.length === 1) dialogEl = hs[0];
+              else {
+                ixSkipped.push({ kind: 'modal', reason: hs.length > 1 ? '触发按钮能打开多个隐藏弹窗，无法判定唯一目标' : '触发按钮找不到对应的隐藏弹窗容器', target: trigger.id || (trigger.tagName || '').toLowerCase() });
+                continue;
+              }
+            }
+            if (!dialogEl) continue;
+            const zmOrigTarget = trigger.id || (trigger.tagName || '').toLowerCase();
+            const extras = [dialogEl, ...zmMasks(dialogEl)];
+            const targets = extras.map(ixId);
+            const triggerId = ixId(trigger);
+            if (zmLiveIds.has(triggerId)) continue;
+            zmLiveIds.add(triggerId);
+            for (const t of targets) zmModalTargets.add(t);
+            ixInteractions.push({
+              kind: 'modal', event: 'click', mode: 'show',
+              triggerId, targetIds: targets,
+              initiallyHidden: extras.some(el => !ixVisible(el)),
+              source: 'modal', dedupe: true,
+            });
+            zmAttachClose(ixInteractions[ixInteractions.length - 1]);
+            // 上面的 (c) 分支可能已为这个触发器记过 skip：现在成功了，把那条 skip 去掉
+            for (let k = ixSkipped.length - 1; k >= 0; k--) {
+              if (ixSkipped[k].kind === 'modal' && ixSkipped[k].target === zmOrigTarget) ixSkipped.splice(k, 1);
+            }
+          }
+        } catch (e) {
+          ixSkipped.push({ kind: 'exception', reason: `modal 增强识别失败: ${String((e && e.message) || e)}` });
         }
       }
 
@@ -2683,7 +2810,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 // R4：把交互采集结果写成 RP/1 的显式交互（show/hide/toggle + 悬停显隐），
 // 并给「初始不可见」的目标节点打 hidden —— 不打的话打开原型会看到所有面板与弹窗同时铺在页面上。
 // 只做静态可判定的四类（details / aria 标签页 / 弹窗 / :hover 菜单），推不出来的由采集端记入 skipped。
-function applyImportedInteractions(interactions, state, { panels = false } = {}) {
+function applyImportedInteractions(interactions, state, { panels = false, modals = false } = {}) {
   const report = { detected: 0, converted: 0, dropped: 0, items: [] };
   if (!Array.isArray(interactions) || !interactions.length) return report;
   const nodeOf = id => (id ? state.nodesByDomId.get(String(id)) || null : null);
@@ -2692,6 +2819,14 @@ function applyImportedInteractions(interactions, state, { panels = false } = {})
     if (!node.on) node.on = {};
     if (!node.on[event]) node.on[event] = [];
     node.on[event].push(action);
+  };
+  // modals 开关（仅 11 产物，由调用方决定）：采集端新补的弹窗动作可能与
+  // importHtmlBehaviors 对同一 onclick 生成的动作重复，这里按 type+target 去重。
+  // 开关关闭时不走这条路径，产物与改动前保持一致。
+  const pushModal = (node, event, action) => {
+    if (modals && node && node.on && Array.isArray(node.on[event])
+      && node.on[event].some(a => a && a.type === action.type && a.target === action.target)) return;
+    push(node, event, action);
   };
   // panels 开关（仅 Axure 11 产物，由调用方决定）：把「一组标签页的互斥 show/hide」折叠成
   // 一个动态面板 + 每标签页一个状态，交互改写成 set-panel-state。
@@ -2795,9 +2930,9 @@ function applyImportedInteractions(interactions, state, { panels = false } = {})
       if (ix.selected) trigger.selected = true;
     } else if (ix.kind === 'modal') {
       // 弹窗本身通常还带一层遮罩：一起显示，避免浮空卡片盖在页面上没有背板
-      for (const t of targets) push(trigger, 'click', { type: 'show', target: t.id });
+      for (const t of targets) (ix.dedupe ? pushModal : push)(trigger, 'click', { type: 'show', target: t.id });
     } else if (ix.kind === 'modal-close') {
-      for (const t of targets) push(trigger, 'click', { type: 'hide', target: t.id });
+      for (const t of targets) (ix.dedupe ? pushModal : push)(trigger, 'click', { type: 'hide', target: t.id });
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
       push(trigger, 'mouseout', { type: 'hide', target: targets[0].id });
@@ -3114,6 +3249,9 @@ export async function importHtmlToRp1Spec(input, {
     }
     // 原生 Table 模型采集开关：与页面提取同一次 evaluate 完成
     if (nativeWidgets?.tables || nativeWidgets?.repeaters) await page.evaluate('window.__ZI_NATIVE_TABLES__ = true').catch(() => {});
+    // modals 开关（默认开，仅 11）：采集端在 aria 弹窗之外补「隐藏容器识别 / 遮罩点击 / data-dismiss 关闭」。
+    // 关着时不设这个页面变量，采集结果与改动前逐字段一致。
+    if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
     const extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
@@ -3237,7 +3375,7 @@ export async function importHtmlToRp1Spec(input, {
     const behaviorReport = importHtmlBehaviors(extracted.behaviors, state, localHtmlPath ? pathToFileURL(localHtmlPath).href : extracted.url);
     // R4：细节/标签页/弹窗/悬停菜单 → 显式 Axure 交互（与上面的 DOM 行为接管互不覆盖）
     const interactionReport = applyImportedInteractions(extracted.interactions, state,
-      { panels: !!(nativeWidgets && nativeWidgets.panels) });
+      { panels: !!(nativeWidgets && nativeWidgets.panels), modals: !!(nativeWidgets && nativeWidgets.modals) });
     rootNode.fill = rootNode.fill || extracted.bodyFill || '#FFFFFF';
 
     const topSolidColor = map => [...map.entries()].find(([c]) => /^#[0-9A-Fa-f]{6}$/.test(c))?.[0];

@@ -194,7 +194,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.17';
+const APP_VERSION = '0.9.0-beta.18';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -248,7 +248,7 @@ const DEFAULT_CONFIG = {
   rpVersion: 11,
   // Axure 11 原生高级元件开关（tables/panels/repeaters 默认开启；关掉时产物与旧版一致）。
   // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
-  nativeWidgets: { tables: true, panels: true, repeaters: true, iconVector: false },
+  nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, iconVector: false },
 };
 function loadConfig() {
   let c;
@@ -272,6 +272,8 @@ function loadConfig() {
   if (!c.activeModelId || !c.models.some(m => m.id === c.activeModelId)) {
     c.activeModelId = c.models[0]?.id || '';
   }
+  // 老配置里的 nativeWidgets 可能缺新开关（如 modals）：逐键与默认值合并，缺的按默认 on
+  c.nativeWidgets = { ...DEFAULT_CONFIG.nativeWidgets, ...(c.nativeWidgets || {}) };
   return c;
 }
 
@@ -773,7 +775,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
   const _nwBuild = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
   let r, rpVersionUsed = rpVersion, rpWarning = '';
   try {
-    r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion, nativeWidgetsPath: rpVersion === 11 ? nativeWidgetsPath : null, nativeRepeaters: rpVersion === 11 && !!_nwBuild.repeaters });
+    r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion, nativeWidgetsPath: rpVersion === 11 ? nativeWidgetsPath : null, nativeRepeaters: rpVersion === 11 && !!_nwBuild.repeaters, nativeTables: rpVersion === 11 && !!_nwBuild.tables });
   } catch (e) {
     // Axure 11 格式不支持原生表单控件（input/select/textarea）；遇到就自动降级到 9，
     // 并把原因带回前端提示，别让用户对着一个失败的任务猜
@@ -794,6 +796,9 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
     sha: r?.rpSha256 || '',
     rpVersionUsed,
     rpWarning,
+    // 原生表格/中继器的物化报告：含回退原因（如 merged-cells 回退原生 Table 或原组）
+    nativeRepeaters: r?.nativeRepeaters ?? [],
+    nativeTables: r?.nativeTables ?? [],
     // R8 性能分段：compile（proto.py 编排 + 计划生成）与 pack（proto.mjs 打 .rp）各自耗时
     timings: { compile: msCompile, pack: Date.now() - tPack0 },
   };
@@ -4351,6 +4356,7 @@ const server = http.createServer(async (req, res) => {
           tables: body.nativeWidgets.tables === undefined ? !!(cur.tables) : !!body.nativeWidgets.tables,
           panels: body.nativeWidgets.panels === undefined ? !!(cur.panels) : !!body.nativeWidgets.panels,
           repeaters: body.nativeWidgets.repeaters === undefined ? !!(cur.repeaters) : !!body.nativeWidgets.repeaters,
+          modals: body.nativeWidgets.modals === undefined ? !!(cur.modals) : !!body.nativeWidgets.modals,
         };
       }
       const c = saveConfig({ ...cfg, ...merge });
@@ -4453,8 +4459,10 @@ const server = http.createServer(async (req, res) => {
         // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         // nativeWidgets.repeaters：把表格物化成原生 Repeater（11 的中继器，行模板 + DataSet 可批量编辑）。
         // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
+        // nativeWidgets.modals：弹窗交互增强（隐藏容器识别 / 遮罩点击 / data-dismiss 关闭）。
+        // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         const nativeWidgetsOpt = _targetRpVersion === 11
-          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters }
+          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals }
           : null;
         const baseOpts = {
           viewport: { width: 1440, height: 900, dpr: 1 },

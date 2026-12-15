@@ -1,22 +1,42 @@
 #!/usr/bin/env node
 // 冒烟：只测「用户一上手就会碰到」的路径。任何一项红，都不许发版。
 const BASE = process.env.SMOKE_BASE || 'http://127.0.0.1:7799';
+let TOKEN = '';
+let COOKIE = '';
+async function loadToken() {
+  try {
+    const r = await fetch(BASE + '/');
+    const sc = await r.text();
+    const m = /__CAIYE_TOKEN\s*=\s*['"]([^'"]+)['"]/.exec(sc);
+    if (m) TOKEN = m[1];
+    const cm = /caiye_token=([^;]+)/.exec(r.headers.get('set-cookie') || '');
+    if (cm) COOKIE = 'caiye_token=' + cm[1];
+  } catch {}
+}
 const items = [];
 const ok = (n, extra) => items.push({ n, pass: true, extra });
 const bad = (n, extra) => items.push({ n, pass: false, extra });
 
 async function get(p) {
-  const r = await fetch(BASE + p);
+  const h = {};
+  if (TOKEN) h['X-Caiye-Token'] = TOKEN;
+  if (COOKIE) h['Cookie'] = COOKIE;
+  const r = await fetch(BASE + p, { headers: h });
   const t = await r.text();
   let j = null; try { j = JSON.parse(t); } catch {}
   return { status: r.status, text: t, json: j };
 }
 async function post(p, body) {
-  const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const h = { 'Content-Type': 'application/json' };
+  if (TOKEN) h['X-Caiye-Token'] = TOKEN;
+  if (COOKIE) h['Cookie'] = COOKIE;
+  const r = await fetch(BASE + p, { method: 'POST', headers: h, body: JSON.stringify(body) });
   const t = await r.text();
   let j = null; try { j = JSON.parse(t); } catch {}
   return { status: r.status, text: t, json: j };
 }
+
+await loadToken();
 
 // 1 服务
 try {

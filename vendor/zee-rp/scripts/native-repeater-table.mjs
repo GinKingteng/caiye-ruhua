@@ -47,7 +47,12 @@ const propValue = (graph, shape, code) => {
 };
 const shapeXY = (graph, shape) => {
   const xy = propValue(graph, shape, 101) ?? propValue(graph, shape, 69);
-  return xy ? { x: xy.X?.value, y: xy.Y?.value } : null;
+  if (!xy) return null;
+  // xy 是 {tag:1, entries:[[{text:'X'}, node], ...]}，需按 key 取；直接 xy.X 恒为 undefined，
+  // 会让中继器静默退回 DOM 坐标（带页面偏移）而不对齐表头。
+  const x = field(xy, 'X')?.value;
+  const y = field(xy, 'Y')?.value;
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 };
 // 容器子对象字段名有两种：Layer/组用 DiagramObjects，页面 Diagram 与中继器行模板用 diagram-objects。
 const childrenNode = object => (object.body && object.body.entries ? (field(object.body, 'DiagramObjects') ?? field(object.body, 'diagram-objects')) : undefined);
@@ -188,13 +193,26 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
       const label = model?.name || `表格 ${index + 1}`;
       try {
         if (!model?.cells?.length) throw new Error('表格模型为空');
+        // 中继器行模板每列只有一个固定矩形几何，无法表达 colspan/rowspan 外观：
+        // 含合并单元格的表格整表跳过（不改缓冲），由调用方回退原生 Table 或原组。
+        const visualMerges = Array.isArray(model.visualMerges) ? model.visualMerges : [];
+        const mergeSpans = visualMerges.filter(m => (m.rowSpan ?? 1) > 1 || (m.columnSpan ?? 1) > 1);
+        if (model.hasMerges === true || mergeSpans.length) {
+          reports.push({
+            name: label, ok: false, skipped: true, reason: 'merged-cells',
+            merges: Number.isFinite(model.mergedCells) ? model.mergedCells : (mergeSpans.length || visualMerges.length),
+            message: '含合并单元格（colspan/rowspan>1），中继器行模板无法表达合并外观，已回退',
+          });
+          continue;
+        }
         const headerFlags = Array.isArray(model.headerRows) && model.headerRows.length === model.cells.length
           ? model.headerRows
           : model.cells.map((_, r) => r === 0);
-        const headerCount = Math.max(1, headerFlags.filter(Boolean).length);
-        const rowsCount = Math.max(1, model.cells.length - headerCount);
+        // 无表头表格（headerRows 全 false）不再把首行当列名：首行像其他数据行一样进 DataSet，
+        // 列名退回「列 1..n」，也不提升表头 Layer。旧模型没带 headerRows 时仍按首行表头兼容。
+        const headerCount = headerFlags.filter(Boolean).length;
         const matrix = model.cells.map(row => row.map(cellText));
-        for (const merge of model.visualMerges ?? []) {
+        for (const merge of visualMerges) {
           for (let r = merge.row; r < merge.row + merge.rowSpan; r++) {
             for (let c = merge.column; c < merge.column + merge.columnSpan; c++) {
               if (matrix[r]?.[c] !== undefined) matrix[r][c] = merge.text ?? matrix[r][c];
@@ -203,6 +221,8 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         }
         const headerRows = matrix.slice(0, headerCount);
         const dataRows = matrix.slice(headerCount);
+        if (!dataRows.length) throw new Error('表格没有数据行，中继器无行可承载');
+        const rowsCount = dataRows.length;
         const columnCount = model.columnWidths.length;
         const rawNames = [];
         for (let c = 0; c < columnCount; c++) {
@@ -325,8 +345,16 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         const pageDiagram = pageDiagramId(graph);
         const group2 = findLayer(graph, label);
         if (group2) {
-          const headerLayer = findChildLayer(graph, group2, '表头');
-          if (headerLayer) {
+          // 表头可能是整块「表头 / 表头 N」容器（多行 thead），也可能把「表头行 N」直接挂在
+          // 表格组下（单行 thead 被压平）。两种都要提升，否则 removeDeep(group2) 会把
+          // 未提升的表头行一起删掉。
+          const groupKids = childIds(graph, group2).map(id => graph.objects.get(id)).filter(Boolean);
+          const isLayer = o => o?.className === 'Axure:DiagramObject:Layer';
+          const headerContainers = groupKids.filter(o => isLayer(o) && /^表头(?: \d+)?$/.test(nameOf(o)));
+          const headerLayers = headerContainers.length
+            ? headerContainers
+            : groupKids.filter(o => isLayer(o) && /^表头行(?:\s|$)/.test(nameOf(o)));
+          for (const headerLayer of headerLayers) {
             detachFromParent(graph, headerLayer.id);
             const pageDiagramObject = graph.objects.get(pageDiagram);
             childrenNode(pageDiagramObject).items.push({ tag: 3, value: headerLayer.id });
@@ -339,7 +367,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         setParentDiagram(graph, repeater, pageDiagram);
         pruneDanglingRefs(graph);
         current = replaceRecord(cloneBuf, rec, encodeRecord(rec, strings, encodePayload(graph.roots)));
-        reports.push({ name: label, columns: columnCount, rows: rowsCount, merges: model.visualMerges?.length ?? 0, ok: true });
+        reports.push({ name: label, columns: columnCount, rows: rowsCount, headerRows: headerCount, merges: visualMerges.length, ok: true });
       } catch (error) {
         // 单张表失败不影响整页：保留原来的组，记录原因
         reports.push({ name: label, ok: false, error: String(error?.message || error), stack: String(error?.stack || '').split('\n').slice(0, 6).join(' | ') });
