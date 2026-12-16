@@ -1,7 +1,7 @@
 {
   "name": "caiye-ruhua-win",
   "productName": "\u88c1\u9875\u5165\u753b",
-  "version": "0.9.0-beta.19",
+  "version": "0.9.0-beta.20",
   "private": true,
   "description": "\u88c1\u9875\u5165\u753b \u00b7 Windows \u5916\u58f3",
   "main": "main.js",

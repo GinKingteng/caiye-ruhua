@@ -1581,8 +1581,14 @@ function mergeServerHistory() {
   if (mergeTimer) return mergeTimer;
   mergeTimer = (async () => {
     try {
-      const r = await api('/api/history?page=1&size=120');
-      const items = (r && r.items) || [];
+      // 拉全量服务端历史：服务端是任务列表的权威来源，删掉的任务前端也要跟着消失
+      let items = []; let page = 1; let r = { total: 0, pages: 1 };
+      do {
+        r = await api('/api/history?page=' + page + '&size=100');
+        items = items.concat((r && r.items) || []);
+        page++;
+      } while (r && page <= Math.max(1, Math.min(50, Number(r.pages) || 1)));
+      const serverIds = new Set(items.map(it => String(it.id || '').toLowerCase()).filter(Boolean));
       let added = 0;
       for (const it of items) {
         const id = String(it.id || '').toLowerCase();
@@ -1612,9 +1618,18 @@ function mergeServerHistory() {
         });
         added++;
       }
-      if (added) {
+      // 清掉本地缓存里“已完成但服务端已删除”的任务（测试样本清理后残留的根源）
+      const before = TASKS.length;
+      TASKS = TASKS.filter(t => {
+        if (t.status !== 'done') return true;
+        const id = String(t.id || '').toLowerCase();
+        return id ? serverIds.has(id) : false;
+      });
+      const removed = before - TASKS.length;
+      if (added || removed) {
         TASKS.sort((a, b) => (b.time || 0) - (a.time || 0));
         if (TASKS.length > 120) TASKS.length = 120;
+        if (!TASKS.some(t => t.id === CUR)) CUR = TASKS[0] ? TASKS[0].id : null;
         saveTasks();
         renderTasks();
       }
