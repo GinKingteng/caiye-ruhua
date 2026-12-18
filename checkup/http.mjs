@@ -310,7 +310,7 @@ export function mountCheckup(ctx) {
         if (!j) { sendJson(res, 404, errorBody('E_NOT_FOUND')); return true; }
         const stages = (j.stages || []).map((s, i) => ({
           key: s.key, label: s.label, step: s.step,
-          status: j.stageStatus ? j.stageStatus[s.key] : (j.step > i ? 'done' : j.step === i ? 'current' : 'pending'),
+          status: Array.isArray(j.stageStatus) && j.stageStatus[i] ? j.stageStatus[i] : (j.step > i ? 'done' : j.step === i ? 'current' : 'pending'),
         }));
         sendJson(res, 200, {
           ok: true, step: j.step || 0, total: (j.stages || []).length || 4,

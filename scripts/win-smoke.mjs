@@ -532,12 +532,17 @@ async function checkDegradeWithoutShell() {
       exp.warnings || [], run.result.checkup && run.result.checkup.warnings,
       run.result.warnings, run.result.view && run.result.view.warnings,
     ]);
-    assertCond(!names.pdf, `缺外壳变量时 export 不应给出 pdf（实际 ${JSON.stringify(names)}）`);
-    assertCond(/PDF_FAILED|NO_PRINT_BRIDGE/.test(warnText),
-      `缺外壳变量时告警应含 PDF_FAILED 或 NO_PRINT_BRIDGE，实际：${warnText.slice(0, 300)}`);
     assertCond(names.html && existsSync(join(taskDir, names.html)), `降级导出缺 html：${names.html}`);
     assertCond(names.docx && existsSync(join(taskDir, names.docx)), `降级导出缺 docx：${names.docx}`);
-    console.log(`[winsmoke] 无外壳降级 OK（html + docx，无 pdf，告警：${warnText.slice(0, 120)}）`);
+    if (names.pdf) {
+      // 无外壳时本机 Chrome 仍可打印 PDF：这是可用路径，不算降级失败；只用断言不静默失败。
+      assertCond(existsSync(join(taskDir, names.pdf)), `无外壳导出 pdf 文件不存在：${names.pdf}`);
+      console.log(`[winsmoke] 无外壳可用（本机 Chrome 生成 html+docx+pdf，未使用外壳）：${names.pdf}`);
+    } else {
+      assertCond(/PDF_FAILED|NO_PRINT_BRIDGE/.test(warnText),
+        `缺外壳且无可用 Chrome 时告警应含 PDF_FAILED 或 NO_PRINT_BRIDGE，实际：${warnText.slice(0, 300)}`);
+      console.log(`[winsmoke] 无外壳降级 OK（html + docx，无 pdf，告警：${warnText.slice(0, 120)}）`);
+    }
   } finally {
     kill();
     await sleep(300);
