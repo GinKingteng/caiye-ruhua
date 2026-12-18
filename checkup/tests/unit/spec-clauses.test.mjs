@@ -140,6 +140,7 @@ test('parseClauses(md): 标题/列表/句子切分，量化与人工不静默丢
 
 test('parseClauses(txt): 纯文本同样可切分且不丢条款', () => {
   const txt = '色彩规范\n主色使用 #1677FF\n\n字体规范\n正文字号 14px\n界面应美观协调\n';
+const PY = process.env.CHECKUP_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const { clauses } = parseClauses(txt, { format: 'txt' });
   assert.ok(clauses.length >= 2, `条款数不足：${clauses.length}`);
   assert.ok(clauses.some((c) => c.quantifiable && c.quantifiable.kind === 'color'), '应抽到颜色条款');
@@ -231,7 +232,7 @@ test('flattenJson + JSON 规范解析：键值行可量化且 section 来自路�
 test('docx 读取：python3 生成最小 docx（含标题/段落/表格）后 parseSpec', async (t) => {
   let hasZip = false;
   try {
-    execFileSync('python3', ['-c', 'import zipfile'], { stdio: 'ignore' });
+    execFileSync(PY, ['-c', 'import zipfile'], { stdio: 'ignore' });
     hasZip = true;
   } catch { hasZip = false; }
   if (!hasZip) {
@@ -252,7 +253,7 @@ test('docx 读取：python3 生成最小 docx（含标题/段落/表格）后 pa
 <w:p><w:r><w:t>界面应简洁清晰。</w:t></w:r></w:p>
 </w:body></w:document>`;
     const docxPath = path.join(dir, '规范.docx');
-    execFileSync('python3', ['-c', `
+    execFileSync(PY, ['-c', `
 import zipfile, sys
 z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED)
 z.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
@@ -282,7 +283,7 @@ test('PDF 读取：样本缺失或 python/pypdf 不可用时跳过', async (t) =
     t.skip('PDF 样本或 vendor/pypdf 缺失，跳过');
     return;
   }
-  const parsed = await parseSpec(sample, { python: process.env.CHECKUP_PYTHON || 'python3' });
+  const parsed = await parseSpec(sample, { python: PY });
   assert.equal(parsed.format, 'pdf');
   assert.ok(Array.isArray(parsed.pages));
   for (const c of parsed.clauses) {

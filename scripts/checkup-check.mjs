@@ -141,7 +141,9 @@ function runUnitTests() {
     cwd: REPO_ROOT, encoding: 'utf8', timeout: 240000, maxBuffer: 64 * 1024 * 1024, windowsHide: true,
   });
   if (r.error) { fail('单元测试', r.error.message); return; }
-  const tail = String((r.stdout || '') + '\n' + (r.stderr || '')).trim().split('\n').slice(-8).join('\n');
+  const all = String((r.stdout || '') + '\n' + (r.stderr || '')).trim().split('\n');
+  const failLines = all.filter(l => /not ok|# Subtest|AssertionError|Error:|expected|actual/.test(l)).slice(-30);
+  const tail = (failLines.length ? failLines : all.slice(-40)).join('\n');
   if (r.status === 0 && !r.signal) pass('单元测试', `${files.length} 个文件`);
   else fail('单元测试', `退出码 ${r.status}${r.signal ? ' signal ' + r.signal : ''}\n${tail}`);
 }
