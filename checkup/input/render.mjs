@@ -1,7 +1,9 @@
 // 体检页面渲染与整页截图：独立 Chrome 或桌面外壳检查窗口（经 launchChrome）。
 // 输出 assets/pages/page-<id>.jpg，回填 IR page.evidence；失败只记 warning，不中断体检。
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { join, resolve, sep, dirname, basename, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { launchChrome } from '../../vendor/zee-rp/studio/cdp.mjs';
 import { readZipEntries, stripSingleRoot } from '../safety/zip-read.mjs';
@@ -84,7 +86,31 @@ export async function renderIrPages(ir, opts = {}) {
   let chrome = null;
   let session = null;
   let rendered = 0;
+  // 外部 Electron 窗口不能可靠导航到 file://：走本地回环静态服务（同转换链路的 HTTP 方式）。
+  let httpServer = null;
+  let assetRoot = '';
+  let baseUrl = '';
+  const token = randomBytes(12).toString('hex');
   try {
+    if (kind === 'html-single') assetRoot = dirname(resolve(sourcePath));
+    else if (kind === 'html-zip') assetRoot = renderDir;
+    else assetRoot = join(renderDir, 'synthetic');
+    const mime = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.ico': 'image/x-icon' };
+    httpServer = createServer((req, res) => {
+      try {
+        const rawPath = decodeURIComponent(String(req.url || '').split('?')[0]);
+        const prefix = `/s/${token}/`;
+        if (!rawPath.startsWith(prefix)) { res.writeHead(404); res.end(); return; }
+        const rel = rawPath.slice(prefix.length);
+        const file = resolve(assetRoot, rel);
+        if (!insideDir(assetRoot, file) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
+        const ext = (file.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+        res.writeHead(200, { 'content-type': mime[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+        res.end(readFileSync(file));
+      } catch { try { res.writeHead(500); res.end(); } catch {} }
+    });
+    await new Promise((ok, bad) => { httpServer.once('error', bad); httpServer.listen(0, '127.0.0.1', ok); });
+    baseUrl = `http://127.0.0.1:${httpServer.address().port}/s/${token}`;
     chrome = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1, workerTitle: 'caiye-checkup-worker' });
     session = await chrome.openPage('about:blank');
     for (let i = 0; i < pages.length; i++) {
@@ -97,17 +123,18 @@ export async function renderIrPages(ir, opts = {}) {
       let tmpHtml = null;
       try {
         if (kind === 'html-single') {
-          url = pathToFileURL(resolve(sourcePath)).href;
+          url = `${baseUrl}/${encodeURIComponent(basename(sourcePath))}`;
         } else if (kind === 'html-zip') {
           const file = findPageFile(zipNames, page, renderDir);
           if (!file) throw new Error('找不到对应 HTML 页面文件');
-          url = pathToFileURL(file).href;
+          const relUrl = relative(assetRoot, file).split(sep).map(encodeURIComponent).join('/');
+          url = `${baseUrl}/${relUrl}`;
         } else {
           // .rp：按 IR 几何合成静态预览用于证据标注
           mkdirSync(join(renderDir, 'synthetic'), { recursive: true });
           tmpHtml = join(renderDir, 'synthetic', `page-${safeStem(page.id)}.html`);
           writeFileSync(tmpHtml, synthPageHtml(page), 'utf8');
-          url = pathToFileURL(tmpHtml).href;
+          url = `${baseUrl}/${encodeURIComponent(basename(tmpHtml))}`;
         }
         await session.navigate(url, 20000);
         await new Promise(r => setTimeout(r, 250));
@@ -138,6 +165,7 @@ export async function renderIrPages(ir, opts = {}) {
   } finally {
     try { if (chrome) await chrome.close(); } catch {}
     try { if (session) await session.close(); } catch {}
+    try { if (httpServer) await new Promise(r => httpServer.close(r)); } catch {}
   }
   return { warnings, rendered };
 }
