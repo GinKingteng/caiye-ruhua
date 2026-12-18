@@ -337,6 +337,9 @@ export function mountCheckup(ctx) {
       if (pathname === '/api/checkup/result' && method === 'GET') {
         const id = String(url.searchParams.get('id') || '');
         const j = JOBS.get(id);
+        // 任务尚未收尾时不能提前返回半成品结果：checkup.json 在导出完成前就落盘了，
+        // 调用方拿到结果会立刻开始下一单，与仍在导出/写历史的本单撞上并发锁（409）。
+        if (j && j.running && !j.done) { sendJson(res, 404, errorBody('E_NOT_FOUND')); return true; }
         const item = histItem(id);
         const dir = j && j.resultDir ? j.resultDir : (item ? dirFor(id) : null);
         if (!dir) { sendJson(res, 404, errorBody('E_NOT_FOUND')); return true; }
