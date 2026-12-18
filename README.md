@@ -2,7 +2,7 @@
 
 把网页转成可编辑的 Axure 原型（macOS / Windows）。
 
-官网下载（最新版）：https://www.jianqingteng.com/qingtengfang/app/caiye?ch=github  
+官网下载（最新版）：https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh  
 历史版本：https://github.com/GinKingteng/caiye-ruhua/releases
 
 裁页入画是一个桌面工具：把已上线的网页、本地 HTML 文件，或用一句话让 AI 起草的网页，转成能在 Axure 里继续编辑的原型，而不是一张只能看的截图。转换过程中就能在左侧看到原网页，像在浏览器里打开一样。
@@ -21,7 +21,7 @@
 
 ## 下载
 
-- 最新版（macOS Apple 芯片 / Windows x64）：https://www.jianqingteng.com/qingtengfang/app/caiye?ch=github
+- 最新版（macOS Apple 芯片 / Windows x64）：https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh
 - 历史版本：https://github.com/GinKingteng/caiye-ruhua/releases
 
 安装后需要自行安装 Axure 才能打开生成的 `.rp` 文件。
