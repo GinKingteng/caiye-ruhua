@@ -204,11 +204,11 @@ export class CdpSession {
   }
 }
 
-export async function launchChrome({ headless = true, width = 1440, height = 900, dpr = 2 } = {}) {
+export async function launchChrome({ headless = true, width = 1440, height = 900, dpr = 2, workerTitle = '' } = {}) {
   // 桌面外壳（Electron）自带 Chromium 时，server 不再自己拉一个浏览器，
   // 而是复用外壳里那个隐藏窗口 —— 包里因此少一份完整的 Chromium。
   const external = String(process.env.CAIYE_CDP_ENDPOINT || '').trim();
-  if (external) return launchOnExternalBrowser(external, { width, height, dpr });
+  if (external) return launchOnExternalBrowser(external, { width, height, dpr, workerTitle });
   const bin = findChromeExecutable();
   const userDataDir = mkdtempSync(join(tmpdir(), 'zee-studio-chrome-'));
   const args = [
@@ -378,7 +378,7 @@ export async function launchChrome({ headless = true, width = 1440, height = 900
 const WORKER_MARK_URL = 'data:text/html;charset=utf-8,' + encodeURIComponent(
   '<!doctype html><title>caiye-worker</title><body></body>'
 );
-let cachedWorkerTargetId = '';      // 同一个页面跨次复用，navigate 后标题会变，靠 id 认
+const cachedWorkerTargetIds = new Map(); // endpoint+角色 → targetId，跨次复用；navigate 后标题会变，靠 id 认
 const externalQueue = new Map();     // endpoint -> 队尾 Promise
 
 function acquireExternalSlot(endpoint) {
@@ -399,34 +399,44 @@ async function listExternalTargets(endpoint) {
 
 // 转换会把那一页导航到目标 HTML（标题跟着变），所以不能只看标题：
 // 认的顺序是「记住的页面 id → 标题标记 → 不是主界面自己的那一页」。
-async function findExternalWorker(endpoint) {
+async function findExternalWorker(endpoint, workerTitle = '') {
   const list = await listExternalTargets(endpoint);
   const pages = list.filter(t => t.type === 'page');
+  const cacheKey = `${endpoint}|${workerTitle || 'converter'}`;
 
-  if (cachedWorkerTargetId) {
-    const hit = pages.find(t => t.id === cachedWorkerTargetId);
+  const cached = cachedWorkerTargetIds.get(cacheKey);
+  if (cached) {
+    const hit = pages.find(t => t.id === cached);
     if (hit) return hit;
   }
 
-  const marked = pages.find(t => /caiye-worker/.test(t.title || '') || /caiye-worker/.test(t.url || ''));
-  if (marked) { cachedWorkerTargetId = marked.id; return marked; }
+  // 体检窗口与转换窗口并存：render.mjs 指定体检窗口，转换仍认 caiye-worker。
+  const marked = workerTitle
+    ? pages.find(t => t.title === workerTitle || (t.url || '').includes(workerTitle))
+    : pages.find(t => /caiye-worker/.test(t.title || '') || /caiye-worker/.test(t.url || ''));
+  if (marked) { cachedWorkerTargetIds.set(cacheKey, marked.id); return marked; }
+
+  if (workerTitle) {
+    const seen = pages.map(t => `${t.title || '(无标题)'} ${t.url || ''}`).join(' / ');
+    throw new Error(`外壳里找不到窗口 ${workerTitle}（现有页面：${seen || '无'}）`);
+  }
 
   // 标题被上一次转换改掉了：主界面的地址里有 server 自己的端口，把它排除掉即可。
   const selfPort = String(process.env.PORT || '').trim();
   const others = pages.filter(t => !(selfPort && new RegExp(`:${selfPort}(/|$)`).test(t.url || '')));
-  if (others.length === 1) { cachedWorkerTargetId = others[0].id; return others[0]; }
+  if (others.length === 1) { cachedWorkerTargetIds.set(cacheKey, others[0].id); return others[0]; }
 
   const seen = pages.map(t => `${t.title || '(无标题)'} ${t.url || ''}`).join(' / ');
   throw new Error(`外壳里还没有可用于转换的窗口（现有页面：${seen || '无'}）`);
 }
 
-async function launchOnExternalBrowser(endpoint, { width, height, dpr }) {
+async function launchOnExternalBrowser(endpoint, { width, height, dpr, workerTitle = '' }) {
   const release = await acquireExternalSlot(endpoint);
   let released = false;
   const releaseOnce = () => { if (!released) { released = true; release(); } };
 
   try {
-    const target = await findExternalWorker(endpoint);
+    const target = await findExternalWorker(endpoint, workerTitle);
     const WebSocketClient = globalThis.WebSocket || (await import('ws')).WebSocket;
     const ws = new WebSocketClient(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {

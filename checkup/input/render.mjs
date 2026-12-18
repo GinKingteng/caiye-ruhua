@@ -85,7 +85,7 @@ export async function renderIrPages(ir, opts = {}) {
   let session = null;
   let rendered = 0;
   try {
-    chrome = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
+    chrome = await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1, workerTitle: 'caiye-checkup-worker' });
     session = await chrome.openPage('about:blank');
     for (let i = 0; i < pages.length; i++) {
       if (isCanceled()) break;
@@ -136,8 +136,8 @@ export async function renderIrPages(ir, opts = {}) {
       if (!page.evidence || !page.evidence.screenshot) page.evidence = { ...(page.evidence || {}), screenshot: null, screenshotError: 'failed' };
     }
   } finally {
-    try { if (session) await session.close(); } catch {}
     try { if (chrome) await chrome.close(); } catch {}
+    try { if (session) await session.close(); } catch {}
   }
   return { warnings, rendered };
 }
