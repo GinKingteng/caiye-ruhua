@@ -2,6 +2,7 @@
 # 发版唯一入口：先自检，全绿才同步到正式版并打包。
 # 任何一项红都直接退出，绝不带着问题发出去。
 set -e
+set -o pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 DEV="/tmp/cyrh-dev.app"
 LIVE="/Applications/裁页入画.app"

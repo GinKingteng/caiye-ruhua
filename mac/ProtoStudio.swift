@@ -5,6 +5,26 @@ import UniformTypeIdentifiers
 let kPort = 7788
 let kBase = "http://127.0.0.1:\(kPort)"
 
+// 原生壳语言：读取 config.json 的 language（auto/zh-CN/en-US）；auto 时跟随系统首选语言。
+var appLang = "zh-CN"
+func T(_ zh: String, _ en: String) -> String { return appLang == "en-US" ? en : zh }
+func detectAppLang() -> String {
+    var cfgPath = ""
+    if let forced = ProcessInfo.processInfo.environment["PROTO_DATA"], !forced.isEmpty {
+        cfgPath = forced + "/config.json"
+    } else {
+        cfgPath = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Application Support/裁页入画/config.json"
+    }
+    if let data = try? Data(contentsOf: URL(fileURLWithPath: cfgPath)),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let v = obj["language"] as? String {
+        if v == "en-US" { return "en-US" }
+        if v == "zh-CN" { return "zh-CN" }
+    }
+    let pref = (Locale.preferredLanguages.first ?? "").lowercased()
+    return pref.hasPrefix("en") ? "en-US" : "zh-CN"
+}
+
 func findIn(paths: [String]) -> String? {
     for p in paths where FileManager.default.isExecutableFile(atPath: p) { return p }
     return nil
@@ -35,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // MARK: - lifecycle
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        FileHandle.standardError.write("[boot] didFinishLaunching\n".data(using: .utf8)!)
+        appLang = detectAppLang()
+        FileHandle.standardError.write("[boot] didFinishLaunching lang=\(appLang)\n".data(using: .utf8)!)
         buildMenu()
         FileHandle.standardError.write("[boot] menu ok\n".data(using: .utf8)!)
         buildWindow()
@@ -98,21 +119,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         quitChoice = false
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 176),
                          styleMask: [.titled], backing: .buffered, defer: false)
-        w.title = "还有任务在转"
+        w.title = T("还有任务在转", "Tasks are still running")
         w.isReleasedWhenClosed = false
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 430, height: 176))
-        let msg = NSTextField(labelWithString: "还有 \(runningTasks) 个任务在转")
+        let msg = NSTextField(labelWithString: T("还有 \(runningTasks) 个任务在转", "\(runningTasks) task(s) still running"))
         msg.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         msg.frame = NSRect(x: 22, y: 126, width: 386, height: 22)
-        let info = NSTextField(wrappingLabelWithString: "关掉就没了——已经拆到一半的页面会白等。要继续关掉吗？")
+        let info = NSTextField(wrappingLabelWithString: T("关掉就没了——已经拆到一半的页面会白等。要继续关掉吗？", "Closing now will lose progress on pages that are half-converted. Close anyway?"))
         info.font = NSFont.systemFont(ofSize: 12)
         info.textColor = .secondaryLabelColor
         info.frame = NSRect(x: 22, y: 76, width: 386, height: 44)
-        let stay = NSButton(title: "先别关", target: self, action: #selector(quitStay(_:)))
+        let stay = NSButton(title: T("先别关", "Keep Working"), target: self, action: #selector(quitStay(_:)))
         stay.bezelStyle = .rounded
         stay.keyEquivalent = "\r"
         stay.frame = NSRect(x: 232, y: 22, width: 88, height: 30)
-        let go = NSButton(title: "继续关", target: self, action: #selector(quitGo(_:)))
+        let go = NSButton(title: T("继续关", "Close Anyway"), target: self, action: #selector(quitGo(_:)))
         go.bezelStyle = .rounded
         go.frame = NSRect(x: 328, y: 22, width: 88, height: 30)
         content.addSubview(msg); content.addSubview(info); content.addSubview(stay); content.addSubview(go)
@@ -150,29 +171,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "关于 裁页入画", action: #selector(about), keyEquivalent: "")
+        appMenu.addItem(withTitle: T("关于 裁页入画", "About Proto Studio"), action: #selector(about), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: T("隐藏", "Hide Proto Studio"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: T("退出", "Quit Proto Studio"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
         main.addItem(editItem)
-        let edit = NSMenu(title: "编辑")
-        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let edit = NSMenu(title: T("编辑", "Edit"))
+        edit.addItem(withTitle: T("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: T("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: T("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: T("复制", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: T("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: T("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
 
         let viewItem = NSMenuItem()
         main.addItem(viewItem)
-        let view = NSMenu(title: "视图")
-        view.addItem(withTitle: "重新载入", action: #selector(reload), keyEquivalent: "r")
-        view.addItem(withTitle: "实际大小", action: #selector(zoomReset), keyEquivalent: "0")
+        let view = NSMenu(title: T("视图", "View"))
+        view.addItem(withTitle: T("重新载入", "Reload"), action: #selector(reload), keyEquivalent: "r")
+        view.addItem(withTitle: T("实际大小", "Actual Size"), action: #selector(zoomReset), keyEquivalent: "0")
         viewItem.submenu = view
 
         NSApp.mainMenu = main
@@ -180,8 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc func about() {
         let a = NSAlert()
-        a.messageText = "原型翻模"
-        a.informativeText = "一句话生成可编辑的 Axure 原型。\n本地运行，数据不出本机。"
+        a.messageText = T("原型翻模", "Proto Studio")
+        a.informativeText = T("一句话生成可编辑的 Axure 原型。\n本地运行，数据不出本机。", "Turn one sentence into an editable Axure prototype.\nRuns locally; your data stays on this Mac.")
         a.runModal()
     }
 
@@ -194,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window = NSWindow(contentRect: rect,
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "裁页入画"
+        window.title = T("裁页入画", "Proto Studio")
         window.minSize = NSSize(width: 1080, height: 720)
         window.center()
         window.setFrameAutosaveName("CaiYeRuHuaMain")
@@ -214,10 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.makeKeyAndOrderFront(nil)
 
         // 先显示一个加载页，等服务就绪
-        webView.loadHTMLString(Self.splashHTML, baseURL: nil)
+        webView.loadHTMLString(Self.splashHTML(), baseURL: nil)
     }
 
-    static let splashHTML = """
+    static func splashHTML() -> String {
+    let tip = T("正在启动本地引擎…", "Starting the local engine…")
+    return """
     <!doctype html><html><head><meta charset="utf-8"><style>
     html,body{height:100%;margin:0;background:#f7f8f6;color:#1f2a24;
       font:14px/1.6 -apple-system,"PingFang SC",sans-serif;
@@ -230,9 +253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     <div class="row"><span class="dot" style="animation-delay:0s"></span>
     <span class="dot" style="animation-delay:.15s"></span>
     <span class="dot" style="animation-delay:.3s"></span></div>
-    <div class="h">正在启动本地引擎…</div>
+    <div class="h">\(tip)</div>
     </body></html>
     """
+    }
 
     // MARK: - server
 
@@ -240,7 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let nodePath = appResource("bin/node")
             ?? findIn(paths: ["/tmp/nodebuild/node", "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"])
         guard let node = nodePath else {
-            showError("找不到 Node.js 运行时", "请确认安装包完整，或联系作者。")
+            showError(T("找不到 Node.js 运行时", "Node.js runtime not found"), T("请确认安装包完整，或联系作者。", "Please check that the app bundle is complete, or contact the author."))
             return
         }
         let serverDir = appResource("server") ?? defaultServerDir()
@@ -252,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = "\(kPort)"
         env["PROTO_LOCAL"] = "1"
+        env["PROTO_UI_LANG"] = appLang
         p.environment = env
 
         let pipe = Pipe()
@@ -278,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             }
         } catch {
-            showError("启动本地引擎失败", error.localizedDescription)
+            showError(T("启动本地引擎失败", "Failed to start the local engine"), error.localizedDescription)
         }
     }
 
@@ -299,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let now = Date()
             self.restartMarks = self.restartMarks.filter { now.timeIntervalSince($0) < 60 }
             guard self.restartMarks.count < 3 else {
-                self.showError("本地引擎反复退出", "1 分钟内退出 3 次，已暂停自动重启。\n日志：\(NSTemporaryDirectory())proto-studio.log")
+                self.showError(T("本地引擎反复退出", "The local engine keeps exiting"), T("1 分钟内退出 3 次，已暂停自动重启。\n日志：\(NSTemporaryDirectory())proto-studio.log", "It exited 3 times within a minute, so auto-restart is paused.\nLog: \(NSTemporaryDirectory())proto-studio.log"))
                 return
             }
             self.restartMarks.append(now)
@@ -324,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 } else if tries < 40 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.waitEngineHealthy(tries: tries + 1) }
                 } else {
-                    self.showError("本地引擎重启失败", "请完全退出后重开。日志：\(NSTemporaryDirectory())proto-studio.log")
+                    self.showError(T("本地引擎重启失败", "Failed to restart the local engine"), T("请完全退出后重开。日志：\(NSTemporaryDirectory())proto-studio.log", "Please quit completely and reopen. Log: \(NSTemporaryDirectory())proto-studio.log"))
                 }
             }
         }.resume()
@@ -366,7 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 if ok {
                     self.webView.load(URLRequest(url: URL(string: kBase)!))
                 } else if self.pollCount > 40 {
-                    self.showError("本地引擎启动超时", "请查看日志：\(NSTemporaryDirectory())proto-studio.log")
+                    self.showError(T("本地引擎启动超时", "Local engine start timed out"), T("请查看日志：\(NSTemporaryDirectory())proto-studio.log", "See the log: \(NSTemporaryDirectory())proto-studio.log"))
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.checkOnce() }
                 }
@@ -379,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         a.alertStyle = .warning
         a.messageText = title
         a.informativeText = detail
-        a.addButton(withTitle: "好")
+        a.addButton(withTitle: T("好", "OK"))
         a.runModal()
     }
 
@@ -392,6 +417,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // 前端选目录（webview 不能直接唤起目录选择框）
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
+        if message.name == "langChanged" {
+            let v = (message.body as? String) ?? ""
+            if v == "en-US" || v == "zh-CN" {
+                appLang = v
+                buildMenu()
+                window?.title = T("裁页入画", "Proto Studio")
+            }
+            return
+        }
         if message.name == "taskState" {
             if let dict = message.body as? [String: Any], let n = dict["running"] as? NSNumber {
                 runningTasks = n.intValue
@@ -406,10 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.title = "选一个文件夹存产物"
-        panel.message = "转换出来的 .rp 和预览图会放到这里，已有的产出会一起搬过来"
-        panel.prompt = "存到这里"
-        panel.nameFieldLabel = "文件夹名："
+        panel.title = T("选一个文件夹存产物", "Choose a folder for outputs")
+        panel.message = T("转换出来的 .rp 和预览图会放到这里，已有的产出会一起搬过来", "Converted .rp files and preview images will be saved here; existing outputs will move here too")
+        panel.prompt = T("存到这里", "Save Here")
+        panel.nameFieldLabel = T("文件夹名：", "Folder name:")
         panel.begin { resp in
             let path = resp == .OK ? (panel.urls.first?.path ?? "") : ""
             let js = "window.__onPickDir && window.__onPickDir(" + self.jsString(path) + ")"
@@ -439,10 +473,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.canChooseFiles = true
-        panel.title = "选一个网页文件"
-        panel.message = "选 .html 或 .htm，转成能改的 Axure 原型"
-        panel.prompt = "转换这个文件"
-        panel.nameFieldLabel = "文件名："
+        panel.title = T("选一个网页文件", "Choose a webpage file")
+        panel.message = T("选 .html 或 .htm，转成能改的 Axure 原型", "Pick an .html or .htm file to turn into an editable Axure prototype")
+        panel.prompt = T("转换这个文件", "Convert This File")
+        panel.nameFieldLabel = T("文件名：", "File name:")
         if #available(macOS 11.0, *) {
             panel.allowedContentTypes = [.html]
         } else {
@@ -457,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         if isShuttingDown { return }
         let ns = error as NSError
         if ns.code == -1009 || ns.code == -1004 { // 断网 / 连接失败
-            showError("连不上本地引擎", "错误 \(ns.code)：\(ns.localizedDescription)")
+            showError(T("连不上本地引擎", "Cannot reach the local engine"), T("错误 \(ns.code)：\(ns.localizedDescription)", "Error \(ns.code): \(ns.localizedDescription)"))
         }
     }
 }

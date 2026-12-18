@@ -19,6 +19,9 @@ function friendly(msg) {
   return raw.length > 100 ? raw.slice(0, 100) + '…' : raw;
 }
 const $s = sel => $(sel) || document.createElement('div');
+function uiLang() { return (window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN'; }
+function isEnUi() { return uiLang() === 'en-US'; }
+function T(s) { return (window.t && typeof window.t === 'function') ? window.t(s) : s; }
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -272,13 +275,13 @@ function renderTasks() {
   const n = TASKS.length;
   $('#taskCnt').textContent = n ? String(n) : '';
   if (!n) {
-    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">还没有任务。<br>拖一个 HTML 进来就能开始。</div>';
+    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">' + esc(T('还没有任务。')) + '<br>' + esc(T('拖一个 HTML 进来就能开始。')) + '</div>';
     return;
   }
   const kw = (($('#taskQ') || {}).value || '').trim().toLowerCase();
   const list = kw ? TASKS.filter(t => (t.title || '').toLowerCase().includes(kw)) : TASKS;
   if (!list.length) {
-    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint)">没有匹配的任务</div>';
+    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint)">' + esc(T('没有匹配的任务')) + '</div>';
     return;
   }
   box.innerHTML = list.map(t => {
@@ -286,9 +289,9 @@ function renderTasks() {
     const meta = statusText(t);
     const live = t.status === 'running' || t.status === 'queued';
     return `<div class="task${t.id === CUR ? ' on' : ''}" data-id="${esc(t.id)}">
-      <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span>${esc(t.title || '未命名')}</div>
-      <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(meta)}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${live
-        ? `<button class="t-x" data-cancel="${esc(t.id)}" title="停掉这个任务">取消</button>` : ''}</div>
+      <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span><span data-no-i18n>${esc(t.title || T('未命名'))}</span></div>
+      <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(T(meta))}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${live
+        ? `<button class="t-x" data-cancel="${esc(t.id)}" title="${esc(T('停掉这个任务'))}">${esc(T('取消'))}</button>` : ''}</div>
     </div>`;
   }).join('');
   $$('#taskList .task').forEach(el => el.onclick = () => selectTask(el.dataset.id));
@@ -480,7 +483,10 @@ function showRunPreview(t) {
   }
   if (_runPrevUrl) { try { URL.revokeObjectURL(_runPrevUrl); } catch {} _runPrevUrl = null; }
   const nameEl = $('#runPrevName');
-  if (nameEl) nameEl.textContent = t.title || '你拖进来的这个页面';
+  if (nameEl) {
+    if (t.title) { nameEl.textContent = t.title; nameEl.setAttribute('data-no-i18n', ''); }
+    else { nameEl.textContent = T('你拖进来的这个页面'); nameEl.removeAttribute('data-no-i18n'); }
+  }
 
   // AI 任务在生成网页之前没有 HTML 可预览；有 htmlName 的可以走后端取。
   const html = t._html;
@@ -629,18 +635,23 @@ function paintCoverage(t) {
   if (!c || !c.total) { b.hidden = true; b.className = ''; b.textContent = ''; return; }
   b.hidden = false;
   b.className = c.ok ? 'ok' : 'bad';
-  b.textContent = c.ok
-    ? '需求覆盖 100%（' + c.covered + '/' + c.total + '）'
-    : '需求覆盖 ' + c.ratio + '%（' + c.covered + '/' + c.total + '）· 缺 ' + (c.missing ? c.missing.length : 0) + ' 条';
-  b.title = c.ok ? '需求清单逐条已覆盖' : (c.missing || []).map(x => x.id + ' ' + x.text).join('\n');
+  const _en = isEnUi();
+  b.textContent = _en
+    ? (c.ok ? 'Requirement coverage 100% (' + c.covered + '/' + c.total + ')' : 'Requirement coverage ' + c.ratio + '% (' + c.covered + '/' + c.total + ') · ' + (c.missing ? c.missing.length : 0) + ' missing')
+    : (c.ok ? '需求覆盖 100%（' + c.covered + '/' + c.total + '）' : '需求覆盖 ' + c.ratio + '%（' + c.covered + '/' + c.total + '）· 缺 ' + (c.missing ? c.missing.length : 0) + ' 条');
+  b.title = _en ? (c.ok ? 'Every requirement item is covered' : (c.missing || []).map(x => x.id + ' ' + x.text).join('\n')) : (c.ok ? '需求清单逐条已覆盖' : (c.missing || []).map(x => x.id + ' ' + x.text).join('\n'));
 }
 
 /* 设计设定一行：主题 · 主色 · 侧栏 · 列数 · 密度 · 字号 · 圆角（令牌，可读可反馈，不丢在提示里） */
-function designLine(d) {
+function designLine(d, enArg) {
   if (!d) return '';
-  const th = d.theme === 'dark' ? '深色' : '浅色';
-  const dn = { compact: '紧凑', loose: '宽松', normal: '标准' }[d.density] || d.density || '';
-  const nv = d.nav === 'top' ? '顶部导航' : '左侧菜单';
+  const en = enArg === true || (enArg === undefined && isEnUi());
+  const th = en ? (d.theme === 'dark' ? 'Dark' : 'Light') : (d.theme === 'dark' ? '深色' : '浅色');
+  const dnMap = en ? { compact: 'Compact', loose: 'Loose', normal: 'Standard' } : { compact: '紧凑', loose: '宽松', normal: '标准' };
+  const dn = dnMap[d.density] || d.density || '';
+  const nv = en ? (d.nav === 'top' ? 'Top navigation' : 'Left sidebar') : (d.nav === 'top' ? '顶部导航' : '左侧菜单');
+  if (en) return th + ' · Primary color ' + (d.primary || '') + ' · ' + nv + (d.nav === 'top' ? '' : ' ' + d.sidebarWidth + 'px')
+    + ' · Cards ' + d.cardCols + ' columns · Density ' + dn + ' · Font ' + d.fontSize + 'px · Corner radius ' + d.radius + 'px';
   return th + ' · 主色 ' + (d.primary || '') + ' · ' + nv + (d.nav === 'top' ? '' : ' ' + d.sidebarWidth + 'px')
     + ' · 卡片 ' + d.cardCols + ' 列 · 密度 ' + dn + ' · 字号 ' + d.fontSize + 'px · 圆角 ' + d.radius + 'px';
 }
@@ -767,7 +778,7 @@ async function renderDone(t) {
     }
     if (eff && !eff.spec && !eff.preview && !eff.rp) {
       const _s = sel => $(sel) || document.createElement('div');
-      _s('#pTitle').textContent = t.title || '未命名';
+      _s('#pTitle').textContent = t.title || T('未命名');
       _s('#pMeta').textContent = '';
       _s('#cmpBar').hidden = true;
       _s('#shotWrap').hidden = true;
@@ -868,71 +879,79 @@ function _renderDoneBody(t) {
   } catch (e) { /* 按钮缺失不影响渲染 */ }
   renderVersions(t);
   stopClock();
-  $('#pTitle').textContent = t.title || '未命名';
+  $('#pTitle').textContent = t.title || T('未命名');
   const bits = [];
-  if (t.pages) bits.push(t.pages + ' 页');
-  if (t.nodes) bits.push(t.nodes + ' 元件');
+  const en = isEnUi();
+  if (t.pages) bits.push(en ? t.pages + (t.pages === 1 ? ' page' : ' pages') : t.pages + ' 页');
+  if (t.nodes) bits.push(en ? t.nodes + (t.nodes === 1 ? ' widget' : ' widgets') : t.nodes + ' 元件');
   if (t.srcW && t.srcH) bits.push(t.srcW + '×' + t.srcH);
-  if (t.images) bits.push(t.images + ' 张图');
-  if (t.links) bits.push(t.links + ' 处跳转');
-  if (t.seconds) bits.push(t.seconds + ' 秒');
-  if (t.time) bits.push(new Date(t.time).toLocaleString('zh-CN', { hour12: false }));
+  if (t.images) bits.push(en ? t.images + (t.images === 1 ? ' image' : ' images') : t.images + ' 张图');
+  if (t.links) bits.push(en ? t.links + (t.links === 1 ? ' link' : ' links') : t.links + ' 处跳转');
+  if (t.seconds) bits.push(en ? t.seconds + ' s' : t.seconds + ' 秒');
+  if (t.time) bits.push(new Date(t.time).toLocaleString(en ? 'en-US' : 'zh-CN', { hour12: false }));
   $('#pMeta').textContent = bits.join(' · ');
   paintCoverage(t);
   // 详情行：源文件叫什么、用的哪条路、产物落在哪
   const det = $s('#pDetail');
   if (det) {
+    const L = (zh, enS) => en ? enS : zh;
     const rows = [];
-    rows.push(['来源', t.kind === 'prompt' ? 'AI 起草' : '网页文件']);
-    if (t.htmlName) rows.push(['源文件', t.htmlName]);
-    if (t.rpName) rows.push(['产物', t.rpName + (t.rpSize ? '  ' + Math.round(t.rpSize / 1024) + ' KB' : '')]);
-    if (t.previewName) rows.push(['目录', t.previewName]);
+    rows.push([L('来源', 'Source'), t.kind === 'prompt' ? L('AI 起草', 'AI Draft') : L('网页文件', 'Webpage file')]);
+    if (t.htmlName) rows.push([L('源文件', 'Source file'), t.htmlName]);
+    if (t.rpName) rows.push([L('产物', 'Output'), t.rpName + (t.rpSize ? '  ' + Math.round(t.rpSize / 1024) + ' KB' : '')]);
+    if (t.previewName) rows.push([L('目录', 'Folder'), t.previewName]);
     if (t.strategy) {
       // 分段：规划（模型）/ 渲染（本地模板）/ 校验转换（import-html + 编译），一次看明白时间花在哪
       const g = t.genStats || {};
       const sec = v => Math.round(v / 100) / 10;
       const parts = [];
-      if (g.msPlan) parts.push('规划 ' + sec(g.msPlan) + ' 秒');
-      if (g.msVerify) parts.push('校验转换 ' + sec(g.msVerify) + ' 秒');
-      const tail = parts.length ? '（' + parts.join(' · ') + '，共 ' + sec(t.genMs || 0) + ' 秒）'
-        : (t.genMs ? ' · 本次 ' + sec(t.genMs) + ' 秒' : '');
-      rows.push(['生成方式', t.strategy + (t.repaired ? '（自动修复 ' + t.repaired + ' 轮）' : '') + tail]);
+      if (g.msPlan) parts.push((en ? 'Planning ' : '规划 ') + sec(g.msPlan) + (en ? ' s' : ' 秒'));
+      if (g.msVerify) parts.push((en ? 'Validate & convert ' : '校验转换 ') + sec(g.msVerify) + (en ? ' s' : ' 秒'));
+      const tail = parts.length ? (en ? ' (' + parts.join(' · ') + ', total ' + sec(t.genMs || 0) + ' s)' : '（' + parts.join(' · ') + '，共 ' + sec(t.genMs || 0) + ' 秒）')
+        : (t.genMs ? (en ? ' · ' + sec(t.genMs) + ' s this run' : ' · 本次 ' + sec(t.genMs) + ' 秒') : '');
+      rows.push([L('生成方式', 'Generation method'), t.strategy + (t.repaired ? (en ? ' (' + t.repaired + ' auto-repair rounds)' : '（自动修复 ' + t.repaired + ' 轮）') : '') + tail]);
     }
     if (t.genStats && t.genStats.pages) {
-      rows.push(['页面规模', t.genStats.pages + ' 页 · ' + (t.genStats.blocks || 0) + ' 区块 · ' + (t.genStats.lines || 0) + ' 行 HTML'
-        + (t.genStats.maxTableRows ? ' · 表格最大 ' + t.genStats.maxTableRows + ' 行' : '')]);
+      rows.push([L('页面规模', 'Page scale'), en
+        ? t.genStats.pages + ' pages · ' + (t.genStats.blocks || 0) + ' blocks · ' + (t.genStats.lines || 0) + ' lines of HTML'
+          + (t.genStats.maxTableRows ? ' · max table rows ' + t.genStats.maxTableRows : '')
+        : t.genStats.pages + ' 页 · ' + (t.genStats.blocks || 0) + ' 区块 · ' + (t.genStats.lines || 0) + ' 行 HTML'
+          + (t.genStats.maxTableRows ? ' · 表格最大 ' + t.genStats.maxTableRows + ' 行' : '')]);
     }
     if (t.genStats && t.genStats.usage) {
       const u = t.genStats.usage;
-      rows.push(['模型调用', u.calls + ' 次 · ' + (u.total || 0) + ' tokens（入 ' + (u.prompt || 0) + ' / 出 ' + (u.completion || 0) + '）']);
+      rows.push([L('模型调用', 'Model calls'), en
+        ? u.calls + ' calls · ' + (u.total || 0) + ' tokens (in ' + (u.prompt || 0) + ' / out ' + (u.completion || 0) + ')'
+        : u.calls + ' 次 · ' + (u.total || 0) + ' tokens（入 ' + (u.prompt || 0) + ' / 出 ' + (u.completion || 0) + '）']);
     }
-    if (t.genTried && t.genTried.length) rows.push(['回退记录', t.genTried.join('；')]);
-    if (t.req && t.req.items) rows.push(['需求清单', t.req.items.length + ' 条 · 页数下限 ' + ((t.req.pageCount && t.req.pageCount.min) || 1)]);
+    if (t.genTried && t.genTried.length) rows.push([L('回退记录', 'Fallback log'), t.genTried.join(en ? '; ' : '；')]);
+    if (t.req && t.req.items) rows.push([L('需求清单', 'Requirement list'), t.req.items.length + L(' 条 · 页数下限 ', ' items · min pages ') + ((t.req.pageCount && t.req.pageCount.min) || 1)]);
     if (t.coverage && t.coverage.total) {
-      rows.push(['需求覆盖', t.coverage.ratio + '%（' + t.coverage.covered + '/' + t.coverage.total + '）'
-        + (t.coverage.skipped ? ' · ' + t.coverage.skipped + ' 条未核验' : '')]);
+      rows.push([L('需求覆盖', 'Requirement coverage'), t.coverage.ratio + '% (' + t.coverage.covered + '/' + t.coverage.total + ')'
+        + (t.coverage.skipped ? L(' · ' + t.coverage.skipped + ' 条未核验', ' · ' + t.coverage.skipped + ' unverified') : '')]);
     }
-    if (t.design) rows.push(['设计设定', designLine(t.design)]);
+    if (t.design) rows.push([L('设计设定', 'Design settings'), designLine(t.design, en)]);
     if (t.genVisual && t.genVisual.ok) {
       const _loc = t.genVisual.localization;
-      let _vt = '平均差异 ' + t.genVisual.mean + '%';
+      let _vt = en ? 'Mean difference ' + t.genVisual.mean + '%' : '平均差异 ' + t.genVisual.mean + '%';
       if (_loc && _loc.ok) {
         const _wp = _loc.worstPage, _wb = _loc.worstBlock;
-        if (_wp) _vt += ' · 差异最高页：第 ' + _wp.page + ' 页「' + _wp.title + '」' + (_wp.mean != null ? ' ' + _wp.mean + '%' : '');
-        if (_wb) _vt += ' · 差异最高区块：第 ' + _wb.page + ' 页' + (_wb.section ? '「' + _wb.section.title + '」' : '') + '（' + _wb.grid + '，' + _wb.value + '%）';
-      } else if (_loc && _loc.error) _vt += ' · 定位失败：' + _loc.error;
-      rows.push(['视觉定位', _vt]);
+        if (_wp) _vt += (en ? ' · worst page: page ' + _wp.page + ' “' + _wp.title + '”' : ' · 差异最高页：第 ' + _wp.page + ' 页「' + _wp.title + '」') + (_wp.mean != null ? ' ' + _wp.mean + '%' : '');
+        if (_wb) _vt += (en ? ' · worst block: page ' + _wb.page + (_wb.section ? ' “' + _wb.section.title + '”' : '') + ' (' + _wb.grid + ', ' + _wb.value + '%)' : ' · 差异最高区块：第 ' + _wb.page + ' 页' + (_wb.section ? '「' + _wb.section.title + '」' : '') + '（' + _wb.grid + '，' + _wb.value + '%）');
+      } else if (_loc && _loc.error) _vt += L(' · 定位失败：', ' · locating failed: ') + _loc.error;
+      rows.push([L('视觉定位', 'Visual locating'), _vt]);
     }
     if (t.reqRepairs && t.reqRepairs.length) {
-      rows.push(['需求回炉', t.reqRepairs.map(x => x.error ? ('失败：' + x.error) : ('第 ' + x.round + ' 轮 → ' + (x.ok ? '已补齐' : ('仍缺 ' + x.missing + ' 条')))).join('；')]);
+      rows.push([L('需求回炉', 'Requirement rework'), t.reqRepairs.map(x => x.error ? L('失败：', 'Failed: ') + x.error
+        : (en ? 'Round ' + x.round + ' → ' + (x.ok ? 'filled in' : 'still missing ' + x.missing) : '第 ' + x.round + ' 轮 → ' + (x.ok ? '已补齐' : ('仍缺 ' + x.missing + ' 条')))).join(en ? '; ' : '；')]);
     }
-    if (t.versions && t.versions.length > 1) rows.push(['历史版本', t.versions.length + ' 个']);
+    if (t.versions && t.versions.length > 1) rows.push([L('历史版本', 'Version history'), t.versions.length + L(' 个', ' versions')]);
     det.innerHTML = rows.map(([k, v]) => `<span><i>${esc(k)}</i>${esc(String(v))}</span>`).join('');
     det.hidden = true;   // 元信息收进「详情」，默认不占高度
     const _bd = $s('#btnDetail');
     if (rows.length) {
-      _bd.textContent = '详情';
-      _bd.onclick = () => { det.hidden = !det.hidden; _bd.textContent = det.hidden ? '详情' : '收起'; };
+      _bd.textContent = L('详情', 'Details');
+      _bd.onclick = () => { det.hidden = !det.hidden; _bd.textContent = det.hidden ? L('详情', 'Details') : L('收起', 'Collapse'); };
     } else { _bd.hidden = true; }
   }
   const _fm = $s('#fMeta'); if (_fm) _fm.textContent = (t.rpName || '') + (t.rpSize ? ' · ' + Math.round(t.rpSize / 1024) + ' KB' : '');
@@ -947,10 +966,13 @@ function _renderDoneBody(t) {
   tips.push('图表、图标、复杂阴影可能被近似处理，细节请在 Axure 里核对。');
   if (tips.length) {
     notes.className = 'collapsed';
-    notes.innerHTML = '<b>值得看一下</b> <span class="nt-hint">' + tips.length + ' 条说明，点开看</span>'
+    const _noteHint = () => en
+      ? tips.length + (tips.length === 1 ? ' note' : ' notes') + ', click to view'
+      : tips.length + ' 条说明，点开看';
+    notes.innerHTML = '<b>' + (en ? 'Worth a look' : '值得看一下') + '</b> <span class="nt-hint">' + _noteHint() + '</span>'
       + '<div class="nt-body">' + tips.map(x => '· ' + esc(x)).join('<br>') + '</div>';
     const _nt = $s('#notes');
-    _nt.onclick = () => { _nt.classList.toggle('collapsed'); _nt.querySelector('.nt-hint').textContent = _nt.classList.contains('collapsed') ? tips.length + ' 条说明，点开看' : '收起'; };
+    _nt.onclick = () => { _nt.classList.toggle('collapsed'); _nt.querySelector('.nt-hint').textContent = _nt.classList.contains('collapsed') ? _noteHint() : (en ? 'Collapse' : '收起'); };
     // 未覆盖的需求逐条列出来（不是一句「覆盖率不足」），用户能直接对着补
     const _miss = (t.coverage && !t.coverage.ok && t.coverage.missing) || [];
     if (_miss.length) {
@@ -1036,9 +1058,14 @@ async function loadCompare() {
     CMP.frames = r.frames;
     CMP.groups = r.groups || null;
     paintTree(r.frames[0]);
-    $('#cmpRCnt').textContent = r.frames[0].els.length + ' 元件' + (r.groups && r.groups.count ? ' · ' + r.groups.count + ' 组' : '');
-    $('#cmpNote').textContent = '结构预览 · Axure 实机字体与阴影可能略有差异'
-      + (r.groups && r.groups.top && r.groups.top.length ? ' · 顶层分组 ' + r.groups.top.length + ' 个' : '');
+    const _en = isEnUi();
+    const _ne = r.frames[0].els.length, _ng = (r.groups && r.groups.count) || 0, _nt = (r.groups && r.groups.top && r.groups.top.length) || 0;
+    $('#cmpRCnt').textContent = _en
+      ? _ne + (_ne === 1 ? ' widget' : ' widgets') + (_ng ? ' · ' + _ng + (_ng === 1 ? ' group' : ' groups') : '')
+      : _ne + ' 元件' + (_ng ? ' · ' + _ng + ' 组' : '');
+    $('#cmpNote').textContent = _en
+      ? 'Structure preview · actual fonts and shadows in Axure may differ slightly' + (_nt ? ' · ' + _nt + (_nt === 1 ? ' top-level group' : ' top-level groups') : '')
+      : '结构预览 · Axure 实机字体与阴影可能略有差异' + (_nt ? ' · 顶层分组 ' + _nt + ' 个' : '');
   } catch (e) {
     const hasRp = !!t.rpName;
     canvas.innerHTML = `<div style="padding:48px 24px;text-align:center;line-height:1.9">
@@ -1725,7 +1752,7 @@ function updateAiNote() {
   if (!el) return;
   if (CFG.hasKey) { el.hidden = true; return; }
   el.hidden = false;
-  el.innerHTML = '还没配 AI。这一步要用它生成网页，<a href="#" id="toSetNow" style="color:inherit;text-decoration:underline">去设置</a>填一个 Key。传 HTML 那条路不需要 AI，现在就能用。';
+  el.innerHTML = esc(T('还没配 AI。这一步要用它生成网页，')) + '<a href="#" id="toSetNow" style="color:inherit;text-decoration:underline">' + esc(T('去设置')) + '</a>' + esc(T('填一个 Key。传 HTML 那条路不需要 AI，现在就能用。'));
   const a = $s('#toSetNow');
   if (a) a.onclick = e => { e.preventDefault(); openSet(); };
 }
@@ -2006,7 +2033,7 @@ function renderModels() {
         // 名字/模型名改了要更新标题，但别把焦点抢走
         if (f === 'name' || f === 'model') {
           const hd = card.querySelector('.mhd b');
-          if (hd && f === 'name') hd.textContent = inp.value || '未命名';
+          if (hd && f === 'name') hd.textContent = inp.value || T('未命名');
           const tag = card.querySelector('.mtag');
           if (tag && f === 'model') tag.textContent = inp.value || '未填模型';
         }
@@ -2099,7 +2126,7 @@ function aboutHtml(a, localFailed = 0) {
   const fmtTime = t => {
     if (!t) return '—';
     const d = new Date(t);
-    return isNaN(d.getTime()) ? String(t) : d.toLocaleString('zh-CN', { hour12: false });
+    return isNaN(d.getTime()) ? String(t) : d.toLocaleString(isEnUi() ? 'en-US' : 'zh-CN', { hour12: false });
   };
   const ext = (url, label) => url
     ? `<a href="#" data-ext="${esc(url)}" style="color:var(--ink);text-decoration:underline">${esc(label)}</a>`
@@ -2155,6 +2182,10 @@ async function openSet() {
     if (oc) oc.value = c.outDir || '';
     const am = $('#cfgAiMode');
     if (am) am.value = ['auto', 'spec', 'chunked', 'single'].includes(c.aiMode) ? c.aiMode : 'auto';
+    const lg = $('#cfgLang');
+    if (lg) lg.value = ['auto', 'zh-CN', 'en-US'].includes(c.language) ? c.language : 'auto';
+    const ucu = $('#cfgUsage');
+    if (ucu) ucu.checked = c.usageStats !== false;
   } catch (e) { /* 忽略 */ }
   const oh = $('#outHint');
   if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已经转好的文件会一起搬过去。'; }
@@ -2185,9 +2216,14 @@ async function saveSet() {
   // 设置里存的是「设置面板」的选择；以前误读了 AI 面板的临时选择，导致设置永远不生效
   const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
   const _aiMode = $('#cfgAiMode') && ['auto', 'spec', 'chunked', 'single'].includes($('#cfgAiMode').value) ? $('#cfgAiMode').value : 'auto';
-  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode };
+  const _lang = $('#cfgLang') && ['auto', 'zh-CN', 'en-US'].includes($('#cfgLang').value) ? $('#cfgLang').value : 'auto';
+  const _usage = $('#cfgUsage') ? !!$('#cfgUsage').checked : true;
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: _usage };
   try {
-    await post('/api/config', body);
+    const _saved = await post('/api/config', body);
+    // 语言立即生效（服务端按配置返回解析后的界面语言）
+    const _newLang = (_saved && _saved.uiLang) || (_lang === 'en-US' ? 'en-US' : _lang === 'zh-CN' ? 'zh-CN' : uiLang());
+    try { if (window.__i18n) window.__i18n.setLang(_newLang); } catch (e) {}
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
     $s('#dlgSet').close?.();
     toast('设置已保存');
@@ -2215,21 +2251,21 @@ async function openAbout() {
 async function openLogs() {
   $s('#dlgLogs').showModal?.();
   const box = $('#logList');
-  box.innerHTML = '读取中…';
+  box.innerHTML = esc(T('读取中…'));
   try {
     const r = await api('/api/logs?limit=80');
     const items = r.items || r || [];
-    if (!items.length) { box.textContent = '还没有记录。'; return; }
+    if (!items.length) { box.textContent = T('还没有记录。'); return; }
     box.innerHTML = items.map(x => {
       const t = x.time ? new Date(x.time) : null;
       const ago = t ? relTime(t) : '';
       const state = String(x.state || x.status || 'done');
       const ok = !(state === 'fail' || state === 'failed' || state === 'error' || x.error);
       const s = !ok ? String(x.error || '失败').slice(0, 80) : x.seconds ? x.seconds + 's' : '完成';
-      return `<div class="logrow${ok ? '' : ' err'}"><span class="lt">${esc(ago)}</span><span class="ln">${esc(x.title || x.source || '—')}</span><span class="ls">${esc(s)}</span></div>`;
+      return `<div class="logrow${ok ? '' : ' err'}"><span class="lt">${esc(T(ago))}</span><span class="ln" data-no-i18n>${esc(x.title || x.source || '—')}</span><span class="ls">${esc(T(s))}</span></div>`;
     }).join('');
   } catch (e) {
-    box.textContent = friendly(e.message);
+    box.textContent = T(friendly(e.message));
   }
 }
 function relTime(d) {
@@ -2520,7 +2556,7 @@ function bind() {
   };
   // 脏标记：任何输入变化都提示「有改动未保存」，保存/取消后清掉
   // 只认用户真实操作，程序赋值（isTrusted=false）不算改动
-  const dirtyEls = ['#cfgOut'];
+  const dirtyEls = ['#cfgOut', '#cfgLang', '#cfgUsage'];
   dirtyEls.forEach(sel => {
     const el = $(sel);
     if (el) { el.addEventListener('input', () => markDirty()); el.addEventListener('change', () => markDirty()); }
@@ -2612,38 +2648,73 @@ function bind() {
   const _chk = $s('#btnCheckUpdate');
   const _chkTip = $s('#updTip');
   let _updating = false;
+  const _chkLink = () => isEnUi() ? 'Open official site' : '去官网查看';
+  const _setChkTip = (text, linkUrl) => {
+    if (!_chkTip) return;
+    _chkTip.textContent = text;
+    if (linkUrl) {
+      _chkTip.append(' ');
+      const a = document.createElement('a');
+      a.href = linkUrl;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = _chkLink();
+      a.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        post('/api/open-url', { url: linkUrl }).catch(() => {});
+      });
+      _chkTip.appendChild(a);
+    }
+  };
   if (_chk) _chk.addEventListener('click', async () => {
     // 防连点：一次检查未结束时忽略重复点击，按钮同步置灰
     if (_updating) return;
     _updating = true;
-    const oldTxt = _chk.textContent;
+    const oldTxt = _chk.dataset.label || _chk.textContent;
     _chk.disabled = true;
-    _chk.textContent = '检查中…';
-    if (_chkTip) _chkTip.textContent = '检查中…';
+    _chk.textContent = isEnUi() ? 'Checking…' : '检查中…';
+    if (_chkTip) _chkTip.textContent = isEnUi() ? 'Checking for updates…' : '检查中…';
     try {
       const r = await api('/api/update-check');
       if (!r || !r.ok) {
-        if (_chkTip) _chkTip.textContent = '检查失败：' + friendly((r && r.error) || '网络异常') + '。可稍后再试，或去官网查看最新版本';
+        const _msg = friendly((r && r.error) || '网络异常');
+        const _link = (r && (r.changelog || r.page)) || 'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye';
+        _setChkTip(isEnUi()
+          ? 'Update check failed: ' + _msg + ' Try again later, or open the official site for the latest version.'
+          : '检查失败：' + _msg + ' 可稍后再试，或去官网查看最新版本。', _link);
         return;
       }
       if (r && r.ok && r.latest) {
         if (r.newer) {
-          const note = r.notes ? String(r.notes).split('\n')[0].slice(0, 60) : '';
-          if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '（当前 ' + r.current + '）' + (note ? '：' + note : '') + '，正在打开下载页…';
+          // 英文界面不拼接站点中文发布说明（提示全英文；详情走英文更新日志链接）
+          const note = (!isEnUi() && r.notes) ? String(r.notes).split('\n')[0].slice(0, 60) : '';
+          const _link = r.changelog || r.page || 'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye';
+          _setChkTip(isEnUi()
+            ? 'New version ' + r.latest + ' available (current ' + r.current + ')' + (note ? ': ' + note : '') + '. Opening the download page…'
+            : '发现新版本 ' + r.latest + '（当前 ' + r.current + '）' + (note ? '：' + note : '') + '，正在打开下载页…', _link);
           const url = r.url || 'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye';
           try {
             await post('/api/open-url', { url });
           } catch (e) {
-            if (_chkTip) _chkTip.textContent = '发现新版本 ' + r.latest + '，但打开下载页失败，请手动打开官网';
+            _setChkTip(isEnUi()
+              ? 'New version ' + r.latest + ' is available, but the download page could not be opened. Please open the official site manually.'
+              : '发现新版本 ' + r.latest + '，但打开下载页失败，请手动打开官网。', _link);
           }
         } else {
-          if (_chkTip) _chkTip.textContent = '已是最新版本 ' + r.current;
+          _setChkTip(isEnUi() ? 'You are on the latest version ' + r.current : '已是最新版本 ' + r.current, r.changelog || r.page);
         }
         return;
       }
-      if (_chkTip) _chkTip.textContent = '版本信息不完整，可稍后再试，或去官网查看最新版本';
+      _setChkTip(isEnUi()
+        ? 'Version information is incomplete. Try again later, or visit the official site for the latest version.'
+        : '版本信息不完整，可稍后再试，或去官网查看最新版本。',
+        'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye');
     } catch (e) {
-      if (_chkTip) _chkTip.textContent = '检查更新失败：' + friendly(e.message) + '。可稍后再试';
+      _setChkTip(isEnUi()
+        ? 'Update check failed: ' + friendly(e.message) + ' Try again later.'
+        : '检查更新失败：' + friendly(e.message) + ' 可稍后再试。',
+        'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye');
     } finally {
       _updating = false;
       _chk.disabled = false;

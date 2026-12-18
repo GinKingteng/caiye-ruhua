@@ -576,6 +576,12 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 @media (max-width:1080px){.ai-ft #pTime{display:none}}
 .upd-tip{font-size:12px;color:var(--muted);line-height:1.2;margin-right:8px}
 .seg.is-off{opacity:.45;pointer-events:none}
+.chk{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);cursor:pointer;user-select:none}
+.chk input{width:16px;height:16px;accent-color:var(--accent, #2F6FD8);cursor:pointer}
+.usage-note{margin-top:10px;font-size:12px;line-height:1.7;color:var(--muted);background:var(--sunken);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.usage-note b{color:var(--ink2);font-weight:600}
+.usage-note ul{margin:4px 0 0;padding-left:18px}
+.usage-note li{margin:2px 0}
 </style>
 <link rel="stylesheet" href="/static/checkup.css">
 </head>
@@ -721,9 +727,9 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 </div>
 <div id="done">
         <div class="hd">
-          <b id="pTitle">—</b><span class="meta" id="pMeta"></span><span id="covBadge" hidden></span>
+          <b id="pTitle" data-no-i18n>—</b><span class="meta" id="pMeta"></span><span id="covBadge" hidden></span>
           <button type="button" class="hd-more" id="btnDetail">详情</button>
-          <div id="pDetail" class="pdetail" hidden></div>
+          <div id="pDetail" class="pdetail" hidden data-no-i18n></div>
           <select id="verSel" class="versel" hidden></select>
         </div>
         <div id="cmpBar" hidden>
@@ -746,7 +752,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
           </div>
           <div class="pane">
             <div class="pane-hd"><span>Axure 原型 · 按结构重绘</span><span class="cnt" id="cmpRCnt"></span></div>
-            <div class="scroller" id="cmpRSc"><div class="stage" id="cmpRSt"><div id="cmpRCanvas"></div></div></div>
+            <div class="scroller" id="cmpRSc"><div class="stage" id="cmpRSt"><div id="cmpRCanvas" data-no-i18n></div></div></div>
           </div>
         </div>
         <div class="ft">
@@ -757,7 +763,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
           <button class="btn2" id="btnAgain">再转一次</button>
           <button class="btn2" id="btnSwap">重新选文件转换</button>
           <button class="btn2" id="btnRegen">改文案重新生成</button>
-          <span class="fmeta" id="fMeta"></span>
+          <span class="fmeta" id="fMeta" data-no-i18n></span>
         </div>
       </div>
 
@@ -796,11 +802,46 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
     </div>
     <div class="setbody">
       <nav class="set-nav" id="setNav">
+        <button type="button" data-sec="general">通用</button>
         <button type="button" data-sec="model" class="on">模型</button>
         <button type="button" data-sec="out">产物</button>
         <button type="button" data-sec="about">关于</button>
       </nav>
       <div class="set-body" id="setBody">
+
+
+        <section class="set-sec" data-sec="general">
+          <div class="srow">
+            <div class="sdet">
+              <p class="slab">语言 / Language</p>
+              <p class="shint">选择界面显示语言。「跟随系统」会在系统语言为英文时使用英文，否则使用简体中文。保存后立即生效，重启后保持。</p>
+            </div>
+            <div class="sctl">
+              <select id="cfgLang" class="aimodel" title="界面语言 / Language">
+                <option value="auto">跟随系统（默认）</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="en-US">English</option>
+              </select>
+            </div>
+          </div>
+          <div class="srow">
+            <div class="sdet">
+              <p class="slab">匿名使用统计</p>
+              <p class="shint">默认开启，用于了解产品使用情况、改进体验；关闭不影响任何功能。</p>
+              <div class="usage-note">
+                <b>采集什么：</b>每次启动上报一次「启动」事件（应用版本、平台与架构、系统版本、界面语言、渠道、时区、随机生成的安装 ID）；每次退出时记录本次使用时长，下次启动时一并上报。
+                <ul>
+                  <li>不采集：文件、路径、页面内容、任务标题、模型 Key、账号或 IP 地址。</li>
+                  <li>断网时在本地排队，联网后自动补发（最多保留 30 天）；离线和上报失败都不影响使用。</li>
+                  <li>关闭后立即清空本地统计队列并停止采集与上报；重新开启后下次启动恢复。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="sctl">
+              <label class="chk"><input type="checkbox" id="cfgUsage" checked><span>开启匿名使用统计</span></label>
+            </div>
+          </div>
+        </section>
 
         <section class="set-sec on" data-sec="model">
           <p class="shint mlead">想配几套就配几套，AI 生成那边挑一个用。只有「AI 起草」走这里，网页转原型在本地跑，不碰网络。</p>
@@ -862,7 +903,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
             <div class="sctl"><span class="upd-tip" id="updTip"></span><button class="btn2" id="btnCheckUpdate">检查更新</button><button class="btn2" id="btnOpenSite">青藤坊官网</button></div>
           </div>
           <div id="setAbout"><div class="kv"><span>版本</span><span>读取中…</span></div></div>
-          <div class="tip">本地转换不联网；AI 生成只把需求发给你配置的服务商；检查更新会访问青藤坊官网，不上传模型 Key 与内容。</div>
+          <div class="tip">本地转换不联网；AI 生成只把需求发给你配置的服务商；检查更新会访问青藤坊官网，不上传模型 Key 与内容。匿名使用统计只发送版本、平台、语言等基础信息与启动/使用时长事件，不采集文件、路径、页面内容、账号或 IP，可在「通用」里关闭。</div>
         </section>
 
       </div>
@@ -897,7 +938,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
 
 <div id="checkupView" class="ck-root" hidden></div>
 
-<script src="/static/app.js?v=20261215h"></script>
+<script src="/static/app.js?v=20261219a"></script>
 <script src="/static/checkup-zip.js"></script>
 <script src="/static/checkup.js"></script>
 </body>

@@ -20,6 +20,8 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { mountCheckup } from './checkup/http.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
+import { createUsage } from './usage.mjs';
+import { localizeApiBody, normalizeLang, UI_LANGS } from './i18n-server.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VENDOR = join(HERE, 'vendor', 'zee-rp');
@@ -210,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.21';
+const APP_VERSION = '0.9.0-beta.22';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -265,6 +267,10 @@ const DEFAULT_CONFIG = {
   // Axure 11 原生高级元件开关（tables/panels/repeaters 默认开启；关掉时产物与旧版一致）。
   // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
   nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, iconVector: false },
+  // 界面语言：auto = 跟随系统（系统英文默认英文，否则中文）；zh-CN / en-US 由用户在设置里指定
+  language: 'auto',
+  // 匿名使用统计开关（默认开；关闭后清空本地队列并停止采集/上报）
+  usageStats: true,
 };
 function loadConfig() {
   let c;
@@ -387,6 +393,65 @@ function saveConfig(patch) {
   return next;
 }
 
+/* ---------- 界面语言 ---------- */
+// 系统默认语言：英文系统 → en-US，其余 → zh-CN。
+// macOS 以 AppleLanguages 为准：从 Finder 启动时没有 LANG，而开发 shell 里常见的 LANG=C.UTF-8
+// 会让 Node Intl 误判成 en-US（系统实际是中文）。
+function systemLang() {
+  if (process.platform === 'darwin') {
+    try {
+      const out = String(execFileSync('defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8', timeout: 1000 }) || '');
+      const m = out.match(/[A-Za-z][A-Za-z0-9_-]*/);
+      if (m && m[0]) return /^en(?:[-_]|$)/i.test(m[0]) ? 'en-US' : 'zh-CN';
+    } catch {}
+  }
+  let loc = '';
+  const envLoc = String(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || '');
+  if (envLoc && !/^(?:C|POSIX)(?:\.|$)/i.test(envLoc)) loc = envLoc;
+  if (!loc) { try { loc = String(Intl.DateTimeFormat().resolvedOptions().locale || ''); } catch {} }
+  return /^en(?:[-_]|$)/i.test(loc) ? 'en-US' : 'zh-CN';
+}
+function resolveUiLang(setting, acceptLanguage) {
+  const s = normalizeLang(setting);
+  if (s !== 'auto') return s;
+  // 跟随系统：系统语言为英文时用英文，否则简体中文（测试可用 PROTO_UI_LANG 显式覆盖）
+  const forced = String(process.env.PROTO_UI_LANG || '').trim();
+  if (forced === 'en-US' || forced === 'zh-CN') return forced;
+  // 浏览器/WebView 的 Accept-Language（系统语言的真实反映；auto 时优先采用）
+  const al = String(acceptLanguage || '').split(',')[0].trim();
+  if (al) {
+    if (/^en(?:[-_]|$)/i.test(al)) return 'en-US';
+    if (/^zh(?:[-_]|$)/i.test(al)) return 'zh-CN';
+  }
+  return systemLang();
+}
+function currentUiLang(acceptLanguage) {
+  let setting = 'auto';
+  try { setting = loadConfig().language || 'auto'; } catch {}
+  return resolveUiLang(setting, acceptLanguage);
+}
+
+/* ---------- 匿名使用统计 ---------- */
+// 模块初始化在配置函数之后；start/installHooks 在 server.listen 就绪后再调用。
+// 测试模式（PROTO_USAGE_TEST=1）缺 PROTO_DATA 时整个实例禁用，绝不碰正式数据目录。
+const USAGE_TEST_WITHOUT_DATA = process.env.PROTO_USAGE_TEST === '1' && !process.env.PROTO_DATA;
+let usage = null;
+if (!USAGE_TEST_WITHOUT_DATA) {
+  try {
+    usage = createUsage({
+      dataDir: DATA_DIR,
+      version: APP_VERSION,
+      channel: IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux'),
+      getLocale: () => currentUiLang(),
+      enabled: loadConfig().usageStats !== false,
+    });
+    usage.installHooks();
+  } catch (e) {
+    usage = null;
+    try { console.error('[usage] init failed:', e && e.message); } catch {}
+  }
+}
+
 
 // Node 的 ESM 动态 import 只吃 file:// URL。mac/Linux 传绝对路径能过，
 // Windows 传 "d:\a\..." 会报 "Only URLs with a scheme in: file, data, and node are supported"。
@@ -396,6 +461,10 @@ const importPath = p => import(pathToFileURL(p).href);
 /* ---------- 工具 ---------- */
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  // 英文界面下，接口错误/提示按词典翻成英文；只动 error/message/hint 字段，不改字段结构
+  if (res && res.caiyeLang === 'en-US' && body && typeof body === 'object' && !Buffer.isBuffer(body)) {
+    body = localizeApiBody(body, 'en-US');
+  }
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 function readBody(req) {
@@ -3942,6 +4011,8 @@ const checkup = mountCheckup({
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
+  // 当前请求对应的界面语言（用于把错误/提示返回英文）；配置里的显式语言优先，auto 按 Accept-Language
+  res.caiyeLang = currentUiLang(req.headers['accept-language']);
 
   try {
     // 本地接口安全：只监听 127.0.0.1 仍会被本机其他网页/DNS rebinding 访问，
@@ -3954,7 +4025,7 @@ const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin ? String(req.headers.origin).toLowerCase() : '';
     const okOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`, `http://[::1]:${PORT}`]);
     if (origin && !okOrigins.has(origin)) return send(res, 403, { ok: false, error: '请求来源不被允许（Origin）' });
-    const isPublicApi = path === '/api/health';
+    const isPublicApi = path === '/api/health' || (req.method === 'POST' && path === '/api/usage-exit');
     if ((path.startsWith('/api/') && !isPublicApi) || path.startsWith('/download/')) {
       const hdr = String(req.headers['x-caiye-token'] || '');
       let cookieTok = '';
@@ -3962,6 +4033,11 @@ const server = http.createServer(async (req, res) => {
       if (cm) { try { cookieTok = decodeURIComponent(cm[1]); } catch { cookieTok = cm[1]; } }
       const tok = hdr || cookieTok;
       if (tok !== API_TOKEN) return send(res, 401, { ok: false, error: '本地接口校验失败，请刷新页面后重试' });
+    }
+    if (req.method === 'POST' && path === '/api/usage-exit') {
+      // 原生壳退出前的最后通知：同步把 exit 事件写进本地队列（不发网络）。
+      try { if (usage) usage.stop(); } catch {}
+      return send(res, 200, { ok: true });
     }
     if (path.startsWith('/api/checkup/')) {
       const handled = await checkup.handle(req, res, { pathname: path, url });
@@ -3972,14 +4048,20 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Set-Cookie', `caiye_token=${API_TOKEN}; Path=/; SameSite=Strict; HttpOnly`);
       let html = readFileSync(join(HERE, 'public', 'index.html'), 'utf8');
       const jsTok = JSON.stringify(API_TOKEN).replace(/</g, '\\u003c');
-      html = html.replace(/<\/head>/i, `<script>window.__CAIYE_TOKEN=${jsTok};</script>\n</head>`);
+      // 注入当前界面语言与英汉词典（切换语言时前端可直接用同一份词典，无需刷新）
+      const uiLang = res.caiyeLang || 'zh-CN';
+      let enDict = { strings: {}, patterns: [], meta: { lang: 'en-US', name: 'English' } };
+      try { enDict = JSON.parse(readFileSync(join(HERE, 'public', 'i18n', 'en-US.json'), 'utf8')); } catch {}
+      html = html.replace(/<html([^>]*?)\slang="[^"]*"/i, `<html$1 lang="${uiLang}"`);
+      const jsI18n = JSON.stringify({ lang: 'en-US', strings: enDict.strings || {}, patterns: enDict.patterns || [], meta: enDict.meta || {} }).replace(/</g, '\\u003c');
+      html = html.replace(/<\/head>/i, `<script>window.__CAIYE_TOKEN=${jsTok};window.__UI_LANG__=${JSON.stringify(uiLang)};window.__I18N__=${jsI18n};</script>\n<script src="/static/i18n.js"></script>\n</head>`);
       return send(res, 200, html, 'text/html; charset=utf-8');
     }
     if (req.method === 'GET' && path.startsWith('/static/')) {
       const f = join(HERE, 'public', path.slice(8));
       if (!existsSync(f)) return send(res, 404, { error: 'not found' });
       const ext = f.split('.').pop();
-      const type = ext === 'css' ? 'text/css' : ext === 'js' ? 'text/javascript' : 'application/octet-stream';
+      const type = ext === 'css' ? 'text/css' : ext === 'js' ? 'text/javascript' : ext === 'json' ? 'application/json' : 'application/octet-stream';
       res.setHeader('Cache-Control', 'no-store');
       return send(res, 200, readFileSync(f), type + '; charset=utf-8');
     }
@@ -4197,7 +4279,8 @@ const server = http.createServer(async (req, res) => {
       if (isQTF) {
         const ch = IS_WIN ? 'caiye-win' : IS_MAC ? 'caiye-mac' : 'caiye-linux';
         // 渠道参数：统一写 c=；兼容旧页面/旧契约里的 ch=，一并移除避免歧义
-        const isCaiye = target.pathname.includes('/app/caiye') || /^caiye/.test(target.searchParams.get('c') || '') || /^caiye/.test(target.searchParams.get('ch') || '');
+        const isCaiye = target.pathname.includes('/app/caiye') || target.pathname.includes('/download/caiye')
+          || /^caiye/.test(target.searchParams.get('c') || '') || /^caiye/.test(target.searchParams.get('ch') || '');
         target.searchParams.delete('ch');
         if (isCaiye) target.searchParams.set('c', ch);
         else if (target.searchParams.has('c')) target.searchParams.set('c', ch);
@@ -4215,8 +4298,20 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/api/update-check') {
       // 检查更新：https 读官网版本清单，按平台取版本并做 semver 比较（只读，不影响转换）
       const platform = IS_WIN ? 'windows' : 'macos';
-      const current = appVersion() || APP_VERSION;
+      const current = String(appVersion() || APP_VERSION || '').trim();
       const base = 'https://www.jianqingteng.com/qingtengfang';
+      const ch = IS_WIN ? 'caiye-win' : 'caiye-mac';
+      const uiLang = res.caiyeLang === 'en-US' ? 'en-US' : 'zh-CN';
+      const changelog = `${base}/${uiLang === 'en-US' ? 'en/changelog' : 'changelog'}?c=${ch}`;
+      const page = `${base}/app/caiye?c=${ch}`;
+      if (!current || !parseSemver(current)) {
+        // 当前版本无法确定时不拿字符串硬比，明确报错让用户去官网
+        return send(res, 200, {
+          ok: false, current, latest: '', newer: false, platform, changelog, page,
+          error: '无法确定当前版本，无法检查更新，请前往官网查看最新版本',
+          checkedAt: new Date().toISOString(),
+        });
+      }
       try {
         const apiUrl = `${base}/api/apps?slug=caiye&platform=${encodeURIComponent(platform)}`;
         // 先走 Node 原生 fetch（跟随 3xx，8 秒超时）；若被 WAF 拦（非 2xx/非 JSON）再退回 curl 重试一次
@@ -4250,7 +4345,12 @@ const server = http.createServer(async (req, res) => {
         let cand = null;
         if (versions && !Array.isArray(versions) && typeof versions === 'object') {
           const g = versions[platform];
-          if (Array.isArray(g)) cand = g[0] || null;
+          if (Array.isArray(g)) {
+            // 同一平台多个版本时按 semver 取最大，不能默认取第一个
+            for (const v of g) {
+              if (v && v.version && (!cand || compareSemver(v.version, cand.version) > 0)) cand = v;
+            }
+          }
           else if (g && typeof g === 'object') cand = g;
         }
         // 兼容 versions 是数组（多平台混合）的结构：按 platform 过滤后取 semver 最大
@@ -4265,16 +4365,22 @@ const server = http.createServer(async (req, res) => {
         let url = String(cand.url || '');
         if (url[0] === '/') url = 'https://www.jianqingteng.com' + url;
         if (!url) url = `${base}/app/caiye?c=${platform === 'windows' ? 'caiye-win' : 'caiye-mac'}`;
-        // 兼容旧版清单（url 不带平台参数）：下载路由要求 platform，缺省时按当前平台补上
+        // 兼容旧版清单（url 不带平台参数）：下载路由要求 platform，缺省时按当前平台补上；
+        // 青藤坊域名下的链接统一带上渠道 c=caiye-mac|win（覆盖旧 c/ch）。
         try {
           const u = new URL(url);
+          const hn = u.hostname.toLowerCase();
+          if (hn === 'jianqingteng.com' || hn === 'www.jianqingteng.com' || hn.endsWith('.jianqingteng.com')) {
+            u.searchParams.delete('ch');
+            u.searchParams.set('c', ch);
+          }
           if (u.pathname.includes('/download/') && !u.searchParams.has('platform')) {
             u.searchParams.set('platform', platform);
-            url = u.href;
           }
+          url = u.href;
         } catch { /* 非法 URL 按原样返回，打开时再校验 */ }
         return send(res, 200, {
-          ok: true, current, latest, newer, platform, url,
+          ok: true, current, latest, newer, platform, url, changelog, page,
           date: cand.date || null,
           size: cand.size ?? null,
           sha256: cand.sha256 || null,
@@ -4284,7 +4390,10 @@ const server = http.createServer(async (req, res) => {
         });
       } catch (e) {
         const msg = (e && e.name === 'AbortError') ? '检查更新超时' : String((e && e.message) || e);
-        return send(res, 200, { ok: false, current, latest: '', newer: false, platform, error: msg, checkedAt: new Date().toISOString() });
+        return send(res, 200, {
+          ok: false, current, latest: '', newer: false, platform, changelog, page,
+          error: msg, checkedAt: new Date().toISOString(),
+        });
       }
     }
 
@@ -4374,6 +4483,13 @@ const server = http.createServer(async (req, res) => {
       for (const k of ['maxRetry', 'python', 'rpVersion']) {
         if (body[k] !== undefined) merge[k] = body[k];
       }
+      // 界面语言：auto（跟随系统）/ zh-CN / en-US
+      if (body.language !== undefined) {
+        const lg = normalizeLang(body.language);
+        if (UI_LANGS.includes(lg)) merge.language = lg;
+      }
+      // 匿名使用统计开关：关闭时清空本地队列并停止采集/上报；重新开启下次启动恢复
+      if (body.usageStats !== undefined) merge.usageStats = !!body.usageStats;
       // 分块生成开关/上限：前端设置页可直接改，测试也用同一个接口关掉它做对照
       if (body.aiChunked !== undefined) merge.aiChunked = !!body.aiChunked;
       // 生成策略：spec = 规格渲染（默认）/ chunked = 分块 HTML / single = 单次 HTML
@@ -4403,8 +4519,15 @@ const server = http.createServer(async (req, res) => {
         };
       }
       const c = saveConfig({ ...cfg, ...merge });
+      if (body.usageStats !== undefined && usage) {
+        try { usage.setEnabled(c.usageStats !== false); } catch {}
+      }
       const am = activeModel(c);
-      return send(res, 200, { ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9 });
+      return send(res, 200, {
+        ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9,
+        language: c.language || 'auto', usageStats: c.usageStats !== false,
+        uiLang: resolveUiLang(c.language || 'auto'),
+      });
     }
     // 本地接口不再回显明文 Key（防止本机其他页面/脚本读取）。只告诉前端是否已配置与掩码。
     if (req.method === 'POST' && path === '/api/model-key') {
@@ -4987,6 +5110,8 @@ const server = http.createServer(async (req, res) => {
       const failed = rows.filter(r => r.state === 'fail').length;
       const ch = IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux');
       const site = `https://www.jianqingteng.com/qingtengfang/app/caiye?c=${ch}`;
+      const uiLang = res.caiyeLang === 'en-US' ? 'en-US' : 'zh-CN';
+      const changelog = `https://www.jianqingteng.com/qingtengfang/${uiLang === 'en-US' ? 'en/changelog' : 'changelog'}?c=${ch}`;
       return send(res, 200, {
         app: '裁页入画',
         version: appVersion() || APP_VERSION,
@@ -5003,9 +5128,13 @@ const server = http.createServer(async (req, res) => {
         failed,
         since: rows.length ? rows[rows.length - 1].time : null,
         site,
-        changelog: site,
-        releases: 'https://github.com/GinKingteng/caiye-releases/releases',
-        feedback: 'https://github.com/GinKingteng/caiye-releases/issues',
+        changelog,
+        releases: 'https://github.com/GinKingteng/caiye-ruhua/releases',
+        feedback: 'https://github.com/GinKingteng/caiye-ruhua/issues',
+        // 匿名使用统计当前是否启用（只读状态，供设置页显示）
+        usageEnabled: !!(usage && usage.enabled),
+        usageStats: loadConfig().usageStats !== false,
+        language: res.caiyeLang,
       });
     }
     if (req.method === 'GET' && path === '/api/logs') {
@@ -5054,6 +5183,8 @@ server.on('error', err => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
+  // 匿名使用统计：仅监听就绪后延迟入队 open 并异步上报，绝不阻塞业务
+  try { if (usage) usage.start(); } catch (e) { try { console.error('[usage] start failed:', e && e.message); } catch {} }
 });
 
 async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {

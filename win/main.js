@@ -19,6 +19,22 @@ const { createCheckupShell } = require('./shell-checkup.js');
 const PORT = Number(process.env.PORT || 7788);
 const BASE = `http://127.0.0.1:${PORT}`;
 const APP_TITLE = '裁页入画';
+const APP_TITLE_EN = 'Proto Studio';
+let appLang = 'zh-CN';
+function T(zh, en) { return appLang === 'en-US' ? en : zh; }
+function appTitle() { return T(APP_TITLE, APP_TITLE_EN); }
+// 语言来源与 server 一致：config.json 的 language；auto/缺失时跟随系统语言（app.getLocale 需在 app ready 后调用）。
+function detectAppLang() {
+  try {
+    const dataDir = process.env.PROTO_DATA || path.join(process.env.LOCALAPPDATA || path.join(app.getPath('userData'), '..'), '裁页入画');
+    const raw = fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8');
+    const v = (JSON.parse(raw) || {}).language;
+    if (v === 'en-US') return 'en-US';
+    if (v === 'zh-CN') return 'zh-CN';
+  } catch {}
+  try { if (String(app.getLocale() || '').toLowerCase().startsWith('en')) return 'en-US'; } catch {}
+  return 'zh-CN';
+}
 // --selftest：起完整窗口跑一遍自检（页面是否真的起来了、两条桥通不通），结果落文件并按结果退出。
 // CI 和真机排障都用得着；正常启动不受影响。
 const SELFTEST = process.argv.includes('--selftest');
@@ -131,6 +147,7 @@ function startServer() {
       CAIYE_CDP_ENDPOINT: cdpEndpoint,
       // Windows 没有 Info.plist：把外壳版本传给 server，关于页/检查更新才能显示真实版本
       CAIYE_VERSION: app.getVersion(),
+      PROTO_UI_LANG: appLang,
       // 体检 PDF 由外壳隐藏窗口打印：控制口地址 + 一次性令牌（就绪时才传）
       ...(checkupShell && checkupShell.controlUrl
         ? { CAIYE_SHELL_CONTROL: checkupShell.controlUrl, CAIYE_SHELL_TOKEN: checkupShell.token }
@@ -151,8 +168,8 @@ function startServer() {
       dialog.showMessageBox({
         type: 'error',
         title: APP_TITLE,
-        message: '本地引擎反复退出',
-        detail: `一分钟内退出了 ${restarts.length + 1} 次，不再自动重启。\n日志：${logPath}`,
+        message: T('本地引擎反复退出', 'The local engine keeps exiting'),
+        detail: T(`一分钟内退出了 ${restarts.length + 1} 次，不再自动重启。\n日志：${logPath}`, `It exited ${restarts.length + 1} times within a minute, so auto-restart is paused.\nLog: ${logPath}`),
       }).catch(() => {});
       return;
     }
@@ -195,6 +212,10 @@ function stopServer() {
   if (!p || p.killed) return;
   try {
     if (process.platform === 'win32') {
+      // 先通知后端同步写 exit 事件（匿名使用统计），再做强制收树：taskkill 后 Node 没机会跑退出钩子。
+      try {
+        spawnSync('curl.exe', ['-s', '-m', '2', '-X', 'POST', BASE + '/api/usage-exit'], { windowsHide: true, timeout: 3000, stdio: 'ignore' });
+      } catch {}
       // server 会再拉 python/chrome，整棵树一起收，别留孤儿进程
       spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 });
     } else {
@@ -238,7 +259,7 @@ function splashHtml() {
     .dots i{width:7px;height:7px;border-radius:50%;background:#8a929b;animation:b 1.1s infinite ease-in-out}
     .dots i:nth-child(2){animation-delay:.16s}.dots i:nth-child(3){animation-delay:.32s}
     @keyframes b{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-4px)}}
-  </style></head><body><div class="t">${APP_TITLE}</div><div class="dots"><i></i><i></i><i></i></div></body></html>`;
+  </style></head><body><div class="t">${appTitle()}</div><div class="dots"><i></i><i></i><i></i></div></body></html>`;
 }
 
 function createWindow() {
@@ -247,7 +268,7 @@ function createWindow() {
     height: 940,
     minWidth: 1080,
     minHeight: 720,
-    title: APP_TITLE,
+    title: appTitle(),
     backgroundColor: '#f7f8f6',
     show: false,
     autoHideMenuBar: false,
@@ -292,8 +313,8 @@ function createWindow() {
     if (code === -3) return; // ERR_ABORTED：正常跳转/刷新被替换，不是故障
     if (!String(url || '').startsWith(BASE)) return;
     dialog.showMessageBox(win, {
-      type: 'error', title: APP_TITLE, message: '连不上本地引擎',
-      detail: `错误 ${code}：${desc}\n日志：${logPath}`,
+      type: 'error', title: appTitle(), message: T('连不上本地引擎', 'Cannot reach the local engine'),
+      detail: T(`错误 ${code}：${desc}\n日志：${logPath}`, `Error ${code}: ${desc}\nLog: ${logPath}`),
     }).catch(() => {});
   });
 
@@ -304,10 +325,10 @@ function createWindow() {
       e.preventDefault();
       dialog.showMessageBox(win, {
         type: 'warning',
-        title: APP_TITLE,
-        message: `还有 ${runningTasks} 个任务在转`,
-        detail: '关掉就没了——已经拆到一半的页面会白等。要继续关掉吗？',
-        buttons: ['先别关', '继续关'],
+        title: appTitle(),
+        message: T(`还有 ${runningTasks} 个任务在转`, `${runningTasks} task(s) still running`),
+        detail: T('关掉就没了——已经拆到一半的页面会白等。要继续关掉吗？', 'Closing now will lose progress on pages that are half-converted. Close anyway?'),
+        buttons: [T('先别关', 'Keep Working'), T('继续关', 'Close Anyway')],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
@@ -336,7 +357,7 @@ async function runSelftest() {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     add('页面已载入', win && !win.webContents.isLoading(), win ? win.webContents.getURL() : '');
-    add('窗口标题', win && win.getTitle().includes('裁页入画'), win ? win.getTitle() : '');
+    add('窗口标题', win && (win.getTitle().includes('裁页入画') || win.getTitle().includes('Proto Studio')), win ? win.getTitle() : '');
 
     const page = await win.webContents.executeJavaScript(`(() => ({
       title: document.title,
@@ -390,31 +411,39 @@ function buildMenu() {
   const template = [];
   if (isMac) template.push({ role: 'appMenu' });
   template.push({
-    label: '编辑',
+    label: T('编辑', 'Edit'),
     submenu: [
-      { role: 'undo', label: '撤销' }, { role: 'redo', label: '重做' }, { type: 'separator' },
-      { role: 'cut', label: '剪切' }, { role: 'copy', label: '复制' }, { role: 'paste', label: '粘贴' },
-      { role: 'selectAll', label: '全选' },
+      { role: 'undo', label: T('撤销', 'Undo') }, { role: 'redo', label: T('重做', 'Redo') }, { type: 'separator' },
+      { role: 'cut', label: T('剪切', 'Cut') }, { role: 'copy', label: T('复制', 'Copy') }, { role: 'paste', label: T('粘贴', 'Paste') },
+      { role: 'selectAll', label: T('全选', 'Select All') },
     ],
   });
   template.push({
-    label: '视图',
+    label: T('视图', 'View'),
     submenu: [
-      { label: '重新载入', accelerator: 'CmdOrCtrl+R', click: () => win && win.webContents.reloadIgnoringCache() },
-      { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => win && win.webContents.setZoomFactor(1) },
+      { label: T('重新载入', 'Reload'), accelerator: 'CmdOrCtrl+R', click: () => win && win.webContents.reloadIgnoringCache() },
+      { label: T('实际大小', 'Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => win && win.webContents.setZoomFactor(1) },
       { type: 'separator' },
-      { role: 'toggleDevTools', label: '开发者工具' },
-      { role: 'togglefullscreen', label: '全屏' },
+      { role: 'toggleDevTools', label: T('开发者工具', 'Toggle Developer Tools') },
+      { role: 'togglefullscreen', label: T('全屏', 'Toggle Full Screen') },
     ],
   });
   template.push({
-    label: '窗口',
-    submenu: [{ role: 'minimize', label: '最小化' }, { role: 'close', label: '关闭' }],
+    label: T('窗口', 'Window'),
+    submenu: [{ role: 'minimize', label: T('最小化', 'Minimize') }, { role: 'close', label: T('关闭', 'Close') }],
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 // ---------- 页面与外壳之间的两条消息 ----------
+ipcMain.on('shell:lang-changed', (_e, v) => {
+  if (v === 'en-US' || v === 'zh-CN') {
+    appLang = v;
+    buildMenu();
+    if (win) win.setTitle(appTitle());
+  }
+});
+
 ipcMain.on('shell:task-state', (_e, payload) => {
   const n = Number(payload && payload.running);
   runningTasks = Number.isFinite(n) ? n : 0;
@@ -424,8 +453,8 @@ ipcMain.on('shell:pick-dir', async () => {
   if (!win) return;
   try {
     const r = await dialog.showOpenDialog(win, {
-      title: '选一个文件夹存产物',
-      buttonLabel: '存到这里',
+      title: T('选一个文件夹存产物', 'Choose a folder for outputs'),
+      buttonLabel: T('存到这里', 'Save Here'),
       properties: ['openDirectory', 'createDirectory'],
     });
     const picked = r.canceled ? '' : (r.filePaths && r.filePaths[0]) || '';
@@ -437,6 +466,7 @@ ipcMain.on('shell:pick-dir', async () => {
 
 // ---------- 启动 ----------
 async function boot() {
+  appLang = detectAppLang();
   buildMenu();
   createWindow();
 
@@ -474,8 +504,8 @@ async function boot() {
     log(`端口 ${PORT} 已被占用`);
     dialog.showMessageBox({
       type: 'error', title: APP_TITLE,
-      message: `端口 ${PORT} 被别的程序占用了`,
-      detail: `换一个端口启动：设置环境变量 PORT=7789 后再打开（或先关掉占用 ${PORT} 的程序）。`,
+      message: T(`端口 ${PORT} 被别的程序占用了`, `Port ${PORT} is already in use by another program`),
+      detail: T(`换一个端口启动：设置环境变量 PORT=7789 后再打开（或先关掉占用 ${PORT} 的程序）。`, `Start with another port: set the PORT=7789 environment variable, then open the app again (or quit the program using port ${PORT}).`),
     }).then(() => { isShuttingDown = true; app.quit(); });
     return;
   }
@@ -485,7 +515,7 @@ async function boot() {
   } catch (e) {
     log('启动服务失败', String(e));
     dialog.showMessageBox({
-      type: 'error', title: APP_TITLE, message: '本地引擎没能启动',
+      type: 'error', title: appTitle(), message: T('本地引擎没能启动', 'The local engine failed to start'),
       detail: String(e.message || e),
     }).then(() => app.quit());
     return;
@@ -496,8 +526,8 @@ async function boot() {
   if (!ready) {
     log('等待服务就绪超时');
     dialog.showMessageBox({
-      type: 'error', title: APP_TITLE, message: '本地引擎没有起来',
-      detail: `等了 40 多秒仍然连不上 ${BASE}。\n日志：${logPath}`,
+      type: 'error', title: appTitle(), message: T('本地引擎没有起来', 'The local engine did not start'),
+      detail: T(`等了 40 多秒仍然连不上 ${BASE}。\n日志：${logPath}`, `Still cannot reach ${BASE} after more than 40 seconds.\nLog: ${logPath}`),
     }).then(() => { isShuttingDown = true; app.quit(); });
     return;
   }

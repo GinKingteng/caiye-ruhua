@@ -17,6 +17,8 @@
   var MISSING_LABEL = { 'render-timeout': '截图渲染超时', 'render-failed': '截图渲染失败', 'no-render': '没有可渲染的页面', 'out-of-range': '问题位置超出页面范围' };
   var INPUT_KIND = { 'rp': 'Axure .rp', 'html-zip': 'HTML 包（.zip）', 'html-single': '单页 HTML', 'spec': '设计规范文档', 'html-folder': 'HTML 文件夹' };
 
+  function T(x) { return (window.t && typeof window.t === 'function') ? window.t(x) : x; }
+  function EN() { return ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US'; }
   var CS = {
     mode: 'checkup',
     step: 'prepare',
@@ -913,16 +915,16 @@
     return list.map(function (s) {
       var st = s.status || 'pending';
       var note = st === 'skipped' ? (skipReason(s.key, s.label) || '已跳过') : (texts[st] || st);
-      return '<li class="' + esc(st) + '"><span class="ck-st-ico">' + (icons[st] || '') + '</span><span class="ck-st-label">' + esc(s.label || s.key || '') + '</span><span class="ck-st-state">' + esc(note) + '</span></li>';
+      return '<li class="' + esc(st) + '"><span class="ck-st-ico">' + (icons[st] || '') + '</span><span class="ck-st-label">' + esc(T(s.label || s.key || '')) + '</span><span class="ck-st-state">' + esc(note) + '</span></li>';
     }).join('');
   }
   function detailText() {
     var r = CS.running || {};
     if (r.canceled) return '已取消';
-    if (r.failed) return r.error || '任务失败';
-    if (r.detail) return r.detail;
+    if (r.failed) return T(r.error || '任务失败');
+    if (r.detail) return T(r.detail);
     var cur = arr(r.stages).filter(function (s) { return s.status === 'current'; })[0];
-    return cur ? '正在' + (cur.label || cur.key || '处理') + '…' : '等待进度…';
+    return cur ? T('正在' + (cur.label || cur.key || '处理') + '…') : T('等待进度…');
   }
   function runNote() {
     var r = CS.running || {};
@@ -1119,7 +1121,8 @@
     if (CS.mode === 'spec') {
       return top + '<div class="ck-res-main"><section class="ck-col-right" id="ckRight">' + specRightHtml() + '</section></div>';
     }
-    return top + '<div class="ck-res-main"><aside class="ck-col-left" id="ckLeft">' + leftHtml() + '</aside><section class="ck-col-right" id="ckRight">' + checkupRightHtml() + '</section></div>';
+    var _note = EN() ? '<div class="ck-res-lang-note" style="margin:0 18px 10px;padding:8px 12px;border-radius:8px;background:rgba(127,127,127,.10);font-size:12px;line-height:1.6;color:var(--mute,#6b7280)">Note: issue titles, rule explanations, and the exported report content are generated in Simplified Chinese; the application interface is in English.</div>' : '';
+    return top + _note + '<div class="ck-res-main"><aside class="ck-col-left" id="ckLeft">' + leftHtml() + '</aside><section class="ck-col-right" id="ckRight">' + checkupRightHtml() + '</section></div>';
   }
   function resultTopHtml() {
     var ck = CS.result || {}, v = CS.view || {}, s = v.summary || {};
@@ -1272,6 +1275,7 @@
   function listCountText() {
     var all = arr(CS.view && CS.view.issues).length;
     var list = filteredIssues().length;
+    if (EN()) return list === all ? (all + (all === 1 ? ' item' : ' items')) : (list + ' / ' + all + ' items');
     return list === all ? (all + ' 条') : (list + ' / ' + all + ' 条');
   }
   function filtersHtml() {
@@ -1305,7 +1309,7 @@
     var st = issueStatus(it), sev = it.severity || 'medium';
     return '<div class="ck-issue' + (it.id === CS.activeIssueId ? ' on' : '') + (st === 'ignored' || st === 'false-positive' ? ' ignored' : '') + '" data-issue="' + esc(it.id || '') + '">'
       + '<span class="ck-badge ' + esc(sev) + '">' + esc(SEV[sev] || sev) + '</span>'
-      + '<div class="ck-issue-main"><div class="ck-issue-title">' + esc(it.title || it.ruleId || '未命名问题') + '</div>'
+      + '<div class="ck-issue-main"><div class="ck-issue-title" data-no-i18n>' + esc(it.title || it.ruleId || '未命名问题') + '</div>'
       + '<div class="ck-issue-meta"><span>' + esc(pageLabel(it)) + '</span><span class="ck-rule-id">' + esc(it.ruleId || '') + '</span>'
       + (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : '')
       + '</div></div><span class="ck-dot ' + esc(st) + '" title="' + esc(STATUS[st] || st) + '"></span></div>';
@@ -1540,7 +1544,7 @@
     if (!fileExists('report.html')) {
       return '<div class="ck-empty"><b>报告文件未生成</b>当前任务没有可预览的 report.html（可能产物被清理）。<br><button class="ck-btn sm" data-act="open-export">重新导出</button></div>';
     }
-    return '<div class="ck-frame-wrap"><div class="ck-frame-bar"><button class="ck-btn sm" data-act="open-external" data-target="report">打开报告</button><button class="ck-btn sm" data-act="open-external" data-target="dir">打开目录</button><span class="ck-muted">report.html' + (CS.dirName ? ' · ' + esc(CS.dirName) : '') + '</span></div>'
+    return '<div class="ck-frame-wrap">' + (EN() ? '<div class="ck-muted" style="margin:4px 0 8px">The report content is generated in the source language and is not machine-translated; the app interface is shown in English.</div>' : '') + '<div class="ck-frame-bar"><button class="ck-btn sm" data-act="open-external" data-target="report">打开报告</button><button class="ck-btn sm" data-act="open-external" data-target="dir">打开目录</button><span class="ck-muted">report.html' + (CS.dirName ? ' · ' + esc(CS.dirName) : '') + '</span></div>'
       + '<iframe class="ck-frame" sandbox="" src="' + esc(artifactUrl('report.html')) + '" title="检查报告预览"></iframe></div>';
   }
   function specItemHtml(it, isManual) {

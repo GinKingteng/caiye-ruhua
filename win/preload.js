@@ -2,6 +2,7 @@
 // 页面里只认两条消息：
 //   window.webkit.messageHandlers.pickDir.postMessage('')      → 弹目录选择器
 //   window.webkit.messageHandlers.taskState.postMessage({running:n}) → 告诉外壳还有几个任务在转
+//   window.webkit.messageHandlers.langChanged.postMessage('en-US'|'zh-CN') → 界面语言变化时同步原生菜单
 'use strict';
 
 const { ipcRenderer } = require('electron');
@@ -9,6 +10,9 @@ const { ipcRenderer } = require('electron');
 const handlers = {
   pickDir: {
     postMessage: () => ipcRenderer.send('shell:pick-dir'),
+  },
+  langChanged: {
+    postMessage: (payload) => ipcRenderer.send('shell:lang-changed', String(payload || '')),
   },
   taskState: {
     postMessage: (payload) => {
