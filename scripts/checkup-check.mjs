@@ -142,8 +142,8 @@ function runUnitTests() {
   });
   if (r.error) { fail('单元测试', r.error.message); return; }
   const all = String((r.stdout || '') + '\n' + (r.stderr || '')).trim().split('\n');
-  const failLines = all.filter(l => /not ok|# Subtest|AssertionError|Error:|expected|actual/.test(l)).slice(-30);
-  const tail = (failLines.length ? failLines : all.slice(-40)).join('\n');
+  const failLines = all.filter(l => /not ok|✖|AssertionError|Error:|error:|expected|actual|失败|test\.mjs/.test(l) && !/# Subtest/.test(l)).slice(-60);
+  const tail = (failLines.length ? failLines : all.slice(-60)).join('\n');
   if (r.status === 0 && !r.signal) pass('单元测试', `${files.length} 个文件`);
   else fail('单元测试', `退出码 ${r.status}${r.signal ? ' signal ' + r.signal : ''}\n${tail}`);
 }
