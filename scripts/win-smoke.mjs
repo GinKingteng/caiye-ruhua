@@ -360,12 +360,12 @@ async function checkupStartRun(base) {
   let last = '';
   let result = null;
   while (Date.now() < deadline) {
-    const r = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`);
+    const r = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`, { headers: checkupHeaders() });
     if (r.status === 200 && r.json && r.json.ok === true && r.json.checkup) { result = r.json; break; }
     if (r.status === 200 && r.json && r.json.ok === false) {
       throw new Error(`体检任务失败：${r.json.code || ''} ${r.json.error || ''} ${r.json.hint || ''}`);
     }
-    const p = await httpJson(`${base}/api/checkup/progress?id=${encodeURIComponent(id)}`);
+    const p = await httpJson(`${base}/api/checkup/progress?id=${encodeURIComponent(id)}`, { headers: checkupHeaders() });
     if (p.status === 200 && p.json && p.json.ok === true) {
       const pg = p.json;
       const stages = Array.isArray(pg.stages) ? pg.stages : [];
@@ -374,7 +374,7 @@ async function checkupStartRun(base) {
       if (pg.canceled) throw new Error(`体检任务被取消（${id}）`);
       if (pg.error) throw new Error(`体检任务错误（${id}）：${typeof pg.error === 'string' ? pg.error : JSON.stringify(pg.error)}`);
       if (pg.done || String(pg.status || '') === 'failed') {
-        const r2 = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`);
+        const r2 = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`, { headers: checkupHeaders() });
         if (r2.status === 200 && r2.json && r2.json.ok === true && r2.json.checkup) { result = r2.json; break; }
         if (r2.status === 200 && r2.json && r2.json.ok === false) {
           throw new Error(`体检任务失败：${r2.json.code || ''} ${r2.json.error || ''}`);
