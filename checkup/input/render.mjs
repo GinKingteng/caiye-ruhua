@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { launchChrome } from '../../vendor/zee-rp/studio/cdp.mjs';
 import { readZipEntries, stripSingleRoot } from '../safety/zip-read.mjs';
 import { pageAssetRel, safeStem } from '../report/crop.mjs';
+import { shellControlConfig, capturePageViaShell } from '../report/shell-bridge.mjs';
 
 function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -143,8 +144,20 @@ export async function renderIrPages(ir, opts = {}) {
         let h = Math.max(1, Number(dims && dims.h) || Number(page.height) || 900);
         h = Math.min(h, 8000);
         const scale = w > 2000 ? 2000 / w : 1;
-        const buf = await session.screenshot({ clip: { x: 0, y: 0, w, h, scale }, format: 'jpeg' });
-        writeFileSync(outPath, buf);
+        // Windows 外壳的体检窗口是隐藏 Electron 窗口，CDP captureScreenshot 可能不出图；
+        // 优先让外壳用 capturePage 截当前页，失败再退回 CDP（独立 Chrome / Mac 用后者）。
+        let shot = null;
+        if (shellControlConfig()) {
+          const r = await capturePageViaShell(outPath, { width: w, height: h, scale, quality: 85 });
+          if (r && r.ok) shot = { mode: 'shell' };
+          else if (r && r.error) log('shell screenshot failed', r.error);
+        }
+        if (!shot) {
+          try { await session.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); } catch {}
+          const buf = await session.screenshot({ clip: { x: 0, y: 0, w, h, scale }, format: 'jpeg', captureBeyondViewport: true });
+          writeFileSync(outPath, buf);
+          shot = { mode: 'cdp' };
+        }
         page.evidence = {
           screenshot: rel, screenshotError: h >= 8000 ? 'truncated' : null,
           scale, imageW: Math.round(w * scale), imageH: Math.round(h * scale),

@@ -4,6 +4,7 @@
  * 控制口协议（win/shell-checkup.js）：
  *   POST /set-out    { dir | outDir }              -> 200 { ok:true, outDir }
  *   POST /print-pdf  { htmlPath, outPath, pdfOptions? } -> 200 { ok:true, bytes, outPath }
+ *   POST /capture-page { outPath, width?, height?, scale?, quality? } -> 200 { ok:true, bytes, outPath }
  *
  * 环境变量：CAIYE_SHELL_CONTROL（http://127.0.0.1:<port>）、CAIYE_SHELL_TOKEN。
  * 约定：缺失环境变量、非回环地址、超时、HTTP 非 200、响应非 JSON/ok!==true 一律返回 false，绝不抛出。
@@ -14,6 +15,7 @@ import { URL } from 'node:url';
 
 const SET_OUT_TIMEOUT_MS = 10000;
 const PRINT_TIMEOUT_MS = 60000;
+const CAPTURE_TIMEOUT_MS = 30000;
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -160,7 +162,29 @@ export async function printPdfViaShell(htmlPath, outPdfPath, opts = {}) {
 }
 
 /**
+ * 通过外壳隐藏体检窗口捕获当前页面为 JPEG（POST /capture-page）。
+ * 缺环境变量/路径非法/超时/失败 → { ok:false }，不抛出。
+ */
+export async function capturePageViaShell(outJpgPath, opts = {}) {
+  try {
+    if (typeof outJpgPath !== 'string' || !outJpgPath || !path.isAbsolute(outJpgPath)) return { ok: false, error: 'out 路径非法' };
+    const override = opts && (opts.control || opts);
+    const cfg = shellControlConfig(override);
+    if (!cfg) return { ok: false, error: '未检测到外壳控制口' };
+    const payload = { outPath: outJpgPath, out: outJpgPath };
+    for (const k of ['width', 'height', 'scale', 'quality']) {
+      if (opts && opts[k] !== undefined) payload[k] = opts[k];
+    }
+    const timeoutMs = Number(opts && opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : CAPTURE_TIMEOUT_MS;
+    const r = await postJson(cfg, '/capture-page', payload, timeoutMs);
+    return r.ok ? { ok: true, json: r.json } : { ok: false, error: r.error || r.code || `HTTP ${r.status || 0}` };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+/**
  * 供调用方诊断：返回最近一次失败原因（仅当次调用内有效时可读）。
  * 简化版：不再额外发起请求；sync/print 返回 false 时调用方据环境变量与文件存在性给降级原因。
  */
-export default { syncShellOutDir, printPdfViaShell, shellBridgeAvailable, shellControlConfig };
+export default { syncShellOutDir, printPdfViaShell, capturePageViaShell, shellBridgeAvailable, shellControlConfig };

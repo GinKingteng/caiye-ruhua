@@ -6,7 +6,7 @@
  * 负责：
  *   1. 第二隐藏窗口 `caiye-checkup-worker`（独立 session partition `caiye-checkup`，
  *      阻断外联请求 / 拒绝权限申请 / 拒绝新窗口）；
- *   2. 本地控制口 HTTP 服务（127.0.0.1 随机端口 + 随机 token），只有三条路由：
+ *   2. 本地控制口 HTTP 服务（127.0.0.1 随机端口 + 随机 token），只有四条路由：
  *        GET  /health                     → { ok:true }
  *        POST /set-out   { dir }          → 校验绝对路径后设为 allowedOut（{ dir } 也接受）
  *        POST /print-pdf { htmlPath, outPath, ... } → 用隐藏窗口 loadFile + printToPDF 写 PDF
@@ -327,7 +327,7 @@ function createCheckupShell(opts = {}) {
     try {
       u = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
-      return sendJson(res, 400, { ok: false, code: 'E_PATH', error: '请求地址不合法', hint: '只支持 /health、/set-out、/print-pdf' });
+      return sendJson(res, 400, { ok: false, code: 'E_PATH', error: '请求地址不合法', hint: '只支持 /health、/set-out、/print-pdf、/capture-page' });
     }
     const pathname = u.pathname;
     if (pathname === '/health') {
@@ -335,8 +335,8 @@ function createCheckupShell(opts = {}) {
       res.setHeader('allow', 'GET');
       return sendJson(res, 405, { ok: false, error: '方法不允许', hint: 'GET /health' });
     }
-    if (pathname !== '/set-out' && pathname !== '/print-pdf') {
-      return sendJson(res, 404, { ok: false, error: '没有这个控制口路由', hint: '只支持 /health、/set-out、/print-pdf' });
+    if (pathname !== '/set-out' && pathname !== '/print-pdf' && pathname !== '/capture-page') {
+      return sendJson(res, 404, { ok: false, error: '没有这个控制口路由', hint: '只支持 /health、/set-out、/print-pdf、/capture-page' });
     }
     if (req.method !== 'POST') {
       res.setHeader('allow', 'POST');
@@ -356,7 +356,71 @@ function createCheckupShell(opts = {}) {
       });
       return;
     }
+    if (pathname === '/capture-page') {
+      handleCapturePage(req, res);
+      return;
+    }
     handlePrintPdf(req, res);
+  }
+
+  async function handleCapturePage(req, res) {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (e) {
+      return sendJson(res, e.status || 400, { ok: false, code: 'E_PATH', error: String(e.message || '请求体不合法'), hint: '请检查控制口请求' });
+    }
+    const outRaw = body.outPath !== undefined ? body.outPath : body.out;
+    if (typeof outRaw !== 'string' || !outRaw) {
+      return sendJson(res, 400, { ok: false, code: 'E_PATH', error: '缺少 out 路径', hint: '需要 outPath（绝对路径）' });
+    }
+    if (!p.isAbsolute(outRaw)) {
+      return sendJson(res, 400, { ok: false, code: 'E_PATH', error: '文件路径不合法：必须是绝对路径', hint: '只接受绝对路径' });
+    }
+    const outAbs = p.resolve(outRaw);
+    if (!allowedOut) {
+      return sendJson(res, 403, { ok: false, code: 'E_OUT_UNSET', error: '输出目录尚未同步', hint: '外壳尚未同步输出目录（请先由服务端 POST /set-out）' });
+    }
+    if (!insidePath(allowedOut, outAbs, p)) {
+      return sendJson(res, 403, { ok: false, code: 'E_OUT_NOT_ALLOWED', error: '路径不在允许的输出目录内', hint: '只允许写入已同步输出目录内的文件' });
+    }
+    const w = workerWindow;
+    if (!w || !w.webContents || (typeof w.isDestroyed === 'function' && w.isDestroyed())) {
+      return sendJson(res, 500, { ok: false, code: 'E_CAPTURE_FAILED', error: '体检窗口不可用', hint: '请重试或只看 HTML/Word 导出' });
+    }
+    const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
+    const width = Math.max(1, Math.min(8000, Math.round(num(body.width, 1440))));
+    const height = Math.max(1, Math.min(8000, Math.round(num(body.height, 900))));
+    const scale = Math.max(0.05, Math.min(1, num(body.scale, 1)));
+    const quality = Math.max(30, Math.min(95, Math.round(num(body.quality, 85))));
+    let orig = null;
+    try {
+      try {
+        const b = w.getContentBounds();
+        if (b && b.width > 0 && b.height > 0) orig = { width: b.width, height: b.height };
+      } catch {}
+      try { w.setContentSize(width, height); } catch {}
+      await new Promise(r => setTimeout(r, 150));
+      const img = await withTimeout(w.webContents.capturePage(), 20000, '页面截图超时');
+      if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) {
+        throw new Error('capturePage 返回空图');
+      }
+      const outImg = scale < 0.999 ? img.resize({ width: Math.max(1, Math.round(width * scale)) }) : img;
+      const buf = outImg.toJPEG(quality);
+      if (!buf || !buf.length) throw new Error('截图数据为空');
+      const dir = p.dirname(outAbs);
+      if (fs.mkdirSync) fs.mkdirSync(dir, { recursive: true });
+      const tmp = outAbs + '.tmp';
+      fs.writeFileSync(tmp, buf);
+      try { fs.renameSync(tmp, outAbs); } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+      return sendJson(res, 200, { ok: true, bytes: buf.length, outPath: outAbs, width: Math.round(width * scale), height: Math.round(height * scale) });
+    } catch (e) {
+      const msg = String(e && e.message || e);
+      log('[checkup-shell] capture-page 失败', msg);
+      return sendJson(res, 500, { ok: false, code: 'E_CAPTURE_FAILED', error: `页面截图失败：${msg}`, hint: '可重试或仅用 HTML/Word 导出' });
+    } finally {
+      if (orig) { try { w.setContentSize(orig.width, orig.height); } catch {} }
+    }
   }
 
   async function ready() {
@@ -365,10 +429,12 @@ function createCheckupShell(opts = {}) {
       if (stopping) throw new Error('体检外壳已停止');
       workerWindow = new BrowserWindow({
         show: false,
+        paintWhenInitiallyHidden: true,
         width: 1440,
         height: 900,
         title: MARK_TITLE,
         webPreferences: {
+          paintWhenInitiallyHidden: true,
           backgroundThrottling: false,
           nodeIntegration: false,
           contextIsolation: true,
