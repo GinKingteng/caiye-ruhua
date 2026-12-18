@@ -18,8 +18,8 @@ function issue(over = {}) {
 test('formatTime / durationText / 标签函数', () => {
   assert.equal(formatTime(null), '—');
   assert.equal(formatTime(''), '—');
-  assert.equal(formatTime('2026-12-19T09:05:00+08:00'), '2026-12-19 09:05');
-  assert.equal(formatTime('2026-12-19T09:05:07+08:00', { seconds: true }), '2026-12-19 09:05:07');
+  assert.equal(formatTime('2026-12-19T09:05:00'), '2026-12-19 09:05');
+  assert.equal(formatTime('2026-12-19T09:05:07', { seconds: true }), '2026-12-19 09:05:07');
   assert.equal(formatTime('not-a-date'), 'not-a-date');
   assert.equal(formatTime(new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02 03:04');
   assert.equal(durationText(420), '420ms');
@@ -66,7 +66,7 @@ test('buildReportModel：标题、meta、source、summary、排序与状态分�
     schema: 'caiye/checkup-report/1', mode: 'checkup',
     tool: { name: '裁页入画', version: '2.0.0', rulesVersion: '2026.12.1' },
     input: { kind: 'url', fileName: 'https://example.com/order', size: 1234 },
-    generatedAt: '2026-12-19T00:10:00+08:00', createdAt: '2026-12-19T00:00:00+08:00', elapsedMs: 4200,
+    generatedAt: '2026-12-19T00:10:00', createdAt: '2026-12-19T00:00:00', elapsedMs: 4200,
     pages: [{ id: 'home', name: '订单首页' }],
     irSummary: { pageCount: 2, widgetCount: 12 },
     issues: [
@@ -80,7 +80,7 @@ test('buildReportModel：标题、meta、source、summary、排序与状态分�
   const model = buildReportModel(checkup, { assets: null, now: new Date(2026, 11, 19, 0, 10, 0) });
   assert.equal(model.title, '「https://example.com/order」原型体检报告');
   assert.equal(model.meta.kind, 'report');
-  assert.equal(model.meta.checkedAt, '2026-12-19T00:10:00+08:00');
+  assert.equal(model.meta.checkedAt, '2026-12-19T00:10:00');
   assert.equal(model.meta.checkedAtText, '2026-12-19 00:10');
   assert.equal(model.meta.generatedAtText, '2026-12-19 00:10');
   assert.equal(model.meta.elapsedText, '4.2s');
