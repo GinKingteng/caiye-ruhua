@@ -104,6 +104,20 @@ jobs:
             Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # 体检（T20）：单元测试 + 隔离实例 API/样本/越界路径断言；--require-browser 要求真实浏览器跑通
+      - name: Checkup tests
+        shell: pwsh
+        env:
+          ZEE_PYTHON: python
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          PORT: '24587'
+          PROTO_OUT: ${{ runner.temp }}\checkup-out
+          PROTO_DATA: ${{ runner.temp }}\checkup-data
+          PROTO_API_TOKEN: ci-checkup-token
+        run: |
+          node scripts/checkup-check.mjs --require-browser
+          if ($LASTEXITCODE -ne 0) { throw "checkup-check 失败（退出码 $LASTEXITCODE）" }
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -147,14 +161,15 @@ jobs:
           if (-not (Test-Path (Join-Path $py 'python.exe'))) { throw "不是 CPython 安装目录: $py" }
           "PY_PREFIX=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Assemble runtime resources
-        shell: pwsh
-        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX"
-
-      # 冒烟要用外壳里的 Chromium，所以先装 win/ 的依赖
+      # 冒烟要用外壳里的 Chromium，所以先装 win/ 的依赖；
+      # 放在 Assemble 之前，pack-win 的 asar 白名单校验才能解析到 @electron/asar
       - name: Install shell deps
         working-directory: win
         run: npm install --no-audit --no-fund
+
+      - name: Assemble runtime resources
+        shell: pwsh
+        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX"
 
       # 关键一步：用「包里那份」python + 外壳自带的 Chromium 真转一页。
       # runner 自己的 python 能跑不代表打进去的能跑（site-packages/路径/编码都可能不一样）。
@@ -263,6 +278,11 @@ jobs:
           foreach ($p in @(
             'resources/server/server.mjs',
             'resources/server/vendor/zee-rp/scripts/proto.py',
+            'resources/server/checkup/http.mjs',
+            'resources/server/checkup/run-checkup.mjs',
+            'resources/server/scripts/checkup-image.py',
+            'resources/server/scripts/checkup-pdf.py',
+            'resources/server/vendor/pypdf/pypdf/__init__.py',
             'resources/pyenv/python/python.exe',
             'resources/pyenv/python/Lib/site-packages/PIL'
           )) {
@@ -270,7 +290,23 @@ jobs:
           }
           # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
           if (Test-Path (Join-Path $base 'resources/chrome')) { throw '包里还带着 chrome 目录' }
+          # 体检测试不发布（体积门禁 D21）
+          if (Test-Path (Join-Path $base 'resources/server/checkup/tests')) { throw '包里不该带 checkup/tests' }
           Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
+
+      - name: Verify app.asar whitelist
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $asar = Join-Path $base 'resources/app.asar'
+          if (-not (Test-Path $asar)) { throw "包里没有 app.asar: $asar" }
+          node scripts/pack-win.mjs --verify-asar $asar
+          if ($LASTEXITCODE -ne 0) { throw "app.asar 白名单校验失败" }
 
       # 解压后的真实包做一次运行级冒烟：用包里的 resources/server 起服务（Electron 外壳替身提供 Chromium），
       # /api/health → 最小 HTML 转换（rpVersion=11，含 1 标题 + 1 输入框 + 1 表格）→ 产物 >1KB → rp-read 结构三零。
@@ -325,12 +361,30 @@ jobs:
               throw '外壳（Electron）没起来'
             }
             $env:CAIYE_CDP_ENDPOINT = 'http://127.0.0.1:9334'
+            # 解析 ci-electron-host.js stdout 的 CAIYE_SHELL_READY 行 → 控制口地址与令牌
+            $shellReady = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              $hit = Select-String -Path $shellLog -Pattern '^CAIYE_SHELL_READY (.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
+              if ($hit) {
+                try { $shellReady = $hit.Matches[0].Groups[1].Value | ConvertFrom-Json } catch { $shellReady = $null }
+                if ($shellReady -and $shellReady.controlUrl -and $shellReady.token) { break }
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $shellReady -or -not $shellReady.controlUrl -or -not $shellReady.token) {
+              Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+              Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+              throw '外壳没有输出 CAIYE_SHELL_READY 行'
+            }
+            $env:CAIYE_SHELL_CONTROL = $shellReady.controlUrl
+            $env:CAIYE_SHELL_TOKEN = $shellReady.token
+            Write-Host "shell control: $($env:CAIYE_SHELL_CONTROL)"
             $outDir = Join-Path $env:RUNNER_TEMP 'winsmoke-out'
             $dataDir = Join-Path $env:RUNNER_TEMP 'winsmoke-data'
             if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
             if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
             node scripts/win-smoke.mjs --server-dir "$serverDir" --port 7792 --token $env:PROTO_API_TOKEN `
-              --out $outDir --data $dataDir
+              --out $outDir --data $dataDir --checkup-shell
             if ($LASTEXITCODE -ne 0) { throw "win-smoke 失败（退出码 $LASTEXITCODE）" }
           } finally {
             if ($shellProc) { Stop-Process -Id $shellProc.Id -Force -ErrorAction SilentlyContinue }

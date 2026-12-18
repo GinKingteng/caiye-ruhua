@@ -7,13 +7,15 @@ DEV="/tmp/cyrh-dev.app"
 LIVE="/Applications/裁页入画.app"
 NODE="$DEV/Contents/Resources/bin/node"
 VER="${1:?用法: scripts/release.sh 1.2.0}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$DEV/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$DEV/Contents/Info.plist" 2>/dev/null || true
 
 echo "== 1/5 同步源码到开发实例 =="
 # 单文件同步不需要 --delete（对目录用 --delete 会误删开发实例里的产物与配置）
 rsync -a "$HERE/server.mjs" "$DEV/Contents/Resources/server/"
 rsync -a "$HERE/public/" "$DEV/Contents/Resources/server/public/"
 rsync -a "$HERE/vendor/" "$DEV/Contents/Resources/server/vendor/"
-rsync -a --exclude node_modules --exclude config.json --exclude history.json "$HERE/" "$DEV/Contents/Resources/server/" --exclude 'out' --exclude 'build' --exclude '.git' 2>/dev/null || true
+rsync -a --exclude node_modules --exclude config.json --exclude history.json "$HERE/" "$DEV/Contents/Resources/server/" --exclude 'out' --exclude 'build' --exclude '.git' --exclude 'checkup/tests' 2>/dev/null || true
 
 echo "== 2/5 重启开发实例（7799）=="
 lsof -ti :7799 | xargs kill -9 2>/dev/null || true
@@ -33,6 +35,11 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
 
+echo "== 4.2/5 原型体检回归 =="
+NODE="$NODE" "$NODE" "$HERE/scripts/checkup-size.mjs"
+NODE="$NODE" "$NODE" "$HERE/scripts/checkup-check.mjs"
+NODE="$NODE" "$NODE" "$HERE/scripts/checkup-ui-click.mjs" | tail -3
+
 echo "== 4.5/5 重编壳层（Swift）=="
 # 壳层二进制不会随源码同步自动更新：不重编会留下旧壳（曾出现旧壳探 /api/doctor 被令牌校验 401 → 卡在启动页）
 if [ -f "$HERE/mac/ProtoStudio.swift" ] && command -v swiftc >/dev/null 2>&1; then
@@ -47,7 +54,7 @@ pkill -9 -x ProtoStudio 2>/dev/null || true
 lsof -ti :7788 -sTCP:LISTEN 2>/dev/null | xargs -r kill -9 2>/dev/null || true
 sleep 1
 # 用户数据与安装产物不能被源码覆盖：config.json 含 API Key，history.json 是任务历史
-rsync -a --exclude 'config.json' --exclude 'history.json' --exclude 'out' --exclude 'node_modules' \
+rsync -a --exclude 'config.json' --exclude 'history.json' --exclude 'out' --exclude 'node_modules' --exclude 'checkup/tests' \
   "$DEV/Contents/Resources/server/" "$LIVE/Contents/Resources/server/"
 cp "$DEV/Contents/MacOS/ProtoStudio" "$LIVE/Contents/MacOS/ProtoStudio"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$LIVE/Contents/Info.plist"
@@ -63,4 +70,4 @@ echo "打包完成：$HOME/Documents/青藤原型/裁页入画-$VER.dmg"
 # 第 5 步开头 kill 了客户端，这里把它拉起来 —— 否则发版后用户点图标前，服务是停的
 open "$LIVE"
 sleep 5
-echo "客户端已启动：$(curl -s --max-time 5 http://127.0.0.1:7788/api/about | head -c 60)"
+echo "客户端已启动：$(curl -s --max-time 5 http://127.0.0.1:7788/api/health | head -c 80)"

@@ -14,6 +14,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createCheckupShell } = require('./shell-checkup.js');
 
 const PORT = Number(process.env.PORT || 7788);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -61,6 +62,8 @@ function resolveServerDir() {
 // 所以外壳预先开好一个隐藏窗口，server 连过来复用这一页。
 let workerWin = null;
 let cdpEndpoint = '';
+// 体检专用隐藏窗口 + 控制口（/set-out、/print-pdf），见 win/shell-checkup.js
+let checkupShell = null;
 
 async function startWorkerWindow() {
   workerWin = new BrowserWindow({
@@ -128,6 +131,10 @@ function startServer() {
       CAIYE_CDP_ENDPOINT: cdpEndpoint,
       // Windows 没有 Info.plist：把外壳版本传给 server，关于页/检查更新才能显示真实版本
       CAIYE_VERSION: app.getVersion(),
+      // 体检 PDF 由外壳隐藏窗口打印：控制口地址 + 一次性令牌（就绪时才传）
+      ...(checkupShell && checkupShell.controlUrl
+        ? { CAIYE_SHELL_CONTROL: checkupShell.controlUrl, CAIYE_SHELL_TOKEN: checkupShell.token }
+        : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -173,6 +180,13 @@ function startServer() {
       }
     }, 1200);
   });
+}
+
+function stopCheckupShell() {
+  const s = checkupShell;
+  checkupShell = null;
+  if (!s) return;
+  try { s.stop().catch(() => {}); } catch {}
 }
 
 function stopServer() {
@@ -440,6 +454,20 @@ async function boot() {
     log('转换窗口没起来', String(e));
   }
 
+  // 体检专用隐藏窗口与控制口：失败不阻塞启动，server 会自动降级（仅 HTML/Word，PDF 记 PDF_FAILED）
+  try {
+    checkupShell = createCheckupShell({
+      BrowserWindow, app, ipcMain, fs, path,
+      outDir: process.env.PROTO_OUT,
+      log,
+    });
+    const info = await checkupShell.ready();
+    log('体检窗口就绪', info && info.controlUrl ? info.controlUrl : '');
+  } catch (e) {
+    log('体检窗口没起来（PDF 导出将降级）', String(e && e.message || e));
+    stopCheckupShell();
+  }
+
   // 端口被占时 server 会直接 exit 1（这样设计是为了避免两个实例抢同一个后端），
   // 但用户只会看到「引擎没起来」。先探一次，给一句人话。
   if (await portInUse(PORT)) {
@@ -492,12 +520,14 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('window-all-closed', () => {
     isShuttingDown = true;
+    stopCheckupShell();
     stopServer();
     app.quit();
   });
 
   app.on('before-quit', () => {
     isShuttingDown = true;
+    stopCheckupShell();
     stopServer();
   });
 }

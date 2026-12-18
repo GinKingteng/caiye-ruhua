@@ -17,12 +17,30 @@
  *   node scripts/win-smoke.mjs --server-dir <含 server.mjs 的目录> [--port 7792]
  *        [--token <X-Caiye-Token>] [--out <PROTO_OUT>] [--data <PROTO_DATA>]
  *        [--rp-read <rp-read.mjs>] [--wait-ms 90000] [--import-timeout-ms 150000]
+ *        [--checkup-shell] [--fixture <体检样本 html>] [--electron <electron 可执行文件>]
+ *
+ * --checkup-shell：体检外壳链路（需要外部先起 ci-electron-host.js 并写入
+ *   CAIYE_SHELL_CONTROL / CAIYE_SHELL_TOKEN，同时 CAIYE_CDP_ENDPOINT 指向外壳）：
+ *   ① CDP 里存在 caiye-checkup-worker 与 caiye-worker 两个页面目标；
+ *   ② 控制口 /set-out 同步 OUT，越界 /print-pdf 返回 403 E_OUT_NOT_ALLOWED；
+ *   ③ 跑一次体检：OUT/体检/<dirName>/assets/pages/*.jpg 存在，页面目标仍只有原有窗口；
+ *   ④ 第二次体检复用同一 caiye-checkup-worker 目标（缓存命中）；
+ *   ⑤ /api/checkup/export 产出 html/docx/pdf，pdf 文件头 %PDF-；
+ *   ⑥ 另起干净 Electron 子进程（无 CAIYE_SHELL_*、无 PROTO_OUT）：/print-pdf → 403 E_OUT_UNSET；
+ *   ⑦ 另起隔离 server（无 CAIYE_SHELL_*，有 CDP）：export 降级为 html+docx，告警含
+ *      PDF_FAILED 或 NO_PRINT_BRIDGE，files.pdf 为空；
+ *   ⑧ 结束前 caiye-worker 目标仍存活且 url 未变。
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync, readdirSync, rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
+import { randomBytes } from 'node:crypto';
 
 function arg(name, fallback = '') {
   const i = process.argv.indexOf('--' + name);
@@ -40,6 +58,10 @@ const WAIT_MS = Number(arg('wait-ms', '90000'));
 const IMPORT_TIMEOUT_MS = Number(arg('import-timeout-ms', '150000'));
 const RP_READ = resolve(arg('rp-read', join(SERVER_DIR, 'vendor', 'zee-rp', 'scripts', 'rp-read.mjs')));
 const BASE = `http://127.0.0.1:${PORT}`;
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CHECKUP_SHELL = process.argv.includes('--checkup-shell');
+const CHECKUP_FIXTURE = resolve(arg('fixture', join(REPO_ROOT, 'checkup', 'tests', 'fixtures', 'checkup', 'page.html')));
+const CHECKUP_TIMEOUT_MS = Number(arg('checkup-timeout-ms', '240000'));
 
 // 1 个标题 + 1 个输入框 + 1 个表格。输入框会让 Axure 11 产物按既有规则降级为 9
 // （11 格式不支持原生表单控件），脚本会显式检查降级提示，不把它当静默失败。
@@ -84,6 +106,16 @@ async function main() {
 
   if (!existsSync(join(SERVER_DIR, 'server.mjs'))) throw new Error(`serverDir 里没有 server.mjs：${SERVER_DIR}`);
   if (!existsSync(RP_READ)) throw new Error(`找不到 rp-read.mjs：${RP_READ}`);
+  if (CHECKUP_SHELL) {
+    const missing = [];
+    if (!process.env.CAIYE_SHELL_CONTROL) missing.push('CAIYE_SHELL_CONTROL');
+    if (!process.env.CAIYE_SHELL_TOKEN) missing.push('CAIYE_SHELL_TOKEN');
+    if (!process.env.CAIYE_CDP_ENDPOINT) missing.push('CAIYE_CDP_ENDPOINT');
+    if (missing.length) {
+      throw new Error(`--checkup-shell 缺少环境变量：${missing.join(', ')}（需先运行 ci-electron-host.js 并解析 stdout 的 CAIYE_SHELL_READY 行）`);
+    }
+    if (!existsSync(CHECKUP_FIXTURE)) throw new Error(`找不到体检样本 HTML：${CHECKUP_FIXTURE}`);
+  }
   // rp-read.mjs 用 `process.argv[1] === fileURLToPath(import.meta.url)` 判断是否为入口。
   // 在 macOS 上 /tmp 是到 /private/tmp 的符号链接，传未规范化的绝对路径会让它静默不执行（输出空、退出码 0）；
   // Windows 的 RUNNER_TEMP 也可能带短路径/联接，统一 realpath 后再传，避免假绿。
@@ -203,10 +235,411 @@ async function main() {
       throw new Error(`文件版本 RP${rp.version} 与 rpVersionUsed=${used} 不一致`);
     }
 
+    if (CHECKUP_SHELL) await runCheckupShellChecks();
+
     console.log('[winsmoke] PASS');
   } finally {
     killServer();
   }
+}
+
+// ================= 体检外壳链路（--checkup-shell） =================
+// 真实外壳（win/main.js）与 CI 替身（scripts/ci-electron-host.js）都复用 win/shell-checkup.js：
+// 第二隐藏窗口 caiye-checkup-worker + 控制口（/set-out、/print-pdf）。这里逐条验证交接时的假设：
+// 不另开窗口、越界拒绝、OUT 同步、导出 PDF、未同步 OUT 拒绝、缺外壳降级。
+
+function assertCond(cond, msg) { if (!cond) throw new Error(msg); }
+
+const checkupHeaders = () => ({ 'Content-Type': 'application/json', 'X-Caiye-Token': TOKEN });
+
+async function httpJson(url, opts = {}) {
+  const r = await fetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(30000) });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* 下面按 text 报错 */ }
+  return { status: r.status, json, text };
+}
+
+async function cdpTargets() {
+  const ep = String(process.env.CAIYE_CDP_ENDPOINT || '').replace(/\/+$/, '');
+  if (!ep) throw new Error('缺少 CAIYE_CDP_ENDPOINT');
+  const r = await httpJson(`${ep}/json/list`);
+  if (r.status !== 200 || !Array.isArray(r.json)) {
+    throw new Error(`CDP /json/list 失败：HTTP ${r.status} ${r.text.slice(0, 200)}`);
+  }
+  return r.json.map((t) => ({
+    id: String(t.id || ''), type: String(t.type || ''), title: String(t.title || ''), url: String(t.url || ''),
+  }));
+}
+function pageIds(targets) { return new Set(targets.filter((t) => t.type === 'page').map((t) => t.id)); }
+
+async function controlPost(controlUrl, token, route, body, timeoutMs = 60000) {
+  return await httpJson(`${String(controlUrl).replace(/\/+$/, '')}${route}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': token },
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+function exportNames(files) {
+  const out = { html: '', docx: '', pdf: '' };
+  if (!files) return out;
+  if (typeof files === 'string') {
+    if (/\.html?$/i.test(files)) out.html = files;
+    if (/\.docx$/i.test(files)) out.docx = files;
+    if (/\.pdf$/i.test(files)) out.pdf = files;
+    return out;
+  }
+  if (Array.isArray(files)) {
+    const names = files.map((x) => (typeof x === 'string' ? x : x && x.name)).filter(Boolean);
+    out.html = names.find((n) => /\.html?$/i.test(n)) || '';
+    out.docx = names.find((n) => /\.docx$/i.test(n)) || '';
+    out.pdf = names.find((n) => /\.pdf$/i.test(n)) || '';
+    return out;
+  }
+  if (typeof files === 'object') {
+    for (const k of ['html', 'docx', 'pdf']) {
+      const v = files[k];
+      if (typeof v === 'string' && v) out[k] = v;
+      else if (v && typeof v === 'object' && typeof v.name === 'string') out[k] = v.name;
+    }
+  }
+  return out;
+}
+
+function dirNameOf(result) {
+  const r = result || {};
+  return String(r.dirName || (r.checkup && (r.checkup.dirName || r.checkup.id)) || '').trim();
+}
+function taskDirOf(result) {
+  if (result && result.dir) return String(result.dir);
+  return join(OUT_DIR, '体检', dirNameOf(result));
+}
+
+async function checkupUpload(base, name) {
+  const data = readFileSync(CHECKUP_FIXTURE);
+  const r = await httpJson(`${base}/api/checkup/upload?kind=prototype&name=${encodeURIComponent(name)}&shape=file`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Caiye-Token': TOKEN },
+    body: data,
+    signal: AbortSignal.timeout(60000),
+  });
+  if (r.status !== 200 || !r.json || r.json.ok !== true || !r.json.uploadId) {
+    throw new Error(`体检 upload 失败：HTTP ${r.status} ${(r.json && (r.json.error || r.json.code)) || r.text.slice(0, 300)}`);
+  }
+  return r.json.uploadId;
+}
+
+async function checkupStartRun(base) {
+  const uploadId = await checkupUpload(base, basename(CHECKUP_FIXTURE));
+  const v = await httpJson(`${base}/api/checkup/validate`, {
+    method: 'POST', headers: checkupHeaders(),
+    body: JSON.stringify({ prototypeUploadId: uploadId, specUploadId: null, mode: 'standard' }),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (v.status !== 200 || !v.json || v.json.ok !== true) {
+    throw new Error(`体检 validate 失败：HTTP ${v.status} ${(v.json && (v.json.error || v.json.code)) || v.text.slice(0, 300)}`);
+  }
+  const jobId = 'chk_' + randomBytes(8).toString('hex');
+  const st = await httpJson(`${base}/api/checkup/start`, {
+    method: 'POST', headers: checkupHeaders(),
+    body: JSON.stringify({
+      jobId, mode: 'standard', prototypeUploadId: uploadId, specUploadId: null,
+      ai: { semantic: false, specEnhance: false },
+      exports: ['html', 'docx', 'pdf'], specDoc: false,
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (st.status !== 200 || !st.json || st.json.ok !== true) {
+    throw new Error(`体检 start 失败：HTTP ${st.status} ${(st.json && (st.json.error || st.json.code)) || st.text.slice(0, 300)}`);
+  }
+  const id = String(st.json.jobId || st.json.id || jobId);
+
+  const deadline = Date.now() + CHECKUP_TIMEOUT_MS;
+  let last = '';
+  let result = null;
+  while (Date.now() < deadline) {
+    const r = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`);
+    if (r.status === 200 && r.json && r.json.ok === true && r.json.checkup) { result = r.json; break; }
+    if (r.status === 200 && r.json && r.json.ok === false) {
+      throw new Error(`体检任务失败：${r.json.code || ''} ${r.json.error || ''} ${r.json.hint || ''}`);
+    }
+    const p = await httpJson(`${base}/api/checkup/progress?id=${encodeURIComponent(id)}`);
+    if (p.status === 200 && p.json && p.json.ok === true) {
+      const pg = p.json;
+      const stages = Array.isArray(pg.stages) ? pg.stages : [];
+      const cur = `${pg.step ?? ''}/${pg.total ?? ''} ${stages.map((s) => `${s.key}:${s.status}`).join(' ')}${pg.detail ? ' (' + pg.detail + ')' : ''}`;
+      if (cur !== last) { last = cur; console.log(`[winsmoke] 体检进度[${id}]：${cur}`); }
+      if (pg.canceled) throw new Error(`体检任务被取消（${id}）`);
+      if (pg.error) throw new Error(`体检任务错误（${id}）：${typeof pg.error === 'string' ? pg.error : JSON.stringify(pg.error)}`);
+      if (pg.done || String(pg.status || '') === 'failed') {
+        const r2 = await httpJson(`${base}/api/checkup/result?id=${encodeURIComponent(id)}`);
+        if (r2.status === 200 && r2.json && r2.json.ok === true && r2.json.checkup) { result = r2.json; break; }
+        if (r2.status === 200 && r2.json && r2.json.ok === false) {
+          throw new Error(`体检任务失败：${r2.json.code || ''} ${r2.json.error || ''}`);
+        }
+        throw new Error(`体检任务已结束但 result 不可用（HTTP ${r2.status} ${r2.text.slice(0, 200)}）`);
+      }
+    } else if (p.status === 200 && p.json && p.json.ok === false) {
+      throw new Error(`体检 progress 失败：HTTP ${p.status} ${p.text.slice(0, 200)}`);
+    }
+    await sleep(1000);
+  }
+  if (!result) throw new Error(`体检结果等待超时（${CHECKUP_TIMEOUT_MS}ms，任务 ${id}，最后进度：${last}）`);
+  return { id, uploadId, result };
+}
+
+async function checkupExport(base, id, formats = ['html', 'docx', 'pdf']) {
+  const r = await httpJson(`${base}/api/checkup/export`, {
+    method: 'POST', headers: checkupHeaders(),
+    body: JSON.stringify({ id, formats, specDoc: false }),
+    signal: AbortSignal.timeout(180000),
+  });
+  if (r.status !== 200 || !r.json || r.json.ok !== true) {
+    throw new Error(`体检 export 失败：HTTP ${r.status} ${(r.json && (r.json.error || r.json.code)) || r.text.slice(0, 300)}`);
+  }
+  return r.json;
+}
+
+function findElectron() {
+  const explicit = arg('electron', process.env.CAIYE_ELECTRON || '').trim();
+  if (explicit) return resolve(explicit);
+  const cand = join(REPO_ROOT, 'win', 'node_modules', '.bin', IS_WIN ? 'electron.cmd' : 'electron');
+  return existsSync(cand) ? cand : '';
+}
+
+// ⑥ 干净子进程：没有任何 CAIYE_SHELL_* / PROTO_OUT → /print-pdf 必须 403 E_OUT_UNSET
+async function checkEOutUnset() {
+  const electronBin = findElectron();
+  if (!electronBin) {
+    throw new Error('E_OUT_UNSET 用例需要 Electron：未找到 win/node_modules/.bin/electron（可用 --electron 或 CAIYE_ELECTRON 指定）');
+  }
+  const hostScript = join(REPO_ROOT, 'scripts', 'ci-electron-host.js');
+  if (!existsSync(hostScript)) throw new Error(`找不到 ${hostScript}`);
+  const userDataDir = mkdtempSync(join(tmpdir(), 'caiye-shell-userdata-'));
+  const env = { ...process.env };
+  delete env.CAIYE_SHELL_CONTROL;
+  delete env.CAIYE_SHELL_TOKEN;
+  delete env.PROTO_OUT;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electronBin, [hostScript, '--port', '0', '--user-data', userDataDir], {
+    cwd: REPO_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: IS_WIN,
+  });
+  let out = '';
+  let err = '';
+  let exited = false;
+  child.stdout.on('data', (b) => { out += String(b); });
+  child.stderr.on('data', (b) => { err += String(b); });
+  child.on('exit', () => { exited = true; });
+  const kill = () => {
+    try {
+      if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 });
+      else child.kill('SIGTERM');
+    } catch { /* 清理失败不覆盖主错误 */ }
+  };
+  try {
+    const deadline = Date.now() + 45000;
+    let ready = null;
+    while (Date.now() < deadline) {
+      const m = out.match(/^CAIYE_SHELL_READY (.+)$/m);
+      if (m) {
+        try { ready = JSON.parse(m[1].trim()); } catch { ready = null; }
+        if (ready && ready.controlUrl && ready.token) break;
+      }
+      if (exited) throw new Error(`干净 Electron 外壳提前退出（stdout=${out.slice(-200)} stderr=${err.slice(-400)}）`);
+      await sleep(300);
+    }
+    if (!ready || !ready.controlUrl) throw new Error(`干净 Electron 外壳 45s 内未输出 CAIYE_SHELL_READY。stderr=${err.slice(-400)}`);
+    const outside = mkdtempSync(join(tmpdir(), 'caiye-eoutunset-'));
+    const htmlPath = join(outside, 'index.html');
+    const outPath = join(outside, 'out.pdf');
+    writeFileSync(htmlPath, '<!doctype html><title>eoutunset</title><p>x</p>');
+    const r = await controlPost(ready.controlUrl, ready.token, '/print-pdf', { htmlPath, outPath }, 20000);
+    assertCond(r.status === 403 && r.json && r.json.code === 'E_OUT_UNSET',
+      `未同步 OUT 的 /print-pdf 应返回 403 E_OUT_UNSET，实际 HTTP ${r.status} ${r.text.slice(0, 200)}`);
+    assertCond(!existsSync(outPath), '未同步 OUT 时不应写出 PDF 文件');
+    rmSync(outside, { recursive: true, force: true });
+    console.log('[winsmoke] 干净子进程 E_OUT_UNSET OK（403 E_OUT_UNSET，无输出文件）');
+  } finally {
+    kill();
+    await sleep(300);
+    try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+async function getFreePort() {
+  return await new Promise((resolveP, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolveP(p));
+    });
+  });
+}
+
+// ⑦ 缺外壳变量降级：隔离 server（无 CAIYE_SHELL_*，保留 CDP）导出必须降级为 html+docx，并带可读告警
+async function checkDegradeWithoutShell() {
+  const port2 = await getFreePort();
+  const out2 = mkdtempSync(join(tmpdir(), 'caiye-winsmoke-degrade-out-'));
+  const data2 = mkdtempSync(join(tmpdir(), 'caiye-winsmoke-degrade-data-'));
+  const base2 = `http://127.0.0.1:${port2}`;
+  const env = {
+    ...CHILD_ENV, PORT: String(port2), PROTO_OUT: out2, PROTO_DATA: data2, PROTO_API_TOKEN: TOKEN,
+  };
+  delete env.CAIYE_SHELL_CONTROL;
+  delete env.CAIYE_SHELL_TOKEN;
+  const proc = spawn(process.execPath, ['server.mjs'], {
+    cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const logs = [];
+  const keep = (line) => {
+    logs.push(line);
+    if (logs.length > 200) logs.shift();
+    console.log(`[degrade] ${line}`);
+  };
+  proc.stdout.on('data', (b) => String(b).split(/\r?\n/).filter(Boolean).forEach(keep));
+  proc.stderr.on('data', (b) => String(b).split(/\r?\n/).filter(Boolean).forEach((l) => keep('[err] ' + l)));
+  let exited = false;
+  proc.on('exit', (code, signal) => { exited = true; keep(`服务退出 code=${code} signal=${signal}`); });
+  const kill = () => {
+    try {
+      if (IS_WIN) spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 });
+      else proc.kill('SIGTERM');
+    } catch { /* 清理失败不覆盖主错误 */ }
+  };
+  try {
+    const deadline = Date.now() + WAIT_MS;
+    let healthy = false;
+    while (Date.now() < deadline) {
+      if (exited) throw new Error(`降级验证服务提前退出\n--- 日志尾部 ---\n${logs.slice(-20).join('\n')}`);
+      try {
+        const r = await fetch(`${base2}/api/health`, { signal: AbortSignal.timeout(2500) });
+        if (r.status === 200) {
+          const j = await r.json().catch(() => null);
+          if (j && j.ok) { healthy = true; break; }
+        }
+      } catch { /* 还没起来 */ }
+      await sleep(1000);
+    }
+    if (!healthy) throw new Error(`降级验证服务 /api/health 超时（${WAIT_MS}ms）`);
+    const run = await checkupStartRun(base2);
+    const taskDir = taskDirOf(run.result);
+    const exp = await checkupExport(base2, run.id, ['html', 'docx', 'pdf']);
+    const names = exportNames(exp.files);
+    const warnText = JSON.stringify([
+      exp.warnings || [], run.result.checkup && run.result.checkup.warnings,
+      run.result.warnings, run.result.view && run.result.view.warnings,
+    ]);
+    assertCond(!names.pdf, `缺外壳变量时 export 不应给出 pdf（实际 ${JSON.stringify(names)}）`);
+    assertCond(/PDF_FAILED|NO_PRINT_BRIDGE/.test(warnText),
+      `缺外壳变量时告警应含 PDF_FAILED 或 NO_PRINT_BRIDGE，实际：${warnText.slice(0, 300)}`);
+    assertCond(names.html && existsSync(join(taskDir, names.html)), `降级导出缺 html：${names.html}`);
+    assertCond(names.docx && existsSync(join(taskDir, names.docx)), `降级导出缺 docx：${names.docx}`);
+    console.log(`[winsmoke] 无外壳降级 OK（html + docx，无 pdf，告警：${warnText.slice(0, 120)}）`);
+  } finally {
+    kill();
+    await sleep(300);
+    try { rmSync(out2, { recursive: true, force: true }); } catch {}
+    try { rmSync(data2, { recursive: true, force: true }); } catch {}
+  }
+}
+
+async function runCheckupShellChecks() {
+  console.log('[winsmoke] ------ 体检外壳（--checkup-shell） ------');
+  const controlUrl = String(process.env.CAIYE_SHELL_CONTROL || '');
+  const shellToken = String(process.env.CAIYE_SHELL_TOKEN || '');
+
+  // ① CDP 基线：转换窗口 + 体检窗口都在，体检目标单独识别
+  const base0 = await cdpTargets();
+  const checkupTarget0 = base0.find((t) => t.type === 'page'
+    && (t.title.includes('caiye-checkup-worker') || t.url.includes('caiye-checkup-worker')));
+  const worker0 = base0.find((t) => t.type === 'page'
+    && (t.id !== (checkupTarget0 && checkupTarget0.id))
+    && (t.title.includes('caiye-worker') || t.url.includes('caiye-worker')));
+  assertCond(checkupTarget0,
+    `CDP 里找不到 caiye-checkup-worker 页面目标：${JSON.stringify(base0.map((t) => ({ id: t.id.slice(0, 8), type: t.type, title: t.title, url: t.url.slice(0, 60) })))}`);
+  assertCond(worker0, 'CDP 里找不到 caiye-worker 转换窗口');
+  const baselinePages = pageIds(base0);
+  const workerUrl0 = worker0.url;
+  console.log(`[winsmoke] CDP 基线：checkup=${checkupTarget0.id} worker=${worker0.id} 页面目标数=${baselinePages.size}`);
+
+  // ② /set-out 同步 OUT；越界 /print-pdf 必须 403 E_OUT_NOT_ALLOWED
+  const setOut = await controlPost(controlUrl, shellToken, '/set-out', { outDir: OUT_DIR });
+  assertCond(setOut.status === 200 && setOut.json && setOut.json.ok === true,
+    `控制口 /set-out 失败：HTTP ${setOut.status} ${setOut.text.slice(0, 200)}`);
+
+  const outside = mkdtempSync(join(tmpdir(), 'caiye-outside-'));
+  const outsideHtml = join(outside, 'index.html');
+  const outsidePdf = join(outside, 'out.pdf');
+  writeFileSync(outsideHtml, '<!doctype html><title>outside</title><p>越界</p>');
+  const denied = await controlPost(controlUrl, shellToken, '/print-pdf', { htmlPath: outsideHtml, outPath: outsidePdf });
+  assertCond(denied.status === 403 && denied.json && denied.json.code === 'E_OUT_NOT_ALLOWED',
+    `越界 /print-pdf 应返回 403 E_OUT_NOT_ALLOWED，实际 HTTP ${denied.status} ${denied.text.slice(0, 200)}`);
+  assertCond(!existsSync(outsidePdf), '越界 /print-pdf 不应写出 PDF 文件');
+  rmSync(outside, { recursive: true, force: true });
+  console.log('[winsmoke] 越界检查 OK（403 E_OUT_NOT_ALLOWED）');
+
+  // ③ 第一次体检：真实页面渲染 → OUT/体检/<dirName>/assets/pages/*.jpg
+  const run1 = await checkupStartRun(BASE);
+  const dirName = dirNameOf(run1.result);
+  const taskDir = taskDirOf(run1.result);
+  assertCond(dirName, 'result 缺少 dirName');
+  const checkupRoot = join(OUT_DIR, '体检');
+  assertCond(existsSync(join(checkupRoot, dirName)), `OUT 下没有 体检/${dirName}`);
+  const relTask = relative(checkupRoot, taskDir);
+  assertCond(relTask && !relTask.startsWith('..') && !isAbsolute(relTask), `任务目录不在 OUT/体检 下：${taskDir}`);
+  const pagesDir = join(taskDir, 'assets', 'pages');
+  assertCond(existsSync(pagesDir), `缺少页面截图目录：${pagesDir}`);
+  const jpgs = readdirSync(pagesDir).filter((f) => /\.jpe?g$/i.test(f));
+  assertCond(jpgs.length >= 1, `assets/pages 下没有 jpg：${pagesDir}`);
+  console.log(`[winsmoke] 体检 1 OK：dirName=${dirName} pages=${jpgs.length}`);
+
+  const after1 = pageIds(await cdpTargets());
+  assertCond(after1.has(checkupTarget0.id), `体检后 caiye-checkup-worker 目标（${checkupTarget0.id}）消失`);
+  assertCond(after1.has(worker0.id), '体检后 caiye-worker 转换窗口目标消失');
+  const extra1 = [...after1].filter((id) => !baselinePages.has(id));
+  assertCond(extra1.length === 0, `体检后新增了页面目标（应复用 caiye-checkup-worker）：${extra1.join(',')}`);
+
+  // ④ 第二次体检：同一 caiye-checkup-worker 目标复用
+  const run2 = await checkupStartRun(BASE);
+  const after2 = pageIds(await cdpTargets());
+  assertCond(after2.has(checkupTarget0.id), '第二次体检后 caiye-checkup-worker 目标消失');
+  const extra2 = [...after2].filter((id) => !baselinePages.has(id));
+  assertCond(extra2.length === 0, `第二次体检后新增了页面目标（未复用窗口）：${extra2.join(',')}`);
+  console.log(`[winsmoke] 体检 2 OK（目标复用）：dirName=${dirNameOf(run2.result)}`);
+
+  // ⑤ 导出 html / docx / pdf，pdf 必须真 PDF
+  const exp = await checkupExport(BASE, run1.id, ['html', 'docx', 'pdf']);
+  const names = exportNames(exp.files);
+  assertCond(names.html, `export 响应没有 html：${JSON.stringify(exp.files)}`);
+  assertCond(names.docx, `export 响应没有 docx：${JSON.stringify(exp.files)}`);
+  assertCond(names.pdf, `export 响应没有 pdf：${JSON.stringify(exp.files)} warnings=${JSON.stringify(exp.warnings || [])}`);
+  const htmlP = join(taskDir, names.html);
+  const docxP = join(taskDir, names.docx);
+  const pdfP = join(taskDir, names.pdf);
+  assertCond(existsSync(htmlP) && statSync(htmlP).size > 0, `export html 不存在或为空：${htmlP}`);
+  assertCond(existsSync(docxP) && statSync(docxP).size > 0, `export docx 不存在或为空：${docxP}`);
+  assertCond(existsSync(pdfP), `export pdf 不存在：${pdfP}`);
+  const head = readFileSync(pdfP).subarray(0, 5).toString('latin1');
+  assertCond(head === '%PDF-', `export pdf 文件头不是 %PDF-：${JSON.stringify(head)}`);
+  console.log(`[winsmoke] 导出 OK：${names.html} ${names.docx} ${names.pdf}（${statSync(pdfP).size} B）`);
+
+  // ⑥ 干净子进程 E_OUT_UNSET
+  await checkEOutUnset();
+
+  // ⑦ 缺外壳变量降级
+  await checkDegradeWithoutShell();
+
+  // ⑧ 收尾：两个窗口目标都在，转换窗口 url 未被体检过程改动
+  const finalTargets = await cdpTargets();
+  const finalCheck = finalTargets.find((t) => t.id === checkupTarget0.id);
+  const finalWorker = finalTargets.find((t) => t.id === worker0.id);
+  assertCond(finalCheck, '结束前 caiye-checkup-worker 目标已消失');
+  assertCond(finalWorker, '结束前 caiye-worker 目标已消失');
+  assertCond(finalWorker.url === workerUrl0, `转换窗口 url 被改动：${workerUrl0} → ${finalWorker.url}`);
+  console.log('[winsmoke] 体检外壳链路 OK');
 }
 
 main().catch((e) => {

@@ -17,6 +17,9 @@ import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath,
 import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
+import { mountCheckup } from './checkup/http.mjs';
+import { switchOutDir } from './checkup/outdir.mjs';
+import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VENDOR = join(HERE, 'vendor', 'zee-rp');
@@ -78,12 +81,16 @@ const STAGES = [
 
 // 当前 node 进程的所有后代 pid（实现见 platform.mjs，Windows 走 CIM）
 
-function beginJob(id) {
+function beginJob(id, opts = {}) {
+  const stages = Array.isArray(opts.stages) && opts.stages.length ? opts.stages : STAGES;
+  const kind = opts.kind || 'convert';
   const job = {
     id, step: 0, label: STAGES[0].label, total: STAGES.length,
+    kind, stages, stageStatus: stages.map(() => 'pending'),
     startedAt: Date.now(), canceled: false,
     children: descendantPids(), // 开工前就存在的，不能碰
   };
+  if (stages !== STAGES) { job.total = stages.length; job.label = stages[0].label; }
   JOBS.set(id, job);
   // 顺手清掉太久之前、没人再问的记录
   for (const [k, v] of JOBS) {
@@ -94,9 +101,18 @@ function beginJob(id) {
 function stageOf(id, key) {
   const j = JOBS.get(id);
   if (!j) return;
-  const s = STAGES.find(x => x.key === key);
-  if (!s) return;
-  j.step = s.step; j.label = s.label;
+  const stages = j.stages || STAGES;
+  const idx = stages.findIndex(x => x.key === key);
+  if (idx < 0) return;
+  if (j.kind === 'checkup') {
+    j.stageStatus = stages.map((_, i) => i < idx ? 'done' : i === idx ? 'current' : 'pending');
+    j.step = idx + 1; j.total = stages.length; j.label = stages[idx].label || key;
+    j.stageKey = key;
+    return;
+  }
+  j.step = stages[idx].step == null ? idx : stages[idx].step;
+  j.label = stages[idx].label;
+  j.total = stages.length;
 }
 // 分块生成比单次生成慢得多，「第几步」解释不了「现在在画哪一块」：
 // 这里挂一句人话细节（如「生成 3/7：订单表格」），前端有就显示，没有就不显示。
@@ -194,7 +210,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.20';
+const APP_VERSION = '0.9.0-beta.21';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -3899,6 +3915,29 @@ async function buildRpFromHtmlPage(html, titleHint, jobId, rpVersion) {
   return data;
 }
 
+/* ---------- 原型体检 ---------- */
+const checkup = mountCheckup({
+  send,
+  readBody,
+  getOut: () => OUT,
+  dataDir: () => DATA_DIR,
+  JOBS,
+  beginJob,
+  stageOf,
+  jobDetail,
+  throwIfCanceled,
+  askModelJson,
+  cfg: () => loadConfig(),
+  loadConfig,
+  saveConfig,
+  effectivePython,
+  pythonEnv,
+  apiToken: API_TOKEN,
+  appVersion: () => appVersion() || APP_VERSION,
+  openPath,
+  revealPath,
+});
+
 /* ---------- 路由 ---------- */
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
@@ -3923,6 +3962,10 @@ const server = http.createServer(async (req, res) => {
       if (cm) { try { cookieTok = decodeURIComponent(cm[1]); } catch { cookieTok = cm[1]; } }
       const tok = hdr || cookieTok;
       if (tok !== API_TOKEN) return send(res, 401, { ok: false, error: '本地接口校验失败，请刷新页面后重试' });
+    }
+    if (path.startsWith('/api/checkup/')) {
+      const handled = await checkup.handle(req, res, { pathname: path, url });
+      if (handled !== false) return;
     }
     if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

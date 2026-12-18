@@ -9,6 +9,7 @@ directories:
   buildResources: assets
 files:
   - main.js
+  - shell-checkup.js
   - preload.js
   - package.json
   - assets/icon.ico

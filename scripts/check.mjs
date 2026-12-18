@@ -583,8 +583,8 @@ async function checkOutdirMigration() {
     for (const f of ['server.mjs', 'platform.mjs', 'rp1parse.mjs']) {
       fs.copyFileSync(path.join(ROOT, f), path.join(srv, f));
     }
-    for (const d of ['public', 'prompt', 'vendor']) {
-      fs.cpSync(path.join(ROOT, d), path.join(srv, d), { recursive: true });
+    for (const d of ['public', 'prompt', 'vendor', 'checkup']) {
+      fs.cpSync(path.join(ROOT, d), path.join(srv, d), { recursive: true, filter: (src) => !path.relative(path.join(ROOT, 'checkup'), src).split(path.sep).includes('tests') });
     }
     // 不把真实 Key 带进临时目录。
     // config.json 由用户首次保存设置时才生成，开发实例里可能根本没有 —— 读不到就用空配置，
