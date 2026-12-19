@@ -150,6 +150,10 @@ let CUR = null;        // 当前选中任务 id
 let VIEW = 'cmp';  // preview | cmp | src
 let MODE = 'html';
 let NEWHT = 'file';
+let WS = 'file';   // file | ai | checkup | spec
+let CK_TASKS = [];
+let CK_CUR = null;
+let TASK_FILTER = 'all';
 let QUEUE = [];
 let RUNNING = false;
 
@@ -212,7 +216,19 @@ function toggleTheme() {
 function show(name) {
   const aiP = $('#aiPanel'), doneP = $('#done'), runP = $s('#run'), emptyP = $s('#empty');
   const ntw = $('#newTabs-wrap');
-  if (ntw) ntw.hidden = !(name === 'empty' || name === 'ai');
+  const ckP = $('#checkupView');
+  // 统一入口的四个模式常在顶部；工作区只切换，不把入口藏掉
+  if (ntw) ntw.hidden = false;
+  if (ckP) ckP.hidden = name !== 'checkup';
+  if (name === 'checkup') {
+    if (aiP) aiP.hidden = true;
+    if (doneP) doneP.hidden = true;
+    if (runP) runP.hidden = true;
+    if (emptyP) emptyP.hidden = true;
+    const qP = $('#queued');
+    if (qP) qP.style.display = 'none';
+    return;
+  }
   if (aiP) aiP.hidden = name !== 'ai';
   if (name === 'ai') {
     if (doneP) doneP.hidden = true;
@@ -232,6 +248,53 @@ function show(name) {
     else el.style.display = name === id ? 'flex' : 'none';
   });
 }
+
+function syncTabs(kind) {
+  const nt = $('#newTabs');
+  if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === kind));
+}
+
+function closeNewMenu() {
+  const m = $('#newMenu');
+  if (m) m.hidden = true;
+  const b = $('#btnNewTask');
+  if (b) b.setAttribute('aria-expanded', 'false');
+}
+
+function setWorkspace(kind) {
+  kind = ['file', 'ai', 'checkup', 'spec'].includes(kind) ? kind : 'file';
+  closeNewMenu();
+  if (kind === 'file') {
+    WS = 'file'; CUR = null; CK_CUR = null;
+    if (window.CheckupUI) window.CheckupUI.leave();
+    show('empty'); syncTabs('file'); renderTasks();
+    return;
+  }
+  if (kind === 'ai') {
+    if (window.CheckupUI) window.CheckupUI.leave();
+    openAiPanel();
+    return;
+  }
+  if (window.CheckupUI) {
+    const ckRunning = window.CheckupUI.isRunning && window.CheckupUI.isRunning();
+    const ckMode = (window.CheckupUI.getMode && window.CheckupUI.getMode()) === 'spec' ? 'spec' : 'checkup';
+    if (ckRunning && kind !== ckMode) {
+      toast('体检运行中，完成后可切换模式');
+      syncTabs(WS); return;
+    }
+    const ok = window.CheckupUI.enter(kind);
+    if (ok === false) {
+      const m = (window.CheckupUI.getMode && window.CheckupUI.getMode()) || WS;
+      WS = m === 'spec' ? 'spec' : (m === 'checkup' ? 'checkup' : WS);
+      if (WS === 'checkup' || WS === 'spec') { show('checkup'); syncTabs(WS); }
+      return;
+    }
+  }
+  WS = kind; CUR = null; CK_CUR = null;
+  show('checkup'); syncTabs(kind); renderTasks();
+}
+window.__openWorkspace = setWorkspace;
+window.setWorkspace = setWorkspace;
 
 /* ---------- 任务列表 ---------- */
 // 任务状态的唯一出口：界面任何地方都不许自己拼状态词
@@ -254,7 +317,8 @@ function statusCls(t) {
 // 把「正在跑几个」告诉原生外壳：关窗口前它要靠这个数拦一下
 function syncRunningToShell() {
   try {
-    const n = TASKS.filter(t => ['queued', 'running'].includes(t.status)).length;
+    const n = TASKS.filter(t => ['queued', 'running'].includes(t.status)).length
+      + ((window.CheckupUI && window.CheckupUI.isRunning && window.CheckupUI.isRunning()) ? 1 : 0);
     const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.taskState;
     if (h) h.postMessage({ running: n });
   } catch (e) {}
@@ -269,43 +333,129 @@ function fmtTaskTime(v) {
     + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
+function taskTimeMs(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return v;
+  const t = Date.parse(v);
+  return isNaN(t) ? (Number(v) || 0) : t;
+}
+
+function refreshCheckupTasks() {
+  return api('/api/checkup/history?page=1&size=100').then(r => {
+    CK_TASKS = ((r && r.items) || []).map(it => {
+      const id = it.id || it.jobId || '';
+      const mode = it.mode || (it.inputKind === 'spec' ? 'spec' : 'checkup');
+      const stats = it.stats || it.summary || {};
+      const sc = it.specCompare || it.spec || null;
+      return {
+        isCheckup: true, id: 'ck:' + id, cid: id, mode: mode === 'spec' ? 'spec' : 'checkup',
+        title: it.title || it.name || it.fileName || it.projectName || it.dirName || '未命名项目',
+        status: 'done', time: taskTimeMs(it.generatedAt || it.createdAt || it.finishedAt || it.time),
+        issues: (mode === 'spec') ? null : (stats.total != null ? stats.total : it.total),
+        specFail: sc && sc.fail != null ? sc.fail : it.specFail
+      };
+    });
+    try { renderTasks(); } catch (e) {}
+  }).catch(() => {});
+}
+window.refreshCheckupTasks = refreshCheckupTasks;
+
+function renderTaskFilters() {
+  const box = $('#taskFilters');
+  if (!box) return;
+  const opts = [
+    ['all', '全部'], ['file', '网页'], ['ai', 'AI'], ['checkup', '体检'], ['spec', '规范']
+  ];
+  box.innerHTML = opts.map(([k, label]) =>
+    `<button type="button" data-fk="${k}" class="${TASK_FILTER === k ? 'on' : ''}">${esc(T(label))}</button>`
+  ).join('');
+  $$('#taskFilters button').forEach(b => b.onclick = () => {
+    TASK_FILTER = b.dataset.fk || 'all';
+    renderTasks();
+  });
+}
+
 function renderTasks() {
   syncRunningToShell();
   const box = $('#taskList');
-  const n = TASKS.length;
-  $('#taskCnt').textContent = n ? String(n) : '';
+  if (!box) return;
+  renderTaskFilters();
+  const all = [
+    ...TASKS.map(t => Object.assign({}, t, { _ws: (t.kind === 'prompt' ? 'ai' : 'file') })),
+    ...CK_TASKS.map(t => Object.assign({}, t, { _ws: t.mode || 'checkup' }))
+  ].sort((a, b) => taskTimeMs(b.time) - taskTimeMs(a.time));
+  const n = all.length;
+  const cnt = $('#taskCnt');
+  if (cnt) cnt.textContent = String(n);
   if (!n) {
-    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">' + esc(T('还没有任务。')) + '<br>' + esc(T('拖一个 HTML 进来就能开始。')) + '</div>';
+    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">' + esc(T('还没有任务。')) + '<br>' + esc(T('从「新建」或顶部标签开始：转网页、AI 起草、原型体检、提炼设计规范。')) + '</div>';
     return;
   }
   const kw = (($('#taskQ') || {}).value || '').trim().toLowerCase();
-  const list = kw ? TASKS.filter(t => (t.title || '').toLowerCase().includes(kw)) : TASKS;
+  const list = all.filter(t => {
+    if (TASK_FILTER !== 'all' && t._ws !== TASK_FILTER) return false;
+    if (!kw) return true;
+    const lbl = t.isCheckup ? (t.mode === 'spec' ? '提炼设计规范' : '原型体检') : (t.kind === 'prompt' ? 'AI 起草' : '网页转原型');
+    return ((t.title || '') + ' ' + lbl).toLowerCase().includes(kw);
+  });
   if (!list.length) {
     box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint)">' + esc(T('没有匹配的任务')) + '</div>';
     return;
   }
   box.innerHTML = list.map(t => {
+    if (t.isCheckup) {
+      const badge = t.mode === 'spec' ? '规范' : '体检';
+      let meta = t.mode === 'spec' ? '提炼设计规范' : '原型体检';
+      if (t.issues != null) meta += ' · 问题 ' + t.issues;
+      if (t.specFail != null) meta += ' · 规范不符合 ' + t.specFail;
+      return `<div class="task${CK_CUR && t.cid === CK_CUR ? ' on' : ''}" data-ck="${esc(t.cid)}" data-mode="${esc(t.mode)}">
+        <div class="t-t"><span class="t-k ${t.mode === 'spec' ? 'spec' : 'ck'}">${esc(T(badge))}</span><span data-no-i18n>${esc(t.title || T('未命名'))}</span></div>
+        <div class="t-m"><i class="t-dot ok"></i><span>${esc(T(meta))}</span><span class="t-time">${fmtTaskTime(t.time)}</span></div>
+      </div>`;
+    }
     const cls = statusCls(t);
     const meta = statusText(t);
     const live = t.status === 'running' || t.status === 'queued';
-    return `<div class="task${t.id === CUR ? ' on' : ''}" data-id="${esc(t.id)}">
+    return `<div class="task${!CK_CUR && t.id === CUR ? ' on' : ''}" data-id="${esc(t.id)}">
       <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span><span data-no-i18n>${esc(t.title || T('未命名'))}</span></div>
       <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(T(meta))}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${live
         ? `<button class="t-x" data-cancel="${esc(t.id)}" title="${esc(T('停掉这个任务'))}">${esc(T('取消'))}</button>` : ''}</div>
     </div>`;
   }).join('');
-  $$('#taskList .task').forEach(el => el.onclick = () => selectTask(el.dataset.id));
+  $$('#taskList .task[data-id]').forEach(el => el.onclick = () => selectTask(el.dataset.id));
+  $$('#taskList .task[data-ck]').forEach(el => el.onclick = () => openCheckupTask(el.dataset.ck, el.dataset.mode));
   $$('#taskList .t-x').forEach(b => b.onclick = e => {
     e.stopPropagation();
     cancelTask(b.dataset.cancel);
   });
 }
 
+function openCheckupTask(id, mode) {
+  if (!id || !window.CheckupUI) return;
+  if (window.CheckupUI.isRunning && window.CheckupUI.isRunning()) {
+    toast('体检正在运行，等完成后再打开其他记录'); return;
+  }
+  mode = mode === 'spec' ? 'spec' : 'checkup';
+  Promise.resolve(window.CheckupUI.openItem(id, mode)).then(ok => {
+    if (!ok) return;
+    CK_CUR = id; CUR = null; WS = mode;
+    closeNewMenu();
+    if (window.CheckupUI.enter) window.CheckupUI.enter(mode);
+    show('checkup'); syncTabs(mode); renderTasks();
+  }).catch(e => toast(friendly(e && e.message)));
+}
+
 function selectTask(id) {
   CUR = id;
+  CK_CUR = null;
+  WS = 'file';
   renderTasks();
   const t = TASKS.find(x => x.id === id);
   if (!t) { show('empty'); return; }
+  WS = t.kind === 'prompt' ? 'ai' : 'file';
+  syncTabs(WS);
+  closeNewMenu();
+  if (window.CheckupUI) window.CheckupUI.leave();
   // 记住当前打开的任务：刷新/切回窗口后回到同一个，而不是跳回最新一条
   try { localStorage.setItem('cyrh.cur.v1', id); } catch (e) {}
   // 结果页：当前任务的 Axure 格式（9/11），点另一个就直接按那个格式重转
@@ -1703,7 +1853,8 @@ function syncHistory() {
 }
 
 // 给原生外壳用：关窗之前问一句这里还有几个任务在跑
-window.__runningCount = () => TASKS.filter(t => ['queued', 'running'].includes(t.status)).length;
+window.__runningCount = () => TASKS.filter(t => ['queued', 'running'].includes(t.status)).length
+  + ((window.CheckupUI && window.CheckupUI.isRunning && window.CheckupUI.isRunning()) ? 1 : 0);
 
 // 这轮新增的几块样式（动的是 index.html 里没人管的部分：取消按钮 / 不确定态）
 function injectLocalStyles() {
@@ -1731,11 +1882,14 @@ function injectLocalStyles() {
 /* ---------- 新任务：顶栏两个直连按钮，不弹窗 ---------- */
 function openAiPanel() {
   CUR = null;
+  CK_CUR = null;
+  WS = 'ai';
+  closeNewMenu();
+  if (window.CheckupUI) window.CheckupUI.leave();
   // 新建任务从空白开始；「改文案重新生成」由按钮自己把原文案填回来
   { const ta = $('#ta'); if (ta) ta.value = ''; }
   show('ai');
-  const nt = $('#newTabs');
-  if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === 'ai'));
+  syncTabs('ai');
   renderTasks();
   updateAiNote();
   { const seg = $s('#genSeg'); if (seg) api('/api/config').then(c => {
@@ -2319,13 +2473,24 @@ function bind() {
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); $s('#btnFold').click(); }
   });
-  $s('#btnNewTask').onclick = () => {
-    CUR = null;
-    show('empty');
-    renderTasks();
-    const nt = $('#newTabs');
-    if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === 'file'));
+  $s('#btnNewTask').onclick = (e) => {
+    const m = $('#newMenu');
+    if (!m) { setWorkspace('file'); return; }
+    e.stopPropagation();
+    m.hidden = !m.hidden;
+    $('#btnNewTask').setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
   };
+  if ($('#newMenu')) {
+    $('#newMenu').onclick = (e) => {
+      const b = e.target.closest('button[data-kind]');
+      if (!b) return;
+      setWorkspace(b.dataset.kind);
+    };
+  }
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest || !e.target.closest('.newacts')) closeNewMenu();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNewMenu(); });
   $s('#btnNewAi').onclick = openAiPanel;
   $s('#btnNew2').onclick = openFilePicker;
   $s('#btnNew2Ai').onclick = openAiPanel;
@@ -2422,9 +2587,7 @@ function bind() {
         const b = e.target.closest('button[data-nt]');
         if (!b) return;
         const kind = b.dataset.nt;
-        [...nt2.children].forEach(x => x.classList.toggle('on', x === b));
-        if (kind === 'ai') openAiPanel();
-        else { CUR = null; show('empty'); renderTasks(); }
+        setWorkspace(kind);
       };
       console.log('[bind] newTabs wired');
     } else {
@@ -2732,6 +2895,7 @@ function bind() {
   bind();
   bindDrop();
   renderTasks();
+  refreshCheckupTasks();
   if (TASKS.length) {
     let _cur = '';
     try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}
@@ -2758,7 +2922,8 @@ function bind() {
       const blank = ['#done', '#failed', '#running', '#queued', '#empty'].every(sel => {
         const el = $(sel);
         return !el || el.hidden;
-      });
+      }) && (!document.getElementById('checkupView') || document.getElementById('checkupView').hidden)
+        && (!document.getElementById('aiPanel') || document.getElementById('aiPanel').hidden);
       if (!blank) return;
       const id = (CUR && TASKS.some(t => t.id === CUR)) ? CUR : TASKS[0].id;
       selectTask(id);

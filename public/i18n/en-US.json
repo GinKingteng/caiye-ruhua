@@ -1150,7 +1150,19 @@
   "当前：忽略": "Current: Ignored",
   "停掉这个任务": "Stop this task",
   "还没配 AI。这一步要用它生成网页，": "AI is not configured yet. This step needs it to generate the webpage. ",
-  "填一个 Key。传 HTML 那条路不需要 AI，现在就能用。": " to add an API key. The HTML upload path does not need AI and works right now."
+  "填一个 Key。传 HTML 那条路不需要 AI，现在就能用。": " to add an API key. The HTML upload path does not need AI and works right now.",
+  "全部": "All",
+  "AI": "AI",
+  "体检": "Checkup",
+  "把 HTML 网页裁成可编辑的 Axure 原型": "Turn an HTML page into an editable Axure prototype",
+  "说一句话，先出网页再转成原型": "Describe a page, get a web draft, then turn it into a prototype",
+  "检查 .rp 原型的问题，导出 HTML / Word / PDF 报告": "Check an .rp prototype and export an HTML / Word / PDF report",
+  "把设计规范文档提炼成可复用的设计规范": "Extract a reusable design spec from a design guidelines document",
+ "从「新建」或顶部标签开始：转网页、AI 起草、原型体检、提炼设计规范。": "Start from New or the top tabs: convert a page, AI draft, prototype checkup, or extract a design spec.",
+  "体检运行中，完成后可切换模式": "Checkup is running — switch modes when it finishes",
+  "体检正在运行，等完成后再打开其他记录": "Checkup is running — wait for it to finish before opening another record",
+  "检查原型文件的结构、可编辑性与规范符合性；默认只在本机处理。": "Checks prototype structure, editability and spec conformity locally by default.",
+  "从设计规范文档提炼可复用的规范；AI 开启时只发送解析后的条款。": "Extracts reusable rules from design spec documents; with AI on, only parsed clauses are sent."
  },
  "patterns": [
   {

@@ -209,16 +209,16 @@
       root.id = 'checkupView';
       root.className = 'ck-root';
       root.hidden = true;
-      document.body.appendChild(root);
+      var host = document.getElementById('main') || document.body;
+      host.appendChild(root);
     }
     return root;
   }
 
   function openPanel() {
+    if (window.__openWorkspace) { window.__openWorkspace(CS.mode); return; }
     var root = ensureRoot();
     root.hidden = false;
-    CS.prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     if (CS.step === 'running' && CS.running && !CS.running.failed && !CS.running.canceled && CS.pollStopped) startPolling();
     render();
     checkModelInfo();
@@ -230,7 +230,35 @@
     if (CS.history.timer) { clearTimeout(CS.history.timer); CS.history.timer = null; }
     CS.history.open = false;
     root.hidden = true;
-    document.body.style.overflow = CS.prevOverflow || '';
+    if (window.__openWorkspace) { try { window.__openWorkspace('file'); } catch (e) {} }
+  }
+
+  function enter(mode) {
+    mode = mode === 'spec' ? 'spec' : 'checkup';
+    if (mode !== CS.mode) {
+      if (CS.step === 'running') { toast('体检运行中，完成后可切换模式', true); return false; }
+      switchMode(mode);
+      if (CS.mode !== mode) return false;
+    }
+    var root = ensureRoot();
+    root.hidden = false;
+    if (CS.step === 'running' && CS.running && !CS.running.failed && !CS.running.canceled && CS.pollStopped) startPolling();
+    render();
+    checkModelInfo();
+    return true;
+  }
+  function leave() {
+    if (CS.exportUi && CS.exportUi.busy) return;
+    var root = ensureRoot();
+    if (CS.history.timer) { clearTimeout(CS.history.timer); CS.history.timer = null; }
+    CS.history.open = false;
+    root.hidden = true;
+  }
+  function isRunning() {
+    return CS.step === 'running' && !!CS.running && !CS.running.failed && !CS.running.canceled;
+  }
+  function notifyHistoryChanged() {
+    try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e) {}
   }
 
   function onKeydown(ev) {
@@ -255,15 +283,9 @@
   }
   function topHtml() {
     var running = CS.step === 'running';
-    return '<div class="ck-brand">'
-      + '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7.5 4.3v8.6L12 20.2 4.5 15.9V7.3L12 3z" stroke-linejoin="round"/><path d="M8.6 12.2l2.3 2.3 4.5-4.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-      + '<b>原型体检</b></div>'
-      + '<div class="ck-seg" id="ckModeSeg">'
-      + '<button data-act="mode" data-mode="checkup" class="' + (CS.mode === 'checkup' ? 'on' : '') + '"' + (running ? ' disabled' : '') + '>原型体检</button>'
-      + '<button data-act="mode" data-mode="spec" class="' + (CS.mode === 'spec' ? 'on' : '') + '"' + (running ? ' disabled' : '') + '>提炼设计规范</button>'
-      + '</div><span class="ck-grow"></span>'
-      + '<button class="ck-btn sm" data-act="open-history">历史记录</button>'
-      + '<button class="ck-btn sm" data-act="close-checkup" title="关闭（Esc）">关闭</button>';
+    return '<span class="ck-hint">' + esc(T(CS.mode === 'spec' ? '从设计规范文档提炼可复用的规范；AI 开启时只发送解析后的条款。' : '检查原型文件的结构、可编辑性与规范符合性；默认只在本机处理。')) + '</span>'
+      + '<span class="ck-grow"></span>'
+      + '<button class="ck-btn sm" data-act="open-history">历史记录</button>';
   }
   function bodyHtml() {
     if (CS.step === 'preview') return previewHtml();
@@ -1080,6 +1102,7 @@
     CS.activeIssueId = firstIssueId();
     render();
     loadRules();
+    notifyHistoryChanged();
   }
   function firstIssueId() {
     var list = arr(CS.view && CS.view.issues);
@@ -1825,6 +1848,7 @@
       CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
       render();
       if (CS.history.open) loadHistory(CS.history.page || 1);
+      notifyHistoryChanged();
     } catch (e) { toast('删除失败：' + errText(e), true); }
   }
   function switchMode(mode) {
@@ -1951,7 +1975,9 @@
     if (hr) hr.innerHTML = '';
   }
   async function openHistoryItem(id, mode) {
-    if (!id || CS.busy) return;
+    if (!id) return false;
+    if (CS.busy) { toast('正在处理，请稍后再试'); return false; }
+    if (CS.step === 'running') { toast('体检正在运行，等完成后再打开其他记录', true); return false; }
     CS.busy = true;
     try {
       var r = await capi('/api/checkup/result?id=' + encodeURIComponent(id));
@@ -1959,11 +1985,14 @@
       CS.jobId = id;
       CS.mode = mode === 'spec' ? 'spec' : 'checkup';
       applyResult(r, CS.mode);
+      CS.busy = false;
+      return true;
     } catch (e) {
       if (e.status === 404 || e.code === 'E_NOT_FOUND') toast('任务产物已不在，可能被清理', true);
       else toast('打开失败：' + errText(e), true);
+      CS.busy = false;
+      return false;
     }
-    CS.busy = false;
   }
   async function deleteHistory(id) {
     if (!id) return;
@@ -1978,6 +2007,7 @@
         if (CS.history.open) { var hr = document.getElementById('ckHistRoot'); if (hr) hr.innerHTML = historyHtml(); }
       }
       loadHistory(CS.history.page || 1);
+      notifyHistoryChanged();
     } catch (e) { toast('删除失败：' + errText(e), true); }
   }
 
@@ -2186,11 +2216,19 @@
     root.addEventListener('dragleave', onDragLeave);
     root.addEventListener('drop', onDrop);
     document.addEventListener('keydown', onKeydown, true);
-    var btn = document.getElementById('btnCheckup');
-    if (btn) btn.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); openPanel(); });
     root.hidden = true;
     render();
   }
+
+  window.CheckupUI = {
+    enter: enter,
+    leave: leave,
+    openPanel: openPanel,
+    closePanel: closePanel,
+    openItem: openHistoryItem,
+    isRunning: isRunning,
+    getMode: function () { return CS.mode; }
+  };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

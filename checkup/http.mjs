@@ -129,8 +129,9 @@ export function mountCheckup(ctx) {
         const page = Number(url.searchParams.get('page') || 1);
         const size = Math.min(100, Math.max(1, Number(url.searchParams.get('size') || 20)));
         const q = String(url.searchParams.get('q') || '').trim();
+        const mode = String(url.searchParams.get('mode') || '').trim();
         const all = loadCheckupHistory(ctx);
-        const ranged = queryCheckupHistory(all.items || [], { page, size, q });
+        const ranged = queryCheckupHistory(all.items || [], { page, size, q, mode });
         sendJson(res, 200, { ok: true, items: ranged.items || ranged.list || [], total: ranged.total ?? (all.items || []).length, page, size, root: checkupRoot(ctx) });
         return true;
       }

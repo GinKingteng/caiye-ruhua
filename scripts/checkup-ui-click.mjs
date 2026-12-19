@@ -77,18 +77,33 @@ const PART_A = `(async () => {
   const log = (k, ok, note) => R.push({ k, ok: !!ok, note: note || '' });
 
   try {
-    const btn = await waitFor(() => q('#btnCheckup'), 12000);
-    log('顶栏出现「原型体检」按钮', btn && (btn.textContent || '').includes('原型体检'), btn ? (btn.textContent || '').trim() : '未找到 #btnCheckup');
+    const menuBtn = await waitFor(() => q('#btnNewTask'), 12000);
+    log('顶栏出现「新建」入口', !!menuBtn, menuBtn ? menuBtn.textContent.trim() : '未找到 #btnNewTask');
+    if (menuBtn) menuBtn.click();
+    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
+    const menuKinds = [...document.querySelectorAll('#newMenu button[data-kind]')].map(x => x.dataset.kind);
+    log('新建菜单四项齐全', ['file','ai','checkup','spec'].every(k => menuKinds.includes(k)), menuKinds.join(','));
+    const btn = q('[data-nt="checkup"]');
+    log('顶部四个模式标签存在', ['file','ai','checkup','spec'].every(k => q('[data-nt="' + k + '"]')));
+    if (menuBtn) menuBtn.click();
+    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
+    if (q('#newMenu button[data-kind="spec"]')) q('#newMenu button[data-kind="spec"]').click();
+    await waitFor(() => q('[data-nt="spec"]') && q('[data-nt="spec"]').classList.contains('on') && vis(q('#checkupView')), 3000);
+    log('新建菜单切到提炼规范生效', q('[data-nt="spec"]') && q('[data-nt="spec"]').classList.contains('on') && vis(q('#checkupView')));
+    if (menuBtn) menuBtn.click();
+    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
+    if (q('#newMenu button[data-kind="checkup"]')) q('#newMenu button[data-kind="checkup"]').click();
+    await waitFor(() => q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on') && vis(q('#checkupView')), 3000);
+    log('新建菜单切到原型体检生效', q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on') && vis(q('#checkupView')));
     if (btn) btn.click();
     const view = await waitFor(() => q('#checkupView'), 6000);
     await waitFor(() => vis(q('#checkupView')), 4000);
-    log('点击按钮打开体检面板', view && vis(view), view ? '面板宽度 ' + Math.round(view.getBoundingClientRect().width) : '未找到 #checkupView');
-
-    const seg = q('#ckModeSeg');
-    log('模式切换存在', seg && seg.textContent.includes('原型体检') && seg.textContent.includes('提炼设计规范'));
-    const checkupBtn = q('#ckModeSeg [data-mode="checkup"]');
-    const specBtn = q('#ckModeSeg [data-mode="spec"]');
-    log('默认模式为原型体检', checkupBtn && checkupBtn.classList.contains('on'));
+    log('点击标签打开体检面板', view && vis(view), view ? '面板宽度 ' + Math.round(view.getBoundingClientRect().width) : '未找到 #checkupView');
+    log('体检嵌入主工作区（不再全屏覆盖）', q('#checkupView') && q('#checkupView').parentElement && q('#checkupView').parentElement.id === 'main');
+    const checkupTab = q('[data-nt="checkup"]');
+    const specBtn = q('[data-nt="spec"]');
+    log('模式切换存在', checkupTab && specBtn && checkupTab.textContent.includes('原型体检') && specBtn.textContent.includes('提炼设计规范'));
+    log('默认模式为原型体检', checkupTab && checkupTab.classList.contains('on'));
 
     // AI 开关默认未勾选（无模型时可能被禁用）
     const aiSem = q('#ckAiSemantic');
@@ -110,16 +125,16 @@ const PART_A = `(async () => {
     specBtn && specBtn.click();
     await waitFor(() => q('[data-act="start-check"]') && q('[data-act="start-check"]').textContent.includes('开始提炼'), 3000);
     log('切到「提炼设计规范」模式', q('[data-act="start-check"]') && q('[data-act="start-check"]').textContent.includes('开始提炼') && !q('#ckProtoFile'));
-    q('#ckModeSeg [data-mode="checkup"]') && q('#ckModeSeg [data-mode="checkup"]').click();
+    q('[data-nt="checkup"]') && q('[data-nt="checkup"]').click();
     await waitFor(() => q('#ckProtoFile'), 3000);
     log('切回「原型体检」模式', !!q('#ckProtoFile'));
 
-    // 关闭面板：旧界面两个标签仍可切换
-    const closeBtn = q('[data-act="close-checkup"]');
-    if (closeBtn) closeBtn.click();
+    // 切回网页转原型：四个模式标签保持可见，旧界面标签仍可切换
+    const fileTab = q('[data-nt="file"]');
+    if (fileTab) fileTab.click();
     await waitFor(() => !vis(q('#checkupView')), 3000);
-    log('关闭按钮隐藏面板', !vis(q('#checkupView')));
-    const aiTab = q('[data-nt="ai"]'), fileTab = q('[data-nt="file"]');
+    log('切回网页转原型隐藏体检', !vis(q('#checkupView')));
+    const aiTab = q('[data-nt="ai"]');
     log('旧界面两个标签仍在', !!aiTab && !!fileTab);
     if (aiTab) { aiTab.click(); await sleep(300); }
     log('旧界面 AI 标签可切换', !!q('#aiPanel') && vis(q('#aiPanel')));
@@ -127,7 +142,7 @@ const PART_A = `(async () => {
     log('旧界面文件标签可切换', !!(q('#empty') || q('#done') || q('#running')) && (vis(q('#empty')) || vis(q('#done')) || vis(q('#running'))));
 
     // 重新打开 + 历史抽屉开合
-    if (btn) btn.click();
+    if (q('[data-nt="checkup"]')) q('[data-nt="checkup"]').click();
     await waitFor(() => vis(q('#checkupView')), 4000);
     const histBtn = q('[data-act="open-history"]');
     if (histBtn) histBtn.click();
@@ -162,7 +177,7 @@ function buildPartB(fixtureText) {
   const log = (k, ok, note) => R.push({ k, ok: !!ok, note: note || '' });
   try {
     // 确保面板打开且处于准备步骤
-    if (!vis(q('#checkupView'))) { const b = q('#btnCheckup'); if (b) b.click(); await waitFor(() => vis(q('#checkupView')), 5000); }
+    if (!vis(q('#checkupView'))) { const b = q('[data-nt="checkup"]'); if (b) b.click(); await waitFor(() => vis(q('#checkupView')), 5000); }
     const back = q('[data-act="back-prepare"]');
     if (back) { back.click(); await sleep(400); }
 
@@ -238,6 +253,14 @@ function buildPartB(fixtureText) {
     const hc = q('[data-act="close-history"]');
     if (hc) hc.click();
     await waitFor(() => !q('.ck-hist'), 3000);
+    // 6) 体检记录合并到左侧任务列表，点击可重新打开结果
+    const ckRow = await waitFor(() => q('#taskList .task[data-ck]'), 5000);
+    log('体检记录同步到左侧任务列表', !!ckRow, ckRow ? (ckRow.innerText || '').replace(/\\s+/g, ' ').slice(0, 80) : '未找到体检任务');
+    if (ckRow) {
+      ckRow.click();
+      await waitFor(() => vis(q('#checkupView')) && q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on'), 5000);
+    }
+    log('左侧体检记录点击可重新打开结果', vis(q('#checkupView')) && q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on'));
   } catch (e) {
     log('B 部分执行', false, String(e && e.stack || e).slice(0, 400));
   }
