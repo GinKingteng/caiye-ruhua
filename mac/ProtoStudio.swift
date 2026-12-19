@@ -495,15 +495,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 }
             } else if kind == "spec" {
                 panel.title = T("选一个规范文件", "Choose a spec file")
-                panel.message = T("选 .docx / .pdf / .md / .txt / .json 规范文档，用于提炼或对比设计规范", "Pick a .docx / .pdf / .md / .txt / .json document to extract or compare a design spec")
+                panel.message = T("选 HTML / Axure（.rp / .zip）或 .docx / .pdf / .md / .txt / .json，用于提炼或对比设计规范", "Pick HTML / Axure (.rp / .zip) or a .docx / .pdf / .md / .txt / .json document to extract or compare a design spec")
                 panel.prompt = T("选择这个文件", "Choose This File")
                 if #available(macOS 11.0, *) {
-                    var types: [UTType] = [.pdf, .json, .plainText]
+                    var types: [UTType] = [.html, .zip, .pdf, .json, .plainText]
                     if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
                     if let md = UTType(filenameExtension: "md") { types.append(md) }
+                    if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
                     panel.allowedContentTypes = types
                 } else {
-                    panel.allowedFileTypes = ["docx", "pdf", "md", "txt", "json"]
+                    panel.allowedFileTypes = ["html", "htm", "rp", "zip", "docx", "pdf", "md", "txt", "json"]
                 }
             } else {
                 panel.title = T("选一个网页文件", "Choose a webpage file")
@@ -518,6 +519,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             panel.begin { resp in
                 completionHandler(resp == .OK ? panel.urls : nil)
             }
+        }
+    }
+
+    // WKWebView 默认不弹 JS alert/confirm 且直接返回 false；没有这两个代理，
+    // 页面里的删除确认、模式切换确认都会「点不动」。用原生 NSAlert 接管。
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: T("好", "OK"))
+        if let win = webView.window {
+            alert.beginSheetModal(for: win) { _ in completionHandler() }
+        } else {
+            alert.runModal()
+            completionHandler()
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: T("确定", "OK"))
+        alert.addButton(withTitle: T("取消", "Cancel"))
+        if let win = webView.window {
+            alert.beginSheetModal(for: win) { resp in completionHandler(resp == .alertFirstButtonReturn) }
+        } else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
         }
     }
 

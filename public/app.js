@@ -151,6 +151,7 @@ let VIEW = 'cmp';  // preview | cmp | src
 let MODE = 'html';
 let NEWHT = 'file';
 let WS = 'file';   // file | ai | checkup | spec
+let CK_OPEN_TOKEN = 0;   // 打开体检记录的异步令牌：用户切走 / 再点一条时，旧请求的回填作废
 let CK_TASKS = [];
 let CK_CUR = null;
 let TASK_FILTER = 'all';
@@ -263,6 +264,7 @@ function closeNewMenu() {
 
 function setWorkspace(kind) {
   kind = ['file', 'ai', 'checkup', 'spec'].includes(kind) ? kind : 'file';
+  CK_OPEN_TOKEN++;
   closeNewMenu();
   if (kind === 'file') {
     WS = 'file'; CUR = null; CK_CUR = null;
@@ -436,8 +438,9 @@ function openCheckupTask(id, mode) {
     toast('体检正在运行，等完成后再打开其他记录'); return;
   }
   mode = mode === 'spec' ? 'spec' : 'checkup';
+  const token = ++CK_OPEN_TOKEN;
   Promise.resolve(window.CheckupUI.openItem(id, mode)).then(ok => {
-    if (!ok) return;
+    if (!ok || token !== CK_OPEN_TOKEN) return;
     CK_CUR = id; CUR = null; WS = mode;
     closeNewMenu();
     if (window.CheckupUI.enter) window.CheckupUI.enter(mode);
@@ -446,6 +449,7 @@ function openCheckupTask(id, mode) {
 }
 
 function selectTask(id) {
+  CK_OPEN_TOKEN++;
   CUR = id;
   CK_CUR = null;
   WS = 'file';
@@ -1881,6 +1885,7 @@ function injectLocalStyles() {
 
 /* ---------- 新任务：顶栏两个直连按钮，不弹窗 ---------- */
 function openAiPanel() {
+  CK_OPEN_TOKEN++;
   CUR = null;
   CK_CUR = null;
   WS = 'ai';
@@ -2472,24 +2477,10 @@ function bind() {
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); $s('#btnFold').click(); }
   });
-  $s('#btnNewTask').onclick = (e) => {
-    const m = $('#newMenu');
-    if (!m) { setWorkspace('file'); return; }
-    e.stopPropagation();
-    m.hidden = !m.hidden;
-    $('#btnNewTask').setAttribute('aria-expanded', m.hidden ? 'false' : 'true');
+  $s('#btnNewTask').onclick = () => {
+    setWorkspace('file');
+    openFilePicker();
   };
-  if ($('#newMenu')) {
-    $('#newMenu').onclick = (e) => {
-      const b = e.target.closest('button[data-kind]');
-      if (!b) return;
-      setWorkspace(b.dataset.kind);
-    };
-  }
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest || !e.target.closest('.newacts')) closeNewMenu();
-  });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNewMenu(); });
   $s('#btnNewAi').onclick = openAiPanel;
   $s('#btnNew2').onclick = openFilePicker;
   $s('#btnNew2Ai').onclick = openAiPanel;

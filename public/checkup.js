@@ -283,7 +283,7 @@
   }
   function topHtml() {
     var running = CS.step === 'running';
-    return '<span class="ck-hint">' + esc(T(CS.mode === 'spec' ? '从设计规范文档提炼可复用的规范；AI 开启时只发送解析后的条款。' : '检查原型文件的结构、可编辑性与规范符合性；默认只在本机处理。')) + '</span>'
+    return '<span class="ck-hint">' + esc(T(CS.mode === 'spec' ? '从设计规范 / HTML / Axure 原型提炼可复用的设计规范；AI 开启时只发送解析后的条款。' : '检查原型文件的结构、可编辑性与规范符合性；默认只在本机处理。')) + '</span>'
       + '<span class="ck-grow"></span>'
       + '<button class="ck-btn sm" data-act="open-history">历史记录</button>';
   }
@@ -307,9 +307,9 @@
     var html = '<div class="ck-wrap">';
     if (!isSpec) {
       html += '<div class="ck-card"><div class="ck-title">原型文件 <span class="ck-sub">Axure .rp · Axure HTML 包 .zip · 单页 .html / .htm；可点击选择文件夹或整文件夹拖入（自动打包 zip 上传）</span></div>' + protoSectionHtml() + '</div>';
-      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">可选 · 上传后追加「规范符合性」比对</span></div>' + specSectionHtml(false) + '</div>';
+      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">可选 · HTML / Axure / Word / PDF 等，上传后追加「规范符合性」比对</span></div>' + specSectionHtml(false) + '</div>';
     } else {
-      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">支持 .docx / .pdf / .md / .txt / .json</span></div>' + specSectionHtml(true) + '</div>';
+      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json</span></div>' + specSectionHtml(true) + '</div>';
     }
     html += '<div class="ck-card"><div class="ck-title">选项</div>' + optionsHtml() + '</div>';
     html += errorAlertHtml();
@@ -347,10 +347,10 @@
   function specSectionHtml(main) {
     var s = CS.spec, html = '';
     if (!s) {
-      html += dropHtml('spec', '拖入规范文件', main ? '支持 .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定' : '可选：支持 .docx / .pdf / .md / .txt / .json');
+      html += dropHtml('spec', '拖入规范文件', main ? '支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定' : '可选：支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json');
       html += main ? '<div class="ck-folder-hint">提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。</div>'
         : '<div class="ck-folder-hint">规范条款按规则抽取（可量化条款自动判定，主观条款进入人工核对清单）；开启「AI 规范增强」可额外归纳条款。</div>';
-      html += '<input type="file" id="ckSpecFile" accept=".docx,.pdf,.md,.txt,.json" hidden>';
+      html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
       return html;
     }
     html += '<div class="ck-file"><div class="ck-file-ico">' + esc(fileBadge(s.name)) + '</div>'
@@ -363,7 +363,7 @@
     if (s.parse && s.parse.error) html += '<div class="ck-mt8">' + errorAlertHtml(s.parse.error) + '</div>';
     html += main ? '<div class="ck-folder-hint">提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。</div>'
       : '<div class="ck-folder-hint">规范条款按规则抽取；上传成功后可在结果页查看「规范符合性」比对。</div>';
-    html += '<input type="file" id="ckSpecFile" accept=".docx,.pdf,.md,.txt,.json" hidden>';
+    html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
     return html;
   }
   function aiApplies(which) {
@@ -598,7 +598,7 @@
   function pickSpecFile(f) {
     if (!f || CS.busy) return;
     var ext = extOf(f.name);
-    if (['docx', 'pdf', 'md', 'txt', 'json'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '规范文件仅支持 .docx / .pdf / .md / .txt / .json', '当前选择：' + f.name); render(); return; }
+    if (['html','htm','rp','zip','docx','pdf','md','txt','json'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '规范文件仅支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', '当前选择：' + f.name); render(); return; }
     if (f.size > LIMITS.spec) { CS.error = errObj('E_TOO_LARGE', '规范文件超过大小上限：' + fmtSize(f.size), '上限 ' + fmtSize(LIMITS.spec)); render(); return; }
     CS.error = null; CS.aiNotice = null; CS.preview = null;
     startSpecUpload(f);
@@ -711,7 +711,7 @@
       if (entries.length === 1 && entries[0].isFile) { var f = await entryFile(entries[0]); if (f) pickSpecFile(f); return; }
       if (!entries.length && plain.length) { pickSpecFile(plain[0]); return; }
       if (plain.length === 1) { pickSpecFile(plain[0]); return; }
-      CS.error = errObj('E_BAD_TYPE', '规范文件一次只能拖入一个文件', '支持 .docx / .pdf / .md / .txt / .json'); render(); return;
+      CS.error = errObj('E_BAD_TYPE', '规范文件一次只能拖入一个文件', '支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json'); render(); return;
     }
     if (!entries.length) {
       if (plain.length === 1) { pickProtoFile(plain[0]); return; }
@@ -957,7 +957,7 @@
     var notes = [];
     if (CS.mode === 'checkup' && !(CS.opts.aiSemantic && !aiBlocked('semantic'))) notes.push('AI 语义检查未开启（仅执行离线规则）');
     if (CS.mode === 'spec' || (CS.spec && CS.spec.uploadId)) { if (!(CS.opts.aiSpecEnhance && !aiBlocked('specEnhance'))) notes.push('AI 规范增强未开启（条款按规则抽取，正文按模板生成）'); }
-    notes.push('可先关闭面板，检查在后台继续；完成后可在历史记录中打开结果');
+    notes.push('检查在后台继续，期间不能切走；完成后可在左侧任务列表或「历史记录」打开结果');
     return notes.join(' · ');
   }
   function runFootHtml() {

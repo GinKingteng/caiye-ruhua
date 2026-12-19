@@ -84,7 +84,7 @@ export async function readSpec(filePath, opts = {}) {
   const fmt = opts.format || opts.ext || formatOf(filePath);
   const format = FORMAT_BY_EXT[String(fmt || '').toLowerCase()] || null;
   if (!format) {
-    throw fail('E_BAD_TYPE', { message: '规范文件类型不支持（支持 .docx / .pdf / .md / .txt / .json）' });
+    throw fail('E_BAD_TYPE', { message: '规范文件类型不支持（支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json）' });
   }
 
   let st;

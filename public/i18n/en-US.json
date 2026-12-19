@@ -1157,5 +1157,11 @@
     "从设计规范文档提炼可复用的规范；AI 开启时只发送解析后的条款。": "Extracts reusable rules from design spec documents; with AI on, only parsed clauses are sent.",
     "应用会发送基础的匿名使用统计（版本、平台、使用概况），用于了解各版本与功能的使用情况，帮助改进产品。": "The app sends basic anonymous usage statistics (version, platform, feature usage) to understand how versions and features are used and improve the product.",
     "本地转换在当前电脑完成；AI 生成使用你配置的服务商；检查更新与匿名使用统计会联系青藤坊官网，统计用于了解版本与功能的使用情况、帮助改进产品。": "Local conversion runs on this computer; AI generation uses your configured provider; update checks and anonymous usage statistics contact the official site to understand version and feature usage and improve the product."
-  }
+  },
+  "支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定": "Supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json; used to extract color / font / spacing / component / layout conventions",
+  "规范文件仅支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json": "Spec files support .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json",
+  "可选：支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json": "Optional: supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json",
+  "支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json": "Supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json",
+  "从设计规范 / HTML / Axure 原型提炼可复用的设计规范；AI 开启时只发送解析后的条款。": "Extract reusable design specs from design docs / HTML / Axure prototypes; AI sends only parsed clauses.",
+  "可选 · HTML / Axure / Word / PDF 等，上传后追加「规范符合性」比对": "Optional · HTML / Axure / Word / PDF etc., appends spec compliance comparison"
 }

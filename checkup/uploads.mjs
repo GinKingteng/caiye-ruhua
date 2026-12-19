@@ -14,7 +14,7 @@ const MAX = {
   text: 10 * 1024 * 1024,
 };
 const PROTOTYPE_EXT = new Set(['.rp', '.zip', '.html', '.htm']);
-const SPEC_EXT = new Set(['.docx', '.pdf', '.md', '.txt', '.json']);
+const SPEC_EXT = new Set(['.html', '.htm', '.rp', '.zip', '.docx', '.pdf', '.md', '.txt', '.json']);
 
 export function uploadRoot(ctx) { return join(ctx.getOut(), '体检', '.tmp'); }
 export function cleanupUploads(ctx) {

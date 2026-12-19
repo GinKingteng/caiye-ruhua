@@ -9,6 +9,7 @@ import {
 import { fail, isAppError } from './errors.mjs';
 import { parseSpec, formatOf } from './spec/read.mjs';
 import { compareSpec } from './spec/compare.mjs';
+import { parseClauses } from './spec/clauses.mjs';
 import { runSpecParseAi } from './ai/spec-parse.mjs';
 import { runSemanticCheck } from './ai/semantic.mjs';
 import { renderIrPages } from './input/render.mjs';
@@ -121,8 +122,34 @@ export async function inspectPrototype(ctx, cfg, upload, { mode = 'standard' } =
 }
 
 export async function inspectSpec(ctx, cfg, upload) {
+  const ext = String(upload.ext || '').toLowerCase() || ((/\.([A-Za-z0-9]+)$/.exec(String(upload.fileName || '')) || [])[1] ? '.' + /\.([A-Za-z0-9]+)$/.exec(String(upload.fileName || ''))[1].toLowerCase() : '');
+  const irSpec = ['.html', '.htm', '.rp', '.zip'].includes(ext);
+  if (irSpec) {
+    let ir;
+    if (ext === '.rp') ir = await parseRpToIr(upload.path, { name: upload.fileName, sourceHash: upload.sha256, timeoutMs: 120000 });
+    else ir = await parseHtmlToIr(upload.path, { name: upload.fileName, sourceHash: upload.sha256 });
+    assertIr(ir);
+    const tokens = extractDesignTokens(ir, { generatedAt: new Date().toISOString() });
+    let text = '';
+    try { text = buildDesignSpec({}, tokens, {}).md || ''; } catch {}
+    if (!text) text = JSON.stringify(tokens, null, 2);
+    const parsed = parseClauses(text, { format: 'md', limits: [] });
+    const clauses = parsed.clauses || [];
+    const byCategory = {};
+    let quantifiable = 0, manual = 0;
+    for (const c of clauses) {
+      byCategory[c.category] = (byCategory[c.category] || 0) + 1;
+      if (c.quantifiable) quantifiable += 1;
+      if (c.decision === 'manual') manual += 1;
+    }
+    return {
+      format: ext.slice(1), text, pages: [], clauses,
+      counts: { total: clauses.length, quantifiable, manual, byCategory },
+      limits: parsed.limits || [], fileName: upload.fileName, tokens,
+    };
+  }
   const fmt = formatOf(upload.fileName);
-  if (!fmt) throw fail('E_BAD_TYPE', { message: '规范文件类型不支持（支持 .docx / .pdf / .md / .txt / .json）' });
+  if (!fmt) throw fail('E_BAD_TYPE', { message: '规范文件类型不支持（支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json）' });
   const sp = await parseSpec(upload.path, { ...specRunOpts(ctx, cfg), ext: fmt });
   return {
     format: sp.format, text: sp.text, pages: sp.pages || [],
@@ -259,7 +286,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       checkCancel();
       setStage('tokens', '统计设计 Token');
       let tokens;
-      try { tokens = extractDesignTokens({ pages: [] }, { generatedAt: new Date().toISOString() }); }
+      try { tokens = sp.tokens || extractDesignTokens({ pages: [] }, { generatedAt: new Date().toISOString() }); }
       catch { tokens = { schema: 'caiye/design-tokens/1', generatedAt: new Date().toISOString(), confidence: {}, manualReview: [] }; }
       checkCancel();
       setStage('draft', '生成规范文档');

@@ -77,24 +77,14 @@ const PART_A = `(async () => {
   const log = (k, ok, note) => R.push({ k, ok: !!ok, note: note || '' });
 
   try {
-    const menuBtn = await waitFor(() => q('#btnNewTask'), 12000);
-    log('顶栏出现「新建」入口', !!menuBtn, menuBtn ? menuBtn.textContent.trim() : '未找到 #btnNewTask');
-    if (menuBtn) menuBtn.click();
-    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
-    const menuKinds = [...document.querySelectorAll('#newMenu button[data-kind]')].map(x => x.dataset.kind);
-    log('新建菜单四项齐全', ['file','ai','checkup','spec'].every(k => menuKinds.includes(k)), menuKinds.join(','));
+    const taskBtn = await waitFor(() => q('#btnNewTask'), 12000);
+    log('顶栏出现「新建」入口', !!taskBtn, taskBtn ? taskBtn.textContent.trim() : '未找到 #btnNewTask');
+    log('不再有「新建」下拉菜单', !q('#newMenu'));
     const btn = q('[data-nt="checkup"]');
     log('顶部四个模式标签存在', ['file','ai','checkup','spec'].every(k => q('[data-nt="' + k + '"]')));
-    if (menuBtn) menuBtn.click();
-    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
-    if (q('#newMenu button[data-kind="spec"]')) q('#newMenu button[data-kind="spec"]').click();
+    if (q('[data-nt="spec"]')) q('[data-nt="spec"]').click();
     await waitFor(() => q('[data-nt="spec"]') && q('[data-nt="spec"]').classList.contains('on') && vis(q('#checkupView')), 3000);
-    log('新建菜单切到提炼规范生效', q('[data-nt="spec"]') && q('[data-nt="spec"]').classList.contains('on') && vis(q('#checkupView')));
-    if (menuBtn) menuBtn.click();
-    await waitFor(() => q('#newMenu') && !q('#newMenu').hidden, 3000);
-    if (q('#newMenu button[data-kind="checkup"]')) q('#newMenu button[data-kind="checkup"]').click();
-    await waitFor(() => q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on') && vis(q('#checkupView')), 3000);
-    log('新建菜单切到原型体检生效', q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on') && vis(q('#checkupView')));
+    log('顶部标签切到提炼规范生效', q('[data-nt="spec"]') && q('[data-nt="spec"]').classList.contains('on') && vis(q('#checkupView')));
     if (btn) btn.click();
     const view = await waitFor(() => q('#checkupView'), 6000);
     await waitFor(() => vis(q('#checkupView')), 4000);
@@ -125,6 +115,8 @@ const PART_A = `(async () => {
     specBtn && specBtn.click();
     await waitFor(() => q('[data-act="start-check"]') && q('[data-act="start-check"]').textContent.includes('开始提炼'), 3000);
     log('切到「提炼设计规范」模式', q('[data-act="start-check"]') && q('[data-act="start-check"]').textContent.includes('开始提炼') && !q('#ckProtoFile'));
+    const specIn = q('#ckSpecFile');
+    log('规范文件接受 HTML 与 Axure', !!specIn && /\.html/.test(specIn.accept||'') && /\.rp/.test(specIn.accept||'') && /\.zip/.test(specIn.accept||''), specIn ? specIn.accept : '未找到 #ckSpecFile');
     q('[data-nt="checkup"]') && q('[data-nt="checkup"]').click();
     await waitFor(() => q('#ckProtoFile'), 3000);
     log('切回「原型体检」模式', !!q('#ckProtoFile'));
@@ -174,6 +166,7 @@ function buildPartB(fixtureText) {
   const waitFor = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { try { const v = fn(); if (v) return v; } catch {} await sleep(180); } return null; };
   const alerts = () => [...document.querySelectorAll('.ck-alert.err')].map(x => (x.innerText || '').trim()).filter(Boolean).join(' | ');
   const R = [];
+  window.confirm = () => true; // 无头浏览器不处理原生 confirm；真实客户端由 Swift WKUIDelegate 弹 NSAlert
   const log = (k, ok, note) => R.push({ k, ok: !!ok, note: note || '' });
   try {
     // 确保面板打开且处于准备步骤
@@ -261,6 +254,22 @@ function buildPartB(fixtureText) {
       await waitFor(() => vis(q('#checkupView')) && q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on'), 5000);
     }
     log('左侧体检记录点击可重新打开结果', vis(q('#checkupView')) && q('[data-nt="checkup"]') && q('[data-nt="checkup"]').classList.contains('on'));
+    // 7) 在结果页状态下逐一切换顶部四个标签，内容必须可见不空白
+    const tab = k => q('[data-nt="' + k + '"]');
+    const clickTab = async k => { const b = tab(k); if (b) b.click(); await sleep(350); };
+    await clickTab('file');
+    log('结果页→网页转原型可见内容', vis(q('#empty')) || vis(q('#done')) || vis(q('#running')) || vis(q('#queued')));
+    await clickTab('ai');
+    log('结果页→AI 起草可见内容', vis(q('#aiPanel')));
+    await clickTab('checkup');
+    await waitFor(() => vis(q('#checkupView')), 3000);
+    log('AI→原型体检可见内容', vis(q('#checkupView')) && (q('#checkupView').innerText || '').trim().length > 0);
+    await clickTab('spec');
+    await waitFor(() => vis(q('#checkupView')) && /开始提炼/.test(q('#checkupView').innerText || ''), 3000);
+    log('体检→提炼设计规范可见内容', vis(q('#checkupView')) && /开始提炼/.test(q('#checkupView').innerText || ''));
+    await clickTab('checkup');
+    await waitFor(() => vis(q('#checkupView')) && q('#ckSpecFile') === null, 3000);
+    log('提炼→原型体检可见内容', vis(q('#checkupView')) && /开始检查/.test(q('#checkupView').innerText || ''));
   } catch (e) {
     log('B 部分执行', false, String(e && e.stack || e).slice(0, 400));
   }
