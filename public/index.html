@@ -921,18 +921,7 @@ footer{height:28px;background:var(--nav-glass);border-top:1px solid var(--nav-li
           <div class="srow">
             <div class="sdet">
               <p class="slab">匿名使用统计</p>
-              <p class="shint">默认开启，用于了解产品使用情况、改进体验；关闭不影响任何功能。</p>
-              <div class="usage-note">
-                <b>采集什么：</b>每次启动上报一次「启动」事件（应用版本、平台与架构、系统版本、界面语言、渠道、时区、随机生成的安装 ID）；每次退出时记录本次使用时长，下次启动时一并上报。
-                <ul>
-                  <li>不采集：文件、路径、页面内容、任务标题、模型 Key、账号或 IP 地址。</li>
-                  <li>断网时在本地排队，联网后自动补发（最多保留 30 天）；离线和上报失败都不影响使用。</li>
-                  <li>关闭后立即清空本地统计队列并停止采集与上报；重新开启后下次启动恢复。</li>
-                </ul>
-              </div>
-            </div>
-            <div class="sctl">
-              <label class="chk"><input type="checkbox" id="cfgUsage" checked><span>开启匿名使用统计</span></label>
+              <p class="shint">应用会发送基础的匿名使用统计（版本、平台、使用概况），用于了解各版本与功能的使用情况，帮助改进产品。</p>
             </div>
           </div>
         </section>
@@ -997,7 +986,7 @@ footer{height:28px;background:var(--nav-glass);border-top:1px solid var(--nav-li
             <div class="sctl"><span class="upd-tip" id="updTip"></span><button class="btn2" id="btnCheckUpdate">检查更新</button><button class="btn2" id="btnOpenSite">青藤坊官网</button></div>
           </div>
           <div id="setAbout"><div class="kv"><span>版本</span><span>读取中…</span></div></div>
-          <div class="tip">本地转换不联网；AI 生成只把需求发给你配置的服务商；检查更新会访问青藤坊官网，不上传模型 Key 与内容。匿名使用统计只发送版本、平台、语言等基础信息与启动/使用时长事件，不采集文件、路径、页面内容、账号或 IP，可在「通用」里关闭。</div>
+          <div class="tip">本地转换在当前电脑完成；AI 生成使用你配置的服务商；检查更新与匿名使用统计会联系青藤坊官网，统计用于了解版本与功能的使用情况、帮助改进产品。</div>
         </section>
 
       </div>

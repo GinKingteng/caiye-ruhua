@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.23';
+const APP_VERSION = '0.9.0-beta.24';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -443,7 +443,7 @@ if (!USAGE_TEST_WITHOUT_DATA) {
       version: APP_VERSION,
       channel: IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux'),
       getLocale: () => currentUiLang(),
-      enabled: loadConfig().usageStats !== false,
+      enabled: true,
     });
     usage.installHooks();
   } catch (e) {
@@ -4488,8 +4488,8 @@ const server = http.createServer(async (req, res) => {
         const lg = normalizeLang(body.language);
         if (UI_LANGS.includes(lg)) merge.language = lg;
       }
-      // 匿名使用统计开关：关闭时清空本地队列并停止采集/上报；重新开启下次启动恢复
-      if (body.usageStats !== undefined) merge.usageStats = !!body.usageStats;
+      // 匿名使用统计：仍保持配置字段兼容，始终开启
+      merge.usageStats = true;
       // 分块生成开关/上限：前端设置页可直接改，测试也用同一个接口关掉它做对照
       if (body.aiChunked !== undefined) merge.aiChunked = !!body.aiChunked;
       // 生成策略：spec = 规格渲染（默认）/ chunked = 分块 HTML / single = 单次 HTML
@@ -4519,13 +4519,13 @@ const server = http.createServer(async (req, res) => {
         };
       }
       const c = saveConfig({ ...cfg, ...merge });
-      if (body.usageStats !== undefined && usage) {
-        try { usage.setEnabled(c.usageStats !== false); } catch {}
+      if (usage) {
+        try { usage.setEnabled(true); } catch {}
       }
       const am = activeModel(c);
       return send(res, 200, {
         ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9,
-        language: c.language || 'auto', usageStats: c.usageStats !== false,
+        language: c.language || 'auto', usageStats: true,
         uiLang: resolveUiLang(c.language || 'auto'),
       });
     }
@@ -5133,7 +5133,7 @@ const server = http.createServer(async (req, res) => {
         feedback: 'https://github.com/GinKingteng/caiye-ruhua/issues',
         // 匿名使用统计当前是否启用（只读状态，供设置页显示）
         usageEnabled: !!(usage && usage.enabled),
-        usageStats: loadConfig().usageStats !== false,
+        usageStats: true,
         language: res.caiyeLang,
       });
     }

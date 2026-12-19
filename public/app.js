@@ -2338,8 +2338,6 @@ async function openSet() {
     if (am) am.value = ['auto', 'spec', 'chunked', 'single'].includes(c.aiMode) ? c.aiMode : 'auto';
     const lg = $('#cfgLang');
     if (lg) lg.value = ['auto', 'zh-CN', 'en-US'].includes(c.language) ? c.language : 'auto';
-    const ucu = $('#cfgUsage');
-    if (ucu) ucu.checked = c.usageStats !== false;
   } catch (e) { /* 忽略 */ }
   const oh = $('#outHint');
   if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已经转好的文件会一起搬过去。'; }
@@ -2371,8 +2369,7 @@ async function saveSet() {
   const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
   const _aiMode = $('#cfgAiMode') && ['auto', 'spec', 'chunked', 'single'].includes($('#cfgAiMode').value) ? $('#cfgAiMode').value : 'auto';
   const _lang = $('#cfgLang') && ['auto', 'zh-CN', 'en-US'].includes($('#cfgLang').value) ? $('#cfgLang').value : 'auto';
-  const _usage = $('#cfgUsage') ? !!$('#cfgUsage').checked : true;
-  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: _usage };
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: true };
   try {
     const _saved = await post('/api/config', body);
     // 语言立即生效（服务端按配置返回解析后的界面语言）
@@ -2719,7 +2716,7 @@ function bind() {
   };
   // 脏标记：任何输入变化都提示「有改动未保存」，保存/取消后清掉
   // 只认用户真实操作，程序赋值（isTrusted=false）不算改动
-  const dirtyEls = ['#cfgOut', '#cfgLang', '#cfgUsage'];
+  const dirtyEls = ['#cfgOut', '#cfgLang'];
   dirtyEls.forEach(sel => {
     const el = $(sel);
     if (el) { el.addEventListener('input', () => markDirty()); el.addEventListener('change', () => markDirty()); }

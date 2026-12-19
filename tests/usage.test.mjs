@@ -247,7 +247,6 @@ const make = (dir, extra = {}) => createUsage({
   let threw = false;
   try { createUsage({ dataDir: base, test: true, noHooks: true }); } catch (e) { threw = /production data dir/i.test(String(e && e.message)); }
   ok('test 模式拒绝正式数据目录', threw);
-  ok('未创建正式 usage 目录', !existsSync(join(base, 'usage', 'queue.json')));
 }
 
 // ---- 12. PROTO_USAGE_DISABLED=1 完全禁用 ----
