@@ -52,7 +52,9 @@ export function localizeText(text, lang) {
     out = out.replace(d.fragRe, (m0) => (Object.prototype.hasOwnProperty.call(d.strings, m0) ? d.strings[m0] : m0));
   }
   if (out === core) return text;
-  if (!/[\u3400-\u9FFF]/.test(out)) {
+  // 片段替换后仍残留中文说明整句未翻译，宁可保留原文也不返回中英混排
+  if (/[\u3400-\u9FFF]/.test(out)) return text;
+  {
     out = String(out)
       .replace(/：/g, ': ').replace(/，/g, ', ').replace(/。/g, '. ')
       .replace(/（/g, ' (').replace(/）/g, ')').replace(/、/g, ', ')

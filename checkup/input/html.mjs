@@ -246,6 +246,12 @@ function styleFromAttrs(attrs) {
     else { const n = Number(css['line-height']); if (Number.isFinite(n) && n > 0 && n < 5) style.lineHeight = Math.round(n * (fs || 16) * 100) / 100; }
   }
   if (css['text-align']) style.textAlign = css['text-align'];
+  // 溢出/换行：VS-03 靠它们区分「可滚动容器」与「固定盒子截断」，不解析会让 height/width 估算误报
+  if (css.overflow) style.overflow = css.overflow;
+  if (css['overflow-x']) style.overflowX = css['overflow-x'];
+  if (css['overflow-y']) style.overflowY = css['overflow-y'];
+  if (css['white-space']) style.whiteSpace = css['white-space'];
+  if (css['text-overflow']) style.textOverflow = css['text-overflow'];
   const radius = parsePx(css['border-radius']);
   if (radius) style.radius = radius;
   if (css.opacity != null) { const n = Number(css.opacity); if (Number.isFinite(n)) style.opacity = n; }
@@ -537,6 +543,7 @@ export function parseHtmlDocument(htmlText, opts = {}) {
       maxLength: attrs.maxlength != null && Number.isFinite(Number(attrs.maxlength)) ? Number(attrs.maxlength) : undefined,
       options: el._options || undefined,
       target: attrs.target ? String(attrs.target) : undefined,
+      labelFor: tag === 'label' && attrs.for != null ? String(attrs.for) : undefined,
     };
     for (const k of Object.keys(meta)) if (meta[k] === undefined) delete meta[k];
 
@@ -580,7 +587,9 @@ export function parseHtmlDocument(htmlText, opts = {}) {
     };
     if (type === 'image') {
       const src = String(attrs.src ?? '');
-      if (src && !checkImage(src)) {
+      const exists = src ? checkImage(src) : false;
+      meta.imageExists = exists;
+      if (src && !exists) {
         warnings.push({ code: 'IMAGE_MISSING', detail: `图片资源不存在或无法读取：${src}`, pageId, nodeId: id });
       }
     }
@@ -710,13 +719,45 @@ export function parseHtmlDocument(htmlText, opts = {}) {
   };
   for (const n of topNodes) addNode(n, null);
 
+  // <label for="id"> / <label>…<input>…</label> 关联：给控件补 meta.label，WD-07 不误报
+  const byHtmlId = new Map();
+  for (const n of flat) if (n.meta && n.meta.htmlId) byHtmlId.set(String(n.meta.htmlId), n);
+  const FORM_TYPES = new Set(['input-text', 'input-password', 'select', 'textarea', 'checkbox', 'radio']);
+  const labelTextOf = (n) => collapseText([n.text, ...(n.children || []).map(id => flat.find(x => x.id === id)?.text || '')].join(' '));
+  for (const n of flat) {
+    if (!n.meta || !n.meta.labelFor) continue;
+    const target = byHtmlId.get(String(n.meta.labelFor));
+    if (target && FORM_TYPES.has(target.type) && !target.meta.label) {
+      const txt = labelTextOf(n);
+      if (txt) target.meta.label = txt;
+    }
+  }
+  // 包裹式 label：label 节点内部的后代控件继承 label 文本
+  const flatById = new Map(flat.map(n => [n.id, n]));
+  const collectControls = (n, out) => {
+    for (const cid of n.children || []) {
+      const c = flatById.get(cid);
+      if (!c) continue;
+      if (FORM_TYPES.has(c.type) && !c.meta.label) out.push(c);
+      collectControls(c, out);
+    }
+  };
+  for (const n of flat) {
+    if (n.type !== 'label' && !(n.meta && n.meta.tag === 'label')) continue;
+    const controls = [];
+    collectControls(n, controls);
+    const txt = labelTextOf(n);
+    if (!txt) continue;
+    for (const c of controls) c.meta.label = txt;
+  }
+
   const pageHeight = Math.max(320, Math.ceil(bottom + 24));
   limits.push('通用 HTML：无浏览器渲染布局，坐标为按文档顺序的估算值（bbox 仅作定位参考）');
   warnings.push({ code: 'TEXT_MEASURE_ESTIMATED', detail: 'HTML 文字尺寸按字符数与字号估算，未做真实字体测量', pageId });
 
   const page = {
     id: pageId,
-    name: pageName || title || pageId,
+    name: pageName || title || '未命名页面',
     width: pageWidth,
     height: pageHeight,
     nodes: flat,
@@ -938,7 +979,15 @@ export async function parseHtmlToIr(filePathOrBuffer, opts = {}) {
   }
   if (!pageName) {
     const tm = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text);
-    pageName = tm ? collapseText(decodeEntities(tm[1])) : baseName.replace(/\.html?$/i, '');
+    // 没有 <title> 时不要拿文件名兜底：页面标题缺失要能被 ST-02 识别
+    let title = tm ? collapseText(decodeEntities(tm[1])) : '';
+    // <title>!!!</title> 这类只有标点/无意义字符的标题：回退到 h1，再回退到默认名（文件名）
+    if (title && !/[\p{L}\p{N}]/u.test(title)) {
+      const h1m = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(text);
+      const h1 = h1m ? collapseText(decodeEntities(h1m[1].replace(/<[^>]+>/g, ''))) : '';
+      title = h1 && /[\p{L}\p{N}]/u.test(h1) ? h1 : baseName.replace(/\.[^.]+$/, '');
+    }
+    pageName = title;
   }
   const ir = htmlToIr(text, {
     name: baseName, pageName, fileName: loaded.name || baseName, baseDir: loaded.baseDir || null,

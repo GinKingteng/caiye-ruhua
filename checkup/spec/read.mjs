@@ -116,6 +116,11 @@ export async function readSpec(filePath, opts = {}) {
       timeoutMs: opts.timeoutMs,
     });
     const text = res.pages.map((p) => p.text).join('\n\n');
+    if (!String(text).trim()) {
+      throw fail('E_SPEC_SCAN', {
+        message: `未能从 PDF 提取到文本（共 ${res.pageCount || res.pages.length} 页，可能是扫描件或图片型 PDF），请改用 Word / Markdown / HTML 规范`,
+      });
+    }
     return {
       sourceFile,
       format,
@@ -165,7 +170,17 @@ export async function readSpec(filePath, opts = {}) {
     try {
       parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
     } catch (err) {
-      throw fail('E_SPEC_PARSE', { message: `JSON 解析失败：${String(err?.message || err).slice(0, 160)}` });
+      const msg = String(err?.message || err);
+      const posM = /position (\d+)/.exec(msg);
+      let where = '';
+      if (posM) {
+        const pos = Number(posM[1]);
+        const before = text.slice(0, pos);
+        const line = before.split('\n').length;
+        const col = pos - before.lastIndexOf('\n');
+        where = `（第 ${line} 行第 ${col} 列附近）`;
+      }
+      throw fail('E_SPEC_PARSE', { message: `JSON 规范文件格式不对${where}，请检查括号、引号和逗号是否完整、成对` });
     }
     const lines = flattenJson(parsed);
     if (!lines.length) throw fail('E_SPEC_EMPTY', { message: 'JSON 规范中没有任何键值' });
@@ -189,20 +204,27 @@ export async function readSpec(filePath, opts = {}) {
  */
 export async function parseSpec(filePath, opts = {}) {
   const read = await readSpec(filePath, opts);
-  const { clauses, limits } = parseClauses(read.text, {
+  // PDF 条款切分依赖页面结构（页/行），不能只传拼接后的纯文本，否则会得到 0 条
+  const clauseInput = read.format === 'pdf' ? (Array.isArray(read.pages) ? read.pages : []) : read.text;
+  const { clauses, limits } = parseClauses(clauseInput, {
     format: read.format,
     blocks: read.blocks,
     mediaCount: read.mediaCount,
     limits: read.limits,
   });
+  if (read.format === 'pdf' && clauses.length === 0) {
+    throw fail('E_SPEC_SCAN', {
+      message: `未能从 PDF 提取到可用的规范条款（共 ${read.pageCount || (read.pages || []).length} 页，可能是扫描件或版式无法识别），请改用 Word / Markdown / TXT 规范`,
+    });
+  }
 
   const byCategory = {};
   let quantifiable = 0;
   let manual = 0;
   for (const c of clauses) {
     byCategory[c.category] = (byCategory[c.category] || 0) + 1;
-    if (c.quantifiable) quantifiable += 1;
     if (c.decision === 'manual') manual += 1;
+    else quantifiable += 1;
   }
   return {
     sourceFile: filePath,

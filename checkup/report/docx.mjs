@@ -149,13 +149,14 @@ function renderReport(doc, model, opts) {
     doc.para('本次体检未进行规范比对（未提供规范文件）。规范类比未执行时不计入问题数，也不计入符合率。', { color: '627D98' });
   } else {
     doc.table(['指标', '数量'], [
-      ['条款总数', String(sc.clauses)], ['自动可判定', String(sc.auto)], ['通过', String(sc.pass)],
-      ['不通过', String(sc.fail)], ['人工待确认', String(sc.manual)], ['自动判定率', pct(sc.pass + sc.fail, sc.clauses)],
+      ['条款总数', String(sc.total)], ['可判定条款', String(sc.clauses)], ['冲突单列', String(sc.conflictCount || 0)],
+      ['自动可判定', String(sc.auto)], ['通过', String(sc.pass)],
+      ['不通过', String(sc.fail)], ['人工待确认', String(sc.manual)], ['自动判定率', pct(sc.auto, sc.clauses)],
     ], { widths: [3000, 1500] });
     doc.table(['状态', '含义', '数量', '计入符合率'], [
-      ['符合（pass）', '原型符合规范条款（自动判定通过）', String(sc.pass), '是（分母为条款总数）'],
-      ['不符合（fail）', '原型不符合规范条款', String(sc.fail), '是（分母为条款总数）'],
-      ['需人工确认（manual）', '无法自动判定，由人工复核', String(sc.manual), '否（分母为条款总数）'],
+      ['符合（pass）', '原型符合规范条款（自动判定通过）', String(sc.pass), '是（分母为可判定条款数）'],
+      ['不符合（fail）', '原型不符合规范条款', String(sc.fail), '是（分母为可判定条款数）'],
+      ['需人工确认（manual）', '无法自动判定，由人工复核', String(sc.manual), '否（分母为可判定条款数）'],
     ], { widths: [1800, 3600, 900, 1800] });
     if (Array.isArray(sc.conflicts) && sc.conflicts.length) {
       doc.heading(`冲突项（${sc.conflicts.length}）`, 2);

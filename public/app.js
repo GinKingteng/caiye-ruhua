@@ -2,19 +2,47 @@
 
 /* ---------- 小工具 ---------- */
 const $ = s => document.querySelector(s);
+function httpStatusOf(text) {
+  const m = String(text || '').match(/(?:服务商返回|HTTP|status)\s*[:：]?\s*(\d{3})/i);
+  return m ? Number(m[1]) : 0;
+}
+// 模型/服务商接口报错 → 人话（不暴露原始 JSON / 英文堆栈）
+function modelErrText(msg) {
+  const raw = String(msg || '').split(/\n\s+at\s/)[0].split(/\r?\n/)[0].trim();
+  if (!raw) return '';
+  if (/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i.test(raw)) return '连不上服务地址（检查网络和接口地址是否正确）';
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|getaddrinfo|EAI_AGAIN/i.test(raw)) return '连不上服务地址（检查网络和接口地址是否正确）';
+  if (/timeout|Timed out|ETIMEDOUT|aborted|AbortError/i.test(raw)) return '等得太久，服务没响应，稍后再试';
+  const code = httpStatusOf(raw);
+  if (code === 401 || code === 403 || /invalid.*key|incorrect api key|unauthorized|invalid_api_key/i.test(raw)) return '密钥不对或没有权限，去服务商控制台核对 API Key';
+  if (code === 404 || /model.*not.*found|does not exist|no such model|model_not_found/i.test(raw)) return '接口地址或模型名不对，检查服务商、地址和模型名';
+  if (code === 429) return '请求太频繁或账户额度不足，稍后再试或检查服务商账户';
+  if (code === 402 || /insufficient|quota|balance/i.test(raw)) return '账户额度不足，检查服务商余额或换一个服务商';
+  if (code >= 500) return '模型服务暂时出错，稍后再试';
+  return '';
+}
 // 把接口原始报错翻成人话：不把英文/JSON 直接甩给用户，原始信息折叠在括号里
 function friendly(msg) {
-  const raw = String(msg || '');
+  // 带调用栈的错误只取第一行，不让堆栈出现在界面里
+  const raw = String(msg || '').split(/\n\s+at\s/)[0].split(/\r?\n/)[0].trim();
   if (!raw) return '出了点问题，重试一次试试';
+  const isModelCtx = /服务商|模型|model|API\s*key|apikey|接口|base/i.test(raw);
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|Load failed|NetworkError:?.*|network error|fetch failed)$/i.test(raw)) return '连不上本地服务（可能刚断开或正在重启）';
+  const mtext = modelErrText(raw);
+  if (mtext) return mtext;
   const pairs = [
+    [/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i, '连不上本地服务（可能刚断开或正在重启）', false],
+    [/EACCES|EPERM|EROFS|E_OUT_READONLY|E_PERM\b|permission denied|read-only file system|只读文件系统|没有写入权限/i, '这个位置没有写入权限，换个可写的目录，或在系统设置里允许访问文件', false],
+    [/ENOSPC|no space left|磁盘空间/i, '磁盘空间不够了，清理一下再试', false],
     [/timeout|Timed out|ETIMEDOUT/i, '等得太久，没等到结果'],
-    [/ENOTFOUND|getaddrinfo|ECONNREFUSED/i, '连不上服务'],
+    [/ENOTFOUND|getaddrinfo|ECONNREFUSED|ECONNRESET/i, '连不上服务'],
     [/not found|ENOENT|不存在/i, '文件不在了'],
     [/rgba|E_NODE_TYPE|property|Invalid JSON/i, '转换时碰到不支持的写法'],
     [/Unsupported/i, '这个格式暂不支持'],
     [/spawn|python/i, '转换引擎没启动起来'],
   ];
-  for (const [re, zh] of pairs) if (re.test(raw)) return zh + '（' + raw.slice(0, 80) + '）';
+  for (const [re, zh, keepRaw] of pairs) if (re.test(raw)) return zh + (keepRaw === false ? '' : '（' + raw.slice(0, 80) + '）');
+  if (isModelCtx && /^[{[]/.test(raw.trim())) return '模型服务返回了异常，请检查服务商、地址和模型名';
   if (/^[{[]/.test(raw.trim()) || /^[A-Za-z_]+Error/.test(raw.trim())) return '转换没成功（' + raw.slice(0, 80) + '）';
   return raw.length > 100 ? raw.slice(0, 100) + '…' : raw;
 }
@@ -44,8 +72,11 @@ async function api(path, opt = {}) {
   const ct = r.headers.get('content-type') || '';
   const body = ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) {
-    const m = (body && body.error) || (typeof body === 'string' ? body : '') || `HTTP ${r.status}`;
-    throw new Error(m);
+    const m = (body && body.error ? String(body.error) + (body.hint ? '。' + body.hint : '') : (typeof body === 'string' ? body : '')) || `HTTP ${r.status}`;
+    const err = new Error(m);
+    if (body && body.code) err.code = body.code;
+    if (body && body.hint) err.hint = body.hint;
+    throw err;
   }
   return body;
 }
@@ -79,6 +110,26 @@ async function postRetry(path, data, opt, tries = 2) {
 // 把技术错误翻译成「一句人话 + 一条能做的事」
 function explain(msg) {
   const m = String(msg || '');
+  if (/上次没跑完/.test(m)) {
+    return { title: '上次没跑完',
+      text: '窗口被关了或者应用重启了，那次转换没有跑完。重新拖一次文件就行。',
+      actions: ['tofile'] };
+  }
+  if (/Failed to fetch|Load failed|NetworkError|连不上本地服务|连不上服务/i.test(m)) {
+    return { title: '连不上本地服务',
+      text: '本地引擎刚断开，或者还在重启。稍等几秒再点「再试一次」；如果一直连不上，完全退出 裁页入画 再打开。',
+      actions: ['retry', 'tofile'] };
+  }
+  if (/401|invalid.*key|api key.*(不对|无效|错误)|unauthorized/i.test(m)) {
+    return { title: 'AI 的 Key 不对',
+      text: '去设置里换一个 Key，或者先用「HTML 转原型」，那条路不花钱、也不用 Key。',
+      actions: ['toset', 'tofile'] };
+  }
+  if (/EACCES|EPERM|EROFS|E_OUT_READONLY|E_PERM\b|permission denied|read-only file system|只读文件系统|没有写入权限|写入权限/i.test(m)) {
+    return { title: '这个位置写不进去',
+      text: '产物目录没有写入权限。到设置里换一个可写的目录，或在「系统设置 › 隐私与安全性 › 文件与文件夹」里允许裁页入画访问文件。',
+      actions: ['toset', 'sysset', 'retry'] };
+  }
   if (/只返回了思考过程|没有返回内容|returned.*no content/i.test(m)) {
     return { title: '模型这次没有输出页面',
       text: '它把额度花在了思考上，没腾出空间写页面（已自动加长额度重试过一次）。再点重试；还这样就去设置换一个模型，或把需求拆成单页。',
@@ -88,11 +139,6 @@ function explain(msg) {
     return { title: '这个页面太大了，一次写不完',
       text: '模型一次能写的内容有上限（已自动加长额度重试过一次）。把需求拆小：一次一页、少几个区块，成功率会高很多；也可以先用 HTML 转原型。',
       actions: ['retry-lite', 'tofile', 'edit'] };
-  }
-  if (/401|invalid.*key|api key/i.test(m)) {
-    return { title: 'AI 的 Key 不对',
-      text: '去设置里换一个 Key，或者先用「HTML 转原型」，那条路不花钱、也不用 Key。',
-      actions: ['toset', 'tofile'] };
   }
   if (/402|insufficient|balance|quota/i.test(m)) {
     return { title: 'AI 账户额度不够了',
@@ -130,17 +176,40 @@ function explain(msg) {
 }
 const ACT_LABEL = {
   'retry': '再试一次', 'retry-lite': '少写几个区块再试', 'tofile': '换成 HTML 转原型',
-  'edit': '改一下需求', 'toset': '去设置'
+  'edit': '改一下需求', 'toset': '去设置', 'sysset': '打开系统设置'
 };
 
 function failAction(act, t) {
   if (act === 'retry' || act === 'retry-lite') {
     if (t.kind === 'prompt') { openAiPanel(); return; }
-    toast('再拖一次这个文件就行'); selectTask(t.id); show('running'); return;
+    // 持有源网页时直接重跑同一任务（SH-191：只读目录恢复权限后点「再试一次」应真的重转）
+    if (t._html != null) {
+      t.status = 'queued'; t.err = ''; t.stage = '排队中';
+      saveTasks(); renderTasks();
+      CUR = t.id;
+      try { show('running'); renderRun(t); } catch (e) {}
+      runQueue();
+      return;
+    }
+    // 源网页不在内存里：尝试从服务端取回；取不到就请用户重新选文件
+    if (t.htmlName) {
+      fetch('/api/html?name=' + encodeURIComponent(t.htmlName), { headers: authHeaders() })
+        .then(r => r.ok ? r.text() : null).then(html => {
+          if (html != null && html !== '') {
+            t._html = html; t.status = 'queued'; t.err = ''; t.stage = '排队中';
+            saveTasks(); renderTasks(); CUR = t.id;
+            try { show('running'); renderRun(t); } catch (e) {}
+            runQueue();
+          } else { toast('源网页已不在了，请重新选择这个文件再试一次'); openFilePicker(); }
+        }).catch(() => { toast('请重新选择这个文件再试一次'); openFilePicker(); });
+      return;
+    }
+    toast('请重新选择这个文件再试一次'); openFilePicker(); return;
   }
   if (act === 'tofile') { openFilePicker(); return; }
   if (act === 'edit') { openAiPanel(); return; }
-  if (act === 'toset') { openSettings(); return; }
+  if (act === 'toset') { openSet(); return; }
+  if (act === 'sysset') { openSystemSettings(); return; }
 }
 
 /* ---------- 状态 ---------- */
@@ -157,9 +226,14 @@ let CK_CUR = null;
 let TASK_FILTER = 'all';
 let QUEUE = [];
 let RUNNING = false;
+let _unloading = false;
+try {
+  window.addEventListener('pagehide', () => { _unloading = true; });
+  window.addEventListener('beforeunload', () => { _unloading = true; });
+} catch (e) {}
 
 const LS_KEY = 'cyrh.tasks.v1';
-const PERSIST = ['id','kind','title','status','htmlName','rpName','rpSize','previewName','pages','nodes','seconds','err','time','stage','prompt','versions','rpVersionUsed'];
+const PERSIST = ['id','kind','title','status','htmlName','rpName','rpSize','previewName','pages','nodes','seconds','err','time','stage','prompt','versions','rpVersionUsed','rpWarning','genWarnings','legacyFail','onServer'];
 function saveTasks() {
   try {
     const slim = TASKS.slice(0, 120).map(t => {
@@ -268,6 +342,8 @@ function setWorkspace(kind) {
   closeNewMenu();
   if (kind === 'file') {
     WS = 'file'; CUR = null; CK_CUR = null;
+    try { localStorage.setItem('cyrh.ws.v1', 'file'); } catch (e) {}
+    try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
     if (window.CheckupUI) window.CheckupUI.leave();
     show('empty'); syncTabs('file'); renderTasks();
     return;
@@ -277,26 +353,78 @@ function setWorkspace(kind) {
     openAiPanel();
     return;
   }
+  if (!window.CheckupUI) {
+    // checkup.js 没加载出来（404 / 脚本报错）：给出可操作的重试入口，不留白屏
+    showCheckupLoadError(kind);
+    return;
+  }
   if (window.CheckupUI) {
-    const ckRunning = window.CheckupUI.isRunning && window.CheckupUI.isRunning();
-    const ckMode = (window.CheckupUI.getMode && window.CheckupUI.getMode()) === 'spec' ? 'spec' : 'checkup';
-    if (ckRunning && kind !== ckMode) {
-      toast('体检运行中，完成后可切换模式');
-      syncTabs(WS); return;
-    }
     const ok = window.CheckupUI.enter(kind);
     if (ok === false) {
       const m = (window.CheckupUI.getMode && window.CheckupUI.getMode()) || WS;
       WS = m === 'spec' ? 'spec' : (m === 'checkup' ? 'checkup' : WS);
+      try { localStorage.setItem('cyrh.ws.v1', WS); } catch (e) {}
       if (WS === 'checkup' || WS === 'spec') { show('checkup'); syncTabs(WS); }
       return;
     }
   }
   WS = kind; CUR = null; CK_CUR = null;
+  try { localStorage.setItem('cyrh.ws.v1', kind); } catch (e) {}
   show('checkup'); syncTabs(kind); renderTasks();
 }
 window.__openWorkspace = setWorkspace;
 window.setWorkspace = setWorkspace;
+
+// 体检功能加载失败时的兜底屏（checkup.js 404 / 语法错误 / 被拦截）
+function showCheckupLoadError(kind) {
+  kind = kind === 'spec' ? 'spec' : 'checkup';
+  WS = kind; CUR = null;
+  show('checkup'); syncTabs(kind);
+  const host = $('#checkupView');
+  if (!host) { toast('体检功能没加载出来，请重启应用再试'); return; }
+  let el = document.getElementById('ckLoadErr');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'ckLoadErr';
+    host.appendChild(el);
+  }
+  el.hidden = false;
+  const en = isEnUi();
+  el.innerHTML = '<div style="padding:48px 24px;text-align:center;line-height:1.9">'
+    + '<div style="font-size:15px;font-weight:600;color:var(--ink);margin-bottom:8px">'
+    + (en ? 'Checkup module did not load' : '体检功能没加载出来') + '</div>'
+    + '<div style="font-size:12.5px;color:var(--muted);margin-bottom:16px">'
+    + (en ? 'The local service may have just restarted, or this build is missing a file. Retry loading below.'
+          : '可能是本地服务刚重启，或者安装包缺了文件。点下面重新加载；还不行就退出重开应用。')
+    + '</div>'
+    + '<button id="ckLoadRetry" class="btn2 pri" type="button" style="height:32px;padding:0 20px">'
+    + (en ? 'Reload checkup' : '重新加载体检功能') + '</button></div>';
+  const btn = el.querySelector('#ckLoadRetry');
+  if (btn) btn.onclick = () => reloadCheckupScripts(kind, btn);
+}
+function reloadCheckupScripts(kind, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = isEnUi() ? 'Loading…' : '加载中…'; }
+  const load = (src, id) => new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.id = id; s.src = src + '?r=' + Date.now();
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('load failed'));
+    document.head.appendChild(s);
+  });
+  Promise.resolve()
+    .then(() => window.CKZip ? null : load('/static/checkup-zip.js', 'ckZipScript2'))
+    .then(() => load('/static/checkup.js', 'ckScript2'))
+    .then(() => {
+      if (!window.CheckupUI) throw new Error('still missing');
+      const el = document.getElementById('ckLoadErr'); if (el) el.hidden = true;
+      const ok = window.CheckupUI.enter(kind);
+      if (ok !== false) { WS = kind; try { localStorage.setItem('cyrh.ws.v1', kind); } catch (e) {} show('checkup'); syncTabs(kind); }
+    })
+    .catch(() => {
+      if (btn) { btn.disabled = false; btn.textContent = isEnUi() ? 'Reload checkup' : '重新加载体检功能'; }
+      toast(isEnUi() ? 'Still unable to load. Restart the app and try again.' : '还是没加载出来，请退出重开应用');
+    });
+}
 
 /* ---------- 任务列表 ---------- */
 // 任务状态的唯一出口：界面任何地方都不许自己拼状态词
@@ -357,6 +485,21 @@ function refreshCheckupTasks() {
         specFail: sc && sc.fail != null ? sc.fail : it.specFail
       };
     });
+    // 正在跑的体检/规范：放进任务列表，切到别的页面也能看到它还在跑
+    try {
+      const run = window.CheckupUI && window.CheckupUI.getRunning && window.CheckupUI.getRunning();
+      if (run && run.id) {
+        CK_TASKS = CK_TASKS.filter(t => t.cid !== run.id);
+        CK_TASKS.unshift({
+          isCheckup: true, id: 'ck:' + run.id, cid: run.id,
+          mode: run.mode === 'spec' ? 'spec' : 'checkup',
+          title: run.title || '', status: 'running', running: true,
+          stage: run.stage || '', detail: run.detail || '',
+          elapsedMs: run.elapsedMs || 0, done: run.done || 0, total: run.total || 0,
+          time: Date.now()
+        });
+      }
+    } catch (e) {}
     try { renderTasks(); } catch (e) {}
   }).catch(() => {});
 }
@@ -388,11 +531,6 @@ function renderTasks() {
   ].sort((a, b) => taskTimeMs(b.time) - taskTimeMs(a.time));
   const n = all.length;
   const cnt = $('#taskCnt');
-  if (cnt) cnt.textContent = String(n);
-  if (!n) {
-    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">' + esc(T('还没有任务。')) + '<br>' + esc(T('从「新建」或顶部标签开始：转网页、AI 起草、原型体检、提炼设计规范。')) + '</div>';
-    return;
-  }
   const kw = (($('#taskQ') || {}).value || '').trim().toLowerCase();
   const list = all.filter(t => {
     if (TASK_FILTER !== 'all' && t._ws !== TASK_FILTER) return false;
@@ -400,6 +538,13 @@ function renderTasks() {
     const lbl = t.isCheckup ? (t.mode === 'spec' ? '提炼设计规范' : '原型体检') : (t.kind === 'prompt' ? 'AI 起草' : '网页转原型');
     return ((t.title || '') + ' ' + lbl).toLowerCase().includes(kw);
   });
+  // 计数跟着类型筛选走（CORE-089：选 AI/体检/规范显示筛选后数量）；
+  // 搜索只过滤展示行，不改计数与任务数据（CORE-085：搜无匹配时计数不变）
+  if (cnt) cnt.textContent = String(all.filter(t => TASK_FILTER === 'all' || t._ws === TASK_FILTER).length);
+  if (!n) {
+    box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint);line-height:1.7">' + esc(T('还没有任务。')) + '<br>' + esc(T('从「新建」或顶部标签开始：转网页、AI 起草、原型体检、提炼设计规范。')) + '</div>';
+    return;
+  }
   if (!list.length) {
     box.innerHTML = '<div style="padding:16px 10px;font-size:11.5px;color:var(--faint)">' + esc(T('没有匹配的任务')) + '</div>';
     return;
@@ -408,40 +553,91 @@ function renderTasks() {
     if (t.isCheckup) {
       const badge = t.mode === 'spec' ? '规范' : '体检';
       let meta = t.mode === 'spec' ? '提炼设计规范' : '原型体检';
-      if (t.issues != null) meta += ' · 问题 ' + t.issues;
-      if (t.specFail != null) meta += ' · 规范不符合 ' + t.specFail;
-      return `<div class="task${CK_CUR && t.cid === CK_CUR ? ' on' : ''}" data-ck="${esc(t.cid)}" data-mode="${esc(t.mode)}">
-        <div class="t-t"><span class="t-k ${t.mode === 'spec' ? 'spec' : 'ck'}">${esc(T(badge))}</span><span data-no-i18n>${esc(t.title || T('未命名'))}</span></div>
-        <div class="t-m"><i class="t-dot ok"></i><span>${esc(T(meta))}</span><span class="t-time">${fmtTaskTime(t.time)}</span></div>
+      if (t.running) {
+        meta = T(t.mode === 'spec' ? '规范提炼中' : '体检运行中');
+        if (t.stage) meta += ' · ' + t.stage;
+        if (t.detail) meta += ' · ' + t.detail;
+        else if (t.total) meta += ' · ' + (t.done || 0) + '/' + t.total;
+      } else {
+        if (t.issues != null) meta += ' · 问题 ' + t.issues;
+        if (t.specFail != null) meta += ' · 规范不符合 ' + t.specFail;
+      }
+      const ckOn = (t.running && WS === t.mode && !document.getElementById('checkupView')?.hidden) || (!t.running && CK_CUR && t.cid === CK_CUR);
+      return `<div class="task${ckOn ? ' on' : ''}" data-ck="${esc(t.cid)}" data-mode="${esc(t.mode)}" data-running="${t.running ? '1' : ''}">
+        <div class="t-t"><span class="t-k ${t.mode === 'spec' ? 'spec' : 'ck'}">${esc(T(badge))}</span><span data-no-i18n title="${esc(t.title || '')}">${esc(t.title || T('未命名'))}</span></div>
+        <div class="t-m"><i class="t-dot ${t.running ? 'run' : 'ok'}"></i><span>${esc(meta)}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${t.running ? '' : `<button class="t-x" data-delck="${esc(t.cid)}" data-delmode="${esc(t.mode)}" title="${esc(T('删除这条记录'))}">${esc(T('删除'))}</button>`}</div>
       </div>`;
     }
     const cls = statusCls(t);
     const meta = statusText(t);
     const live = t.status === 'running' || t.status === 'queued';
     return `<div class="task${!CK_CUR && t.id === CUR ? ' on' : ''}" data-id="${esc(t.id)}">
-      <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span><span data-no-i18n>${esc(t.title || T('未命名'))}</span></div>
+      <div class="t-t"><span class="t-k ${t.kind === 'prompt' ? 'ai' : 'html'}">${t.kind === 'prompt' ? 'AI' : 'HTML'}</span><span data-no-i18n title="${esc(t.title || '')}">${esc(t.title || T('未命名'))}</span></div>
       <div class="t-m"><i class="t-dot ${cls}"></i><span>${esc(T(meta))}</span><span class="t-time">${fmtTaskTime(t.time)}</span>${live
-        ? `<button class="t-x" data-cancel="${esc(t.id)}" title="${esc(T('停掉这个任务'))}">${esc(T('取消'))}</button>` : ''}</div>
+        ? `<button class="t-x" data-cancel="${esc(t.id)}" title="${esc(T('停掉这个任务'))}">${esc(T('取消'))}</button>`
+        : `<button class="t-x t-del" data-del="${esc(t.id)}" title="${esc(T('删除这条记录'))}">${esc(T('删除'))}</button>`}</div>
     </div>`;
   }).join('');
   $$('#taskList .task[data-id]').forEach(el => el.onclick = () => selectTask(el.dataset.id));
   $$('#taskList .task[data-ck]').forEach(el => el.onclick = () => openCheckupTask(el.dataset.ck, el.dataset.mode));
   $$('#taskList .t-x').forEach(b => b.onclick = e => {
     e.stopPropagation();
+    if (b.dataset.del) { deleteTask(b.dataset.del); return; }
+    if (b.dataset.delck) { deleteCheckupTask(b.dataset.delck, b.dataset.delmode); return; }
     cancelTask(b.dataset.cancel);
   });
 }
 
+async function deleteTask(id) {
+  const t = TASKS.find(x => x.id === id);
+  if (!t) return;
+  if (t.status === 'running' || t.status === 'queued') { toast('任务还在跑，先取消再删除'); return; }
+  if (!confirm(isEnUi() ? 'Delete this record? Only the list entry is removed; exported files on disk are kept.' : '删除这条记录？只从列表移除，已经导出的文件不会被删。')) return;
+  TASKS = TASKS.filter(x => x.id !== id);
+  if (CUR === id) { CUR = TASKS[0] ? TASKS[0].id : null; }
+  saveTasks();
+  try { renderTasks(); } catch (e) {}
+  try {
+    await post('/api/history/delete', { id });
+  } catch (e) { /* 服务端没有这条也能删本地 */ }
+  if (CUR) { try { selectTask(CUR); } catch (e) {} } else { if (window.CheckupUI) window.CheckupUI.leave(); show('empty'); }
+  toast(isEnUi() ? 'Record deleted' : '已删除这条记录');
+}
+async function deleteCheckupTask(cid, mode) {
+  if (!cid) return;
+  const en = isEnUi();
+  if (!confirm(en ? 'Delete this checkup record? Only the list entry is removed; exported files on disk are kept.' : '删除这条体检记录？只从列表移除，已经导出的文件不会被删。')) return;
+  CK_TASKS = CK_TASKS.filter(x => x.cid !== cid);
+  if (CK_CUR === cid) CK_CUR = null;
+  try { renderTasks(); } catch (e) {}
+  try { await post('/api/checkup/history/delete', { id: cid }); }
+  catch (e) { /* 服务端没有也能删本地 */ }
+  try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e) {}
+  if (window.CheckupUI && window.CheckupUI.forget && CK_CUR === null) { try { window.CheckupUI.forget(cid); } catch (e) {} }
+  toast(en ? 'Record deleted' : '已删除这条记录');
+}
+
 function openCheckupTask(id, mode) {
   if (!id || !window.CheckupUI) return;
-  if (window.CheckupUI.isRunning && window.CheckupUI.isRunning()) {
-    toast('体检正在运行，等完成后再打开其他记录'); return;
-  }
   mode = mode === 'spec' ? 'spec' : 'checkup';
+  // 还在跑的那条：切回进度页即可，不要拿一个还没落盘的结果去 openItem
+  try {
+    const rr = window.CheckupUI.getRunning && window.CheckupUI.getRunning();
+    if (rr && rr.id === id) {
+      CK_CUR = null; CUR = null; WS = rr.mode === 'spec' ? 'spec' : 'checkup';
+      try { localStorage.setItem('cyrh.ws.v1', WS); localStorage.removeItem('cyrh.ckcur.v1'); } catch (e0) {}
+      closeNewMenu();
+      if (window.CheckupUI.enter) window.CheckupUI.enter(WS);
+      show('checkup'); syncTabs(WS); renderTasks();
+      return;
+    }
+  } catch (e) {}
   const token = ++CK_OPEN_TOKEN;
   Promise.resolve(window.CheckupUI.openItem(id, mode)).then(ok => {
     if (!ok || token !== CK_OPEN_TOKEN) return;
     CK_CUR = id; CUR = null; WS = mode;
+    try { localStorage.setItem('cyrh.ws.v1', mode); } catch (e) {}
+    try { localStorage.setItem('cyrh.ckcur.v1', JSON.stringify({ id, mode })); } catch (e) {}
     closeNewMenu();
     if (window.CheckupUI.enter) window.CheckupUI.enter(mode);
     show('checkup'); syncTabs(mode); renderTasks();
@@ -452,11 +648,13 @@ function selectTask(id) {
   CK_OPEN_TOKEN++;
   CUR = id;
   CK_CUR = null;
+  try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
   WS = 'file';
   renderTasks();
   const t = TASKS.find(x => x.id === id);
   if (!t) { show('empty'); return; }
   WS = t.kind === 'prompt' ? 'ai' : 'file';
+  try { localStorage.setItem('cyrh.ws.v1', WS); } catch (e) {}
   syncTabs(WS);
   closeNewMenu();
   if (window.CheckupUI) window.CheckupUI.leave();
@@ -472,7 +670,7 @@ function selectTask(id) {
       if (!_dgd) {
         _dgd = document.createElement('span');
         _dgd.id = 'doneSegDegraded';
-        _dgd.style.cssText = 'color:#B45309;font-size:12px;margin:0 8px 0 4px;white-space:nowrap';
+        _dgd.style.cssText = 'color:#C00000;font-weight:600;font-size:12px;margin:0 8px 0 4px;white-space:nowrap';
         _ds0.parentNode.insertBefore(_dgd, _ds0);
       }
       _dgd.textContent = '已按 Axure 9 生成（11 不支持表单控件）';
@@ -513,7 +711,7 @@ function selectTask(id) {
   if (t.status === 'done' && t.rpWarning) {
     try {
       const nt = $s('#notes');
-      if (nt) { nt.className = 'warn'; nt.textContent = t.rpWarning; nt.hidden = false; }
+      if (nt) { nt.className = 'warn'; nt.textContent = '已按 Axure 9 生成（11 不支持表单控件）'; nt.title = t.rpWarning; nt.hidden = false; }
     } catch (e) {}
   }
   if (t.status === 'failed') {
@@ -546,6 +744,8 @@ function selectTask(id) {
               // 旧任务/历史任务没存完整文案：用标题兜底，别让输入框空着
               ta.value = t.title;
               toast('这条任务没存完整文案，已用标题填回，可补充后生成');
+            } else {
+              toast('已填回原来那句需求，改完点「生成」就行');
             }
             // 再从本地历史里取一次（更准确），取到就覆盖
             try {
@@ -573,7 +773,11 @@ function selectTask(id) {
         b.onclick = () => {
           if (b.dataset.act === 'rebuild') rebuildAiFromPrompt(t);
           else if (b.dataset.act === 'model') openSet();
-          else { openAiPanel(); const ta = $('#ta'); if (ta && t.prompt) ta.value = t.prompt; }
+          else {
+            openAiPanel(); const ta = $('#ta');
+            if (ta && t.prompt) ta.value = t.prompt;
+            toast('已填回原来那句需求，改完点「生成」就行');
+          }
         };
       });
       show('failed');
@@ -608,9 +812,22 @@ function selectTask(id) {
     });
 }
 
+// 并发数：合法范围 1–3，非法值（0 / abc / 空 / 超大）一律归一为默认 2/3，并回写 localStorage
+function getConc() {
+  let raw = null;
+  try { raw = localStorage.getItem('cyrh.conc'); } catch (e) {}
+  let n = Number(raw);
+  if (raw === null || raw === '' || !Number.isFinite(n) || n < 1) n = 2;
+  n = Math.max(1, Math.min(3, Math.floor(n)));
+  if (raw !== null && String(n) !== raw) { try { localStorage.setItem('cyrh.conc', String(n)); } catch (e) {} }
+  return n;
+}
 function renderQueued(t) {
-  const idx = TASKS.filter(x => x.status === 'queued').findIndex(x => x.id === t.id);
-  const ahead = Math.max(0, idx);
+  const CONC = getConc();
+  const running = TASKS.filter(x => x.status === 'running').length;
+  const queuedBefore = TASKS.filter(x => x.status === 'queued').findIndex(x => x.id === t.id);
+  // 前面要等的任务数：正在跑但超出本任务可占槽位的 + 排在前面的排队任务
+  const ahead = Math.max(0, running + Math.max(0, queuedBefore) - CONC + 1);
   const q = $('#qHint');
   if (q) q.textContent = ahead > 0 ? ('前面还有 ' + ahead + ' 个任务，马上开始') : '马上开始';
 }
@@ -934,44 +1151,75 @@ async function renderDone(t) {
       const _s = sel => $(sel) || document.createElement('div');
       _s('#pTitle').textContent = t.title || T('未命名');
       _s('#pMeta').textContent = '';
-      _s('#cmpBar').hidden = true;
-      _s('#shotWrap').hidden = true;
-      _s('#cmpBox').hidden = true;
       const notes = _s('#notes');
-      notes.className = 'warn';
-      // 别覆盖底部按钮组：覆盖一次后，再打开正常任务按钮就没了。操作入口放进提示区
-      const acts = document.createElement('div');
-      acts.className = 'fa';
-      const b1 = document.createElement('button');
-      b1.className = 'btn2 pri'; b1.textContent = '重转一次';
-      b1.onclick = () => buildNow(t);
-      const b2 = document.createElement('button');
-      b2.className = 'btn2'; b2.textContent = '换一个网页';
-      b2.onclick = () => { const x = $('#btnSwap'); if (x) x.click(); else buildNow(t); };
-      acts.appendChild(b1); acts.appendChild(b2);
-      // 产物目录没了不代表网页没了：AI 生成/上传的网页都单独存过。
-      // 网页还在就先把网页摆出来（用户 2026-12-12 明确要求：AI 生成的东西本地该有、该能看）。
+      // 产物目录没了不代表网页没了：AI 生成/上传的网页都单独存过
       const _cands = [t.htmlName, 'page-' + t.id + '.html', 'import-' + t.id + '.html'].filter(Boolean);
-      let _shown = false;
+      let _shownName = '';
       for (const nm of _cands) {
-        if (_shown) break;
+        if (_shownName) break;
         try {
           const r = await fetch('/api/html?name=' + encodeURIComponent(nm), { headers: authHeaders() });
           if (!r.ok) continue;
-          const panes = $$('#cmpBox .pane');
-          if (panes[1]) panes[1].hidden = true; // 只留「原网页」这一栏
-          const l = _s('#cmpL'); if (l) l.src = '/api/html?name=' + encodeURIComponent(nm) + '&r=' + Date.now();
-          _s('#cmpBox').hidden = false;
-          _s('#shotWrap').hidden = true;
-          notes.innerHTML = '<b>网页保存在本机，原型还没生成</b><br>· 左边就是上次生成的网页。'
-            + '点「重转一次」把 Axure 原型补齐，网页不用重新生成。';
-          notes.appendChild(acts);
-          _shown = true;
+          _shownName = nm;
         } catch (e) {}
       }
-      if (!_shown) {
+      if (_shownName) {
+        // 「只有网页」结果页（CORE-126/177）：右栏空白 +「转成原型」按钮，只有点了才转换
+        t.htmlName = _shownName;
+        t.htmlOnly = true;
+        try { saveTasks(); } catch (e) {}
+        VIEW = 'cmp';
+        $$('.vt3 button').forEach(b => b.classList.toggle('on', b.dataset.v === 'cmp'));
+        const bar = _s('#cmpBar');
+        bar.hidden = false;
+        for (const c of bar.children) if (!c.classList.contains('vt3')) c.hidden = false;
+        _s('#shotWrap').hidden = true;
+        const box = _s('#cmpBox');
+        box.hidden = false;
+        const panes = $$('#cmpBox .pane');
+        panes.forEach(p => { if (p) p.hidden = false; });
+        const l = _s('#cmpL');
+        l.src = '/api/html?name=' + encodeURIComponent(_shownName) + '&r=' + Date.now();
+        const _lc = _s('#cmpLCnt'); if (_lc) _lc.textContent = '';
+        const _rc = _s('#cmpRCnt'); if (_rc) _rc.textContent = '还没转';
+        const _cn = _s('#cmpNote'); if (_cn) _cn.textContent = '这一步还没转成原型';
+        const canvas = _s('#cmpRCanvas');
+        canvas.style.width = '';
+        canvas.style.height = '';
+        canvas.innerHTML = `<div style="padding:48px 24px;text-align:center;line-height:1.9">
+            <div style="font-size:15px;font-weight:500;color:var(--ink);margin-bottom:8px">这一步还没转成原型</div>
+            <div style="font-size:12.5px;color:var(--muted);margin-bottom:20px">左边是生成好的网页，看着没问题就点下面转成 Axure 原件。<br>大概 5–30 秒，不点不会自动转。</div>
+            <button id="btnBuildNow" style="height:32px;padding:0 20px;border-radius:6px;background:var(--brand);color:#fff;font-size:13px;font-weight:500">转成原型</button>
+          </div>`;
+        const bb = $('#btnBuildNow');
+        if (bb) bb.onclick = () => buildNow(t);
+        // 结构不完整等生成提醒必须保留（CORE-192）
+        const tips = [];
+        if (t.genWarnings && t.genWarnings.length) for (const w of t.genWarnings.slice(0, 6)) tips.push('生成提醒：' + w);
+        notes.className = 'warn';
+        notes.innerHTML = '<b>这一步还没转成原型</b><br>· 左边是上次生成的网页，网页不用重新生成；点右侧「转成原型」补齐 Axure 原型。'
+          + (tips.length ? '<br>' + tips.map(x => '· ' + esc(x)).join('<br>') : '');
+        show('done');
+        resetPlaceholderCmp();
+        return;
+      }
+      _s('#cmpBar').hidden = true;
+      _s('#shotWrap').hidden = true;
+      _s('#cmpBox').hidden = true;
+      notes.className = 'warn';
+      {
+        // 别覆盖底部按钮组：覆盖一次后，再打开正常任务按钮就没了。操作入口放进提示区
+        const acts = document.createElement('div');
+        acts.className = 'fa';
+        const b1 = document.createElement('button');
+        b1.className = 'btn2 pri'; b1.textContent = '重转一次';
+        b1.onclick = () => buildNow(t);
+        const b2 = document.createElement('button');
+        b2.className = 'btn2'; b2.textContent = '换一个网页';
+        b2.onclick = () => { const x = $('#btnSwap'); if (x) x.click(); else buildNow(t); };
+        acts.appendChild(b1); acts.appendChild(b2);
         notes.innerHTML = '<b>网页和原型都没有留下</b><br>· 这条任务只有记录，文件已经被清理或挪走。'
-          + '<br>· 点「换一个网页」重新开始。';
+          + '<br>· 点「重转一次」重新开始。';
         notes.appendChild(acts);
       }
       show('done');
@@ -997,20 +1245,36 @@ function renderVersions(t) {
     return '<option value="' + i + '"' + cur + '>' + label + '</option>';
   }).join('');
   sel.onchange = async () => {
+    const pickIdx = Number(sel.value);
     const back = t.rpName;
-    const v = vs[Number(sel.value)];
+    const backIdx = vs.findIndex(x => x.rpName === back);
+    const v = vs[pickIdx];
     if (!v) { sel.value = '0'; return; }
+    // 先确认这一版的 .rp 还在（CORE-116：旧版产物被删后选它要提示并回退，不能留缺失元数据）
+    if (v.rpName) {
+      try {
+        const chk = await api('/api/check?name=' + encodeURIComponent(v.rpName));
+        if (!chk || chk.ok === false || chk.rp === false) {
+          sel.value = String(backIdx >= 0 ? backIdx : 0);
+          toast('这个版本打不开，已切回原来的版本');
+          return;
+        }
+      } catch (e) { /* 检查接口失败不阻断切换，后面打开仍会走失败兜底 */ }
+    }
     t.rpName = v.rpName || back;
     if (v.previewName) t.previewName = v.previewName;
     t.htmlName = v.htmlName || t.htmlName;
     if (v.nodes) t.nodes = v.nodes;
     if (v.pages) t.pages = v.pages;
     if (v.seconds) t.seconds = v.seconds;
+    // 版本切换也要把「这一版是按哪个 Axure 版本生成的 / 有没有降级」一起还原
+    if (v.rpVersionUsed) t.rpVersionUsed = Number(v.rpVersionUsed) === 11 ? 11 : 9;
+    if (v.rpWarning !== undefined) { if (v.rpWarning) t.rpWarning = v.rpWarning; else delete t.rpWarning; }
     saveTasks(); renderTasks();
     // 走完整打开流程（含产物检查/网页预览/失败兜底），不要只重画结果页——
     // 只重画时旧版本产物缺失会把页面停在半渲染状态，切换器就“没了”
     // selectTask 只接受任务 id；传对象会找不到任务并落到空态（版本切换白屏的根因）
-    try { await selectTask(t.id); } catch (e) { t.rpName = back; saveTasks(); renderTasks(); await _renderDoneBody(t); toast('这个版本打不开，已切回原来的版本'); }
+    try { await selectTask(t.id); toast('已切换到第 ' + (pickIdx + 1) + ' 版'); } catch (e) { t.rpName = back; saveTasks(); renderTasks(); await _renderDoneBody(t); toast('这个版本打不开，已切回原来的版本'); }
   };
 }
 
@@ -1145,12 +1409,35 @@ function _renderDoneBody(t) {
   const _pvName = t.previewName || t.preview || (t.id ? 'html-' + String(t.id).replace(/^html-/, '') : '');
   const pvUrl = previewUrl(_pvName) || t.previewData || '';
   const shot = $('#shot');
+  const _shotMiss = () => {
+    const w = $('#shotWrap');
+    if (!w) return;
+    let m = w.querySelector('.shot-miss');
+    if (!m) {
+      m = document.createElement('div');
+      m.className = 'shot-miss';
+      m.style.cssText = 'width:100%;height:100%;min-height:180px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:var(--muted);font-size:12.5px;text-align:center;line-height:1.8';
+      m.innerHTML = '<b style="color:var(--ink2);font-size:13px">预览图没找到</b><span>原型文件还在，可以点「再转一次」补上预览图，或直接用 Axure 打开。</span>';
+      w.appendChild(m);
+    }
+    m.style.display = 'flex';
+  };
+  const _shotClearMiss = () => {
+    const w = $('#shotWrap');
+    const m = w && w.querySelector('.shot-miss');
+    if (m) m.style.display = 'none';
+  };
+  shot.onerror = () => { shot.style.display = 'none'; _shotMiss(); };
+  shot.onload = () => { _shotClearMiss(); shot.style.display = 'block'; };
   if (pvUrl) {
-    shot.src = pvUrl + (pvUrl.includes('?') ? '&' : '?') + 't=' + (t.time || '');
     shot.style.display = 'block';
+    shot.src = pvUrl + (pvUrl.includes('?') ? '&' : '?') + 't=' + (t.time || '');
   } else {
     shot.removeAttribute('src');
     shot.style.display = 'none';
+    _shotMiss();
+    const m = $('#shotWrap') && $('#shotWrap').querySelector('.shot-miss');
+    if (m) m.style.display = 'none';
   }
 
   if (!VIEW) VIEW = 'cmp';
@@ -1173,7 +1460,15 @@ function setView(v) {
   $$('.vt3 button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   // 切换器常驻：只隐藏「网页」模式下的说明文字，否则切到网页后回不去
   const bar = $('#cmpBar');
-  if (bar) { bar.hidden = false; for (const c of bar.children) if (!c.classList.contains('vt3')) c.hidden = v === 'src'; }
+  if (bar) {
+    bar.hidden = false;
+    for (const c of bar.children) {
+      if (c.classList.contains('vt3')) continue;
+      // 降级红字由当前任务的 rpWarning 单独控制，切视图时不能被统一展开（CORE-071）
+      if (c.id === 'doneSegDegraded') continue;
+      c.hidden = v === 'src';
+    }
+  }
   $('#shotWrap').hidden = v !== 'preview';
   $('#cmpBox').hidden = v !== 'cmp';
   const hb = $('#htmlBox');
@@ -1203,6 +1498,23 @@ async function loadCompare() {
   }
   // 右：结构树
   const canvas = $('#cmpRCanvas');
+  if (t.htmlOnly) {
+    // 「只有网页」：右栏保持空白占位 +「转成原型」，不自动读结构也不自动转换
+    canvas.style.width = '';
+    canvas.style.height = '';
+    canvas.innerHTML = `<div style="padding:48px 24px;text-align:center;line-height:1.9">
+        <div style="font-size:15px;font-weight:500;color:var(--ink);margin-bottom:8px">这一步还没转成原型</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:20px">左边是生成好的网页，看着没问题就点下面转成 Axure 原件。<br>大概 5–30 秒，不点不会自动转。</div>
+        <button id="btnBuildNow" style="height:32px;padding:0 20px;border-radius:6px;background:var(--brand);color:#fff;font-size:13px;font-weight:500">转成原型</button>
+      </div>`;
+    const bb0 = $('#btnBuildNow');
+    if (bb0) bb0.onclick = () => buildNow(t);
+    $('#cmpRCnt').textContent = '还没转';
+    $('#cmpNote').textContent = '这一步还没转成原型';
+    resetPlaceholderCmp();
+    return;
+  }
+  canvas.style.display = ''; canvas.style.alignItems = ''; canvas.style.justifyContent = ''; canvas.style.minHeight = '';
   canvas.innerHTML = '<div style="padding:24px;color:var(--muted);font-size:12px">读结构…</div>';
   try {
     // html-xxxx 是产物目录名，/api/tree 直接认它；htmlName 靠后端反查不一定命中
@@ -1234,7 +1546,7 @@ async function loadCompare() {
     $('#cmpRCnt').textContent = '';
     $('#cmpNote').textContent = hasRp ? '' : '还没转';
   }
-  applyZoom(); // 默认 100%：内容超出时各视图出现滚动条，不再自动缩到窗口
+  fitWidth(); // 按容器自适应缩放，两端都能看全；窗口变化时也会重算
 }
 
 // 转原型失败后重试：直接用已生成的网页，不再让模型重新生成
@@ -1293,6 +1605,8 @@ async function buildNow(t, rpVersion) {
         rpName: r.rpName, previewName: (r.previewPath || '').split('/').slice(-2)[0] || null,
         nodes: (r.source || {}).nodes, pages: (r.source || {}).pages,
         seconds: Math.round((r.elapsedMs || 0) / 100) / 10, time: Date.now(),
+        rpVersionUsed: Number(r.rpVersionUsed || rpVersion) === 11 ? 11 : 9,
+        rpWarning: r.rpWarning || null,
       }]).slice(-12);
     }
     // previewPath 形如 .../html-xxxx/01-preview.png，目录名就是 /api/preview 要的 name
@@ -1304,15 +1618,24 @@ async function buildNow(t, rpVersion) {
     t.status = 'done';
     // 版本以用户选择为准兜底：后端返回优先，返回体缺失时用请求参数，避免「点了 11 仍显示 9」
     t.rpVersionUsed = Number(r.rpVersionUsed || rpVersion) === 11 ? 11 : 9;
-    if (r.rpWarning) { t.rpWarning = r.rpWarning; toast(r.rpWarning); }
+    delete t.htmlOnly;
+    t.onServer = true;
+    if (r.rpWarning) { t.rpWarning = r.rpWarning; toast('已按 Axure 9 生成（11 不支持表单控件）'); }
+    else delete t.rpWarning;
     VIEW = 'cmp';
     saveTasks(); renderTasks();
     // 走 selectTask 才能同步版本切换按钮/底部按钮等结果页状态（renderDone 只重画内容区）
     selectTask(t.id);
   } catch (e) {
-    if (box) box.innerHTML = '<div style="padding:40px;text-align:center;color:var(--danger);font-size:12.5px">没转成：' + esc(friendly(e.message)) + '</div>';
-    try { toast('没转成：' + friendly(e.message)); } catch (e2) {}
-    try { const nt = $s('#notes'); if (nt) { nt.className = 'warn'; nt.hidden = false; nt.textContent = '重转失败：' + friendly(e.message); } } catch (e3) {}
+    // 转原型失败要切到失败页，而不是只把红字内联在右栏/notes（CORE-053）
+    const _m = friendly(e.message);
+    t.status = 'failed';
+    t.err = _m;
+    t.stage = '失败';
+    try { delete t.htmlOnly; } catch (e1) {}
+    saveTasks(); renderTasks();
+    try { selectTask(t.id); } catch (e2) {}
+    try { toast('没转成：' + _m); } catch (e3) {}
   }
 }
 
@@ -1321,16 +1644,9 @@ function paintTree(fr) {
   CMP.vw = fr.w || 1440; CMP.rvh = fr.h || 900;
   canvas.style.width = CMP.vw + 'px';
   canvas.style.height = (fr.h || 900) + 'px';
-  // 左右两侧必须同一缩放比，改完才看得出「像不像」：
-  // 画布按容器宽度整体缩放（zoom 同时改布局尺寸），不再 1:1 塞进窄容器把右半边裁掉
-  const _fit = () => {
-    const box = canvas.parentElement;
-    if (!box || !box.clientWidth) return;
-    const k = Math.min(1, box.clientWidth / CMP.vw);
-    canvas.style.zoom = String(Math.round(k * 1000) / 1000);
-  };
-  _fit();
-  try { window.removeEventListener('resize', CMP._fit); CMP._fit = _fit; window.addEventListener('resize', _fit); } catch (e) {}
+  // 缩放统一由 applyZoom/fitWidth 在 stage 上做 transform，左右同一比例；这里不再单独 zoom 画布（否则右侧被缩放两次）
+  canvas.style.zoom = '1';
+  try { if (CMP._fit) window.removeEventListener('resize', CMP._fit); CMP._fit = null; } catch (e) {}
   canvas.style.background = fr.bg || '#fff';
   // 图层顺序：面积大的先画（背景在下），同面积保持原顺序。
   // spec 里背景块不一定排在最前，不排序会被压到最上层把内容盖住。
@@ -1409,10 +1725,9 @@ function bindTreeHover() {
 
 function applyZoom() {
   const k = CMP.k;
-  ['cmpLSt', 'cmpRSt'].forEach(id => {
-    const st = $('#' + id);
-    if (st) st.style.transform = 'scale(' + k + ')';
-  });
+  // 左侧舞台缩放；右侧占位（#btnBuildNow）的缩放只在下面非占位分支设置
+  const lst0 = $('#cmpLSt');
+  if (lst0) lst0.style.transform = 'scale(' + k + ')';
   // 左侧 iframe 固定逻辑宽，右侧画布固定逻辑宽
   const lf = $('#cmpL');
   if (lf) { lf.style.width = CMP.vw + 'px'; lf.style.height = CMP.vh + 'px'; }
@@ -1420,7 +1735,7 @@ function applyZoom() {
   if (st) { st.style.width = CMP.vw + 'px'; st.style.height = CMP.vh + 'px'; }
   const rt = $('#cmpRSt');
   const canvas = $('#cmpRCanvas');
-  if (rt && canvas) {
+  if (rt && canvas && !canvas.querySelector('#btnBuildNow')) {
     rt.style.width = CMP.vw + 'px';
     rt.style.height = CMP.rvh + 'px';
     rt.style.transform = 'scale(' + k + ')';
@@ -1429,6 +1744,18 @@ function applyZoom() {
   const zv = $('#zVal'); if (zv) zv.textContent = Math.round(k * 100) + '%';
 }
 
+function resetPlaceholderCmp() {
+  CMP.vw = 1440; CMP.vh = 900;
+  if (CMP.frames) CMP.frames = [];
+  fitWidth();
+  resetPlaceholderRight();
+}
+function resetPlaceholderRight() {
+  const rt = document.getElementById('cmpRSt');
+  const canvas = document.getElementById('cmpRCanvas');
+  if (rt) { rt.style.transform = 'none'; rt.style.width = '100%'; rt.style.height = 'auto'; rt.style.minHeight = 'auto'; }
+  if (canvas) { canvas.style.width = '100%'; canvas.style.height = 'auto'; canvas.style.minHeight = '320px'; canvas.style.display = 'flex'; canvas.style.alignItems = 'center'; canvas.style.justifyContent = 'center'; }
+}
 function fitWidth(tries) {
   const l = $('#cmpLSc'), r = $('#cmpRSc');
   if (!l) return;
@@ -1442,6 +1769,7 @@ function fitWidth(tries) {
   if (avail < 80) return;
   CMP.k = Math.max(0.2, Math.min(1.5, avail / CMP.vw));
   applyZoom();
+  if (document.getElementById('btnBuildNow')) resetPlaceholderRight();
 }
 
 function initCompareEvents() {
@@ -1468,7 +1796,7 @@ function initCompareEvents() {
   let rz = 0;
   window.addEventListener('resize', () => {
     clearTimeout(rz);
-    rz = setTimeout(() => { if (!$('#cmpBox')?.hidden) applyZoom(); }, 90);
+    rz = setTimeout(() => { if (!$('#cmpBox')?.hidden) fitWidth(); }, 90);
   });
 }
 
@@ -1531,7 +1859,12 @@ function guessNameFromHtml(html) {
     if (!v) { m = src.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i); v = m && m[1] ? m[1] : ''; }
     v = String(v).replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
     if (!v) return '';
-    return v.slice(0, 24);
+    // 纯标点/符号（如 "!!!"）不算有意义的名字，交给调用方回退到文件名或「导入的页面」
+    let meaningful = v;
+    try { meaningful = v.replace(/[\s\p{P}\p{S}]+/gu, ''); } catch (e) { meaningful = v.replace(/[\s!-\/:-@\[-`{-~·—…、。，！？；：（）【】《》“”‘’]+/g, ''); }
+    if (!meaningful) return '';
+    // 保留完整标题（任务行 CSS 负责省略，悬停 title 显示全文）；只防超长
+    return v.slice(0, 120);
   } catch (e) { return ''; }
 }
 
@@ -1554,7 +1887,7 @@ function newTask(kind, title) {
 
 async function runQueue() {
   // 并发：默认同时跑 2 个（可在控制台 localStorage.setItem('cyrh.conc','3') 调整，上限 3）
-  const CONC = Math.max(1, Math.min(3, Number(localStorage.getItem('cyrh.conc') || 2)));
+  const CONC = getConc();
   if (TASKS.filter(t => t.status === 'running').length >= CONC) return;
   // 队列按提交顺序跑：TASKS 是 unshift 的，所以从尾部找最早的 queued
   const next = [...TASKS].reverse().find(t => t.status === 'queued');
@@ -1612,6 +1945,9 @@ async function runQueue() {
     if (r && r.canceled) throw Object.assign(new Error('已取消'), { canceled: true });
     const src = r.source || {};
     const rp = r.rpName || null;
+    // 这一版实际按哪个 Axure 版本出的稿；降级时后端会带 rpWarning
+    const _rvNum = Number(r.rpVersionUsed || r.rpVersion);
+    const _rvUsed = (_rvNum === 9 || _rvNum === 11) ? _rvNum : (Number(CFG && CFG.rpVersion) === 9 ? 9 : 11);
     Object.assign(next, {
       status: 'done',
       stage: '完成',
@@ -1621,6 +1957,7 @@ async function runQueue() {
       rpSize: r.rpBytes || null,
       // 产品目录名优先取服务端返回的 rpPath 父目录（AI 生成的 htmlName 是 deepseek_xxx，推不出来）
       previewName: (r.rpPath ? String(r.rpPath).split(/[\\/]/).slice(-2, -1)[0] : null) || productDirOf(r.htmlName, rp),
+      onServer: true,
       pages: src.pages || r.pages || null,
       nodes: src.nodes || r.nodes || null,
       srcW: src.w || null,
@@ -1640,7 +1977,13 @@ async function runQueue() {
       reqRepairs: r.reqRepairs || [],
       design: r.design || null,
       genVisual: r.visual || null,
+      rpVersionUsed: _rvUsed,
+      rpWarning: r.rpWarning || r.warning || null,
     });
+    if (!next.rpWarning) delete next.rpWarning;
+    if (next._swapped) { next.time = Date.now(); delete next._swapped; }
+    // 标题以服务端结果为准（服务端对纯标点标题会回退到文件名/「导入的页面」，本地不要覆盖）
+    if (next.kind !== 'prompt' && r.title) next.title = String(r.title);
     try {
       const plan = await api('/api/tree?name=' + encodeURIComponent(next.previewName || r.htmlName || ''));
       // 只要一个数：这页有多少条跳转
@@ -1658,10 +2001,13 @@ async function runQueue() {
         pages: next.pages,
         seconds: next.seconds,
         time: Date.now(),
+        rpVersionUsed: next.rpVersionUsed,
+        rpWarning: next.rpWarning || null,
       }]).slice(-12);
     }
   } catch (e) {
     LOG.push('FAIL ' + ((e && e.message) || e));
+    const _emsg = String((e && e.message) || e || '');
     if (next._timedOut) {
       next.status = 'failed';
       next.err = '转换超时（超过 6 分钟），可从任务上「重转一次」';
@@ -1669,9 +2015,13 @@ async function runQueue() {
       next.status = 'canceled';
       next.stage = '已取消';
       next.err = '已取消';
+    } else if (_unloading || /Failed to fetch|Load failed|NetworkError|fetch failed/i.test(_emsg)) {
+      // 刷新/关窗/重启时在途请求被中断，不能把英文 TypeError 留给用户
+      next.status = 'failed';
+      next.err = '上次没跑完（窗口被关了）。重新拖一次文件就行。';
     } else {
       next.status = 'failed';
-      next.err = (e && e.message) || String(e);
+      next.err = friendly(_emsg);
       console.warn('[task fail]', next.title, next.err);
     }
   } finally {
@@ -1679,7 +2029,8 @@ async function runQueue() {
     delete next._timedOut;
     delete next._ac;
     delete next._canceled;
-    delete next._html;
+    // 失败任务保留内存里的源网页，失败页「再试一次」才能真正重转（SH-191）；持久化不存 _html
+    if (next.status !== 'failed') delete next._html;
     // 保留需求文本，供「重新生成」用
     if (next._prompt) next.prompt = next._prompt;
     delete next._prompt;
@@ -1774,18 +2125,34 @@ function mergeServerHistory() {
       for (const it of items) {
         const id = String(it.id || '').toLowerCase();
         if (!id) continue;
-        if (TASKS.some(t => String(t.id).toLowerCase() === id)) continue;
+        const _loc = TASKS.find(t => String(t.id).toLowerCase() === id);
+        if (_loc) {
+          // 本地已有的同一任务：标题以服务端为准（本地旧缓存可能还是截断/纯标点的标题）
+          if (_loc.kind !== 'prompt' && it.title && _loc.title !== it.title) _loc.title = String(it.title);
+          if (Array.isArray(it.warnings) && it.warnings.length) _loc.genWarnings = it.warnings;
+          continue;
+        }
         // 同一次生成的客户端行与历史行 id 可能不同：按产物名/网页名去重
         const rpKey = String(it.rpName || '').trim();
         const pvKey = String(it.htmlName || '').trim();
         if (rpKey && TASKS.some(t => String(t.rpName || '').trim() === rpKey)) continue;
         if (pvKey && TASKS.some(t => String(t.htmlName || '').trim() === pvKey && t.status === 'done')) continue;
         const kind = it.kind === 'prompt' ? 'prompt' : 'html';
+        const _rv = Number(it.rpVersionUsed || it.rpVersion);
+        // 服务端历史里的失败/运行中记录也要如实还原，不能一律当成已完成（后端重启恢复会写 status:'failed'）
+        const _st = String(it.status || 'done').toLowerCase();
+        const _isCanceled = _st === 'canceled' || _st === 'cancelled';
+        const _isFail = _st === 'failed' || _st === 'error' || _isCanceled;
+        const _isRun = _st === 'running' || _st === 'queued' || _st === 'pending';
+        const _err = _isCanceled ? '已取消'
+          : (_isFail ? (it.err || it.error || '上次没跑完（窗口被关了）。重新拖一次文件就行。') : null);
         TASKS.push({
           id,
           kind,
           title: it.title || (kind === 'prompt' ? 'AI 生成' : 'HTML 转原型'),
-          status: 'done',
+          status: _isFail ? (_isCanceled ? 'canceled' : 'failed') : (_isRun ? 'running' : 'done'),
+          stage: _isRun ? ((_st === 'queued' || _st === 'pending') ? '排队中' : '转换中') : undefined,
+          err: _err,
           htmlName: it.htmlName || null,
           rpName: it.rpName || null,
           prompt: it.prompt || it.source || null,
@@ -1796,6 +2163,9 @@ function mergeServerHistory() {
           seconds: it.seconds || null,
           time: it.time ? (Date.parse(it.time) || Date.now()) : Date.now(),
           onServer: true,
+          rpVersionUsed: (_rv === 9 || _rv === 11) ? _rv : undefined,
+          rpWarning: it.rpWarning || it.warning || undefined,
+          genWarnings: Array.isArray(it.warnings) ? it.warnings : [],
         });
         added++;
       }
@@ -1803,6 +2173,8 @@ function mergeServerHistory() {
       const before = TASKS.length;
       TASKS = TASKS.filter(t => {
         if (t.status !== 'done') return true;
+        // 手工/本机旧记录（不是从服务器同步来的）不因服务端没有而清掉
+        if (!t.onServer) return true;
         const id = String(t.id || '').toLowerCase();
         return id ? serverIds.has(id) : false;
       });
@@ -1826,28 +2198,78 @@ function syncHistory() {
       const r = await api('/api/history?page=1&size=200');
       const items = (r && r.items) || [];
       const byKey = new Map();
+      const byId = new Map();
+      const _ts = it => { const v = it && (it.time ?? it.mtime ?? it.updatedAt ?? it.t); if (typeof v === 'number') return v; if (typeof v === 'string') { const n = Date.parse(v); return Number.isFinite(n) ? n : 0; } return 0; };
       for (const it of items) {
         const k = it.rpName || it.rpPath || ('h:' + (it.title || ''));
-        if (!byKey.has(k)) byKey.set(k, it);
+        if (!byKey.has(k) || _ts(it) >= _ts(byKey.get(k))) byKey.set(k, it);
+        const sid = String(it.id || it.jobId || '').toLowerCase();
+        if (sid && (!byId.has(sid) || _ts(it) >= _ts(byId.get(sid)))) byId.set(sid, it);
       }
       let touched = 0;
       for (const t of TASKS) {
+        const hitId = byId.get(String(t.id || '').toLowerCase());
+        const hitRp = t.rpName
+          ? (byKey.get(String(t.rpName).replace(/\.rp$/i, '') + '.rp') || byKey.get(t.rpName))
+          : null;
+        // 本地还在跑/排队，但服务端已判定失败（含重启恢复的「上次没跑完」）：同步成失败态
+        if (hitId && (t.status === 'running' || t.status === 'queued' || t.status === 'pending')) {
+          const _hst = String(hitId.status || '').toLowerCase();
+          if (_hst === 'failed' || _hst === 'error' || _hst === 'canceled' || _hst === 'cancelled') {
+            const _hc = _hst === 'canceled' || _hst === 'cancelled';
+            t.status = _hc ? 'canceled' : 'failed';
+            t.err = _hc ? '已取消' : (hitId.err || hitId.error || '上次没跑完（窗口被关了）。重新拖一次文件就行。');
+            t.stage = _hc ? '已取消' : '失败';
+            t.onServer = true;
+            touched++;
+            continue;
+          }
+        }
+        // 本地还在跑/排队：只接受服务端失败，不接受旧完成态覆盖（CORE-124）
+        if (['running', 'queued', 'pending'].includes(t.status)) continue;
+        // 非完成态任务（上次没跑完/取消/还在跑）如果服务端已经有成品，恢复成完成态
+        if (t.status !== 'done') {
+          const cand = hitId && (hitId.rpName || hitId.rpPath) ? hitId : hitRp;
+          if (cand && (cand.rpName || cand.rpPath) && cand.status !== 'failed') {
+            const hrp = cand.rpName || String(cand.rpPath).split(/[\\/]/).pop();
+            t.status = 'done';
+            t.err = null;
+            t.stage = '完成';
+            t.rpName = hrp;
+            t.htmlName = cand.htmlName || t.htmlName;
+            if (cand.pages) t.pages = cand.pages;
+            if (cand.nodes) t.nodes = cand.nodes;
+            if (cand.seconds) t.seconds = cand.seconds;
+            if (cand.rpBytes) t.rpSize = cand.rpBytes;
+            t.previewName = t.previewName || (cand.rpPath ? String(cand.rpPath).split(/[\\/]/).slice(-2, -1)[0] : null) || productDirOf(t.htmlName, hrp);
+            const hrv = Number(cand.rpVersionUsed || cand.rpVersion);
+            if (hrv === 9 || hrv === 11) t.rpVersionUsed = hrv;
+            if (cand.rpWarning || cand.warning) t.rpWarning = cand.rpWarning || cand.warning;
+            t.onServer = true;
+            touched++;
+            continue;
+          }
+        }
         if (t.status !== 'done' || !t.rpName) continue;
-        const hit = byKey.get(String(t.rpName).replace(/\.rp$/i, '') + '.rp') || byKey.get(t.rpName);
+        const hit = hitId && (hitId.rpName || hitId.rpPath) ? hitId : hitRp;
         if (hit) {
           const before = JSON.stringify([t.rpSize, t.pages, t.nodes, t.seconds]);
           if (hit.rpBytes) t.rpSize = hit.rpBytes;
           if (hit.pages) t.pages = hit.pages;
           if (hit.nodes) t.nodes = hit.nodes;
           if (hit.seconds) t.seconds = hit.seconds;
+          const hrv = Number(hit.rpVersionUsed || hit.rpVersion);
+          if ((hrv === 9 || hrv === 11) && t.rpVersionUsed !== hrv) { t.rpVersionUsed = hrv; touched++; }
+          if ((hit.rpWarning || hit.warning) && !t.rpWarning) { t.rpWarning = hit.rpWarning || hit.warning; touched++; }
           if (t.kind === 'prompt' && !t.prompt && (hit.prompt || hit.source)) { t.prompt = hit.prompt || hit.source; touched++; }
           if (JSON.stringify([t.rpSize, t.pages, t.nodes, t.seconds]) !== before) touched++;
           t.onServer = true;
-        } else {
-          t.onServer = false;
         }
       }
-      if (touched) { saveTasks(); try { renderTasks(); } catch (e) {} }
+      if (touched) {
+        saveTasks(); try { renderTasks(); } catch (e) {}
+        if (CUR && TASKS.some(t => t.id === CUR)) { try { selectTask(CUR); } catch (e) {} }
+      }
       return r;
     } finally {
       syncTimer = null;
@@ -1889,6 +2311,7 @@ function openAiPanel() {
   CUR = null;
   CK_CUR = null;
   WS = 'ai';
+  try { localStorage.setItem('cyrh.ws.v1', 'ai'); } catch (e) {}
   closeNewMenu();
   if (window.CheckupUI) window.CheckupUI.leave();
   // 新建任务从空白开始；「改文案重新生成」由按钮自己把原文案填回来
@@ -1904,7 +2327,11 @@ function openAiPanel() {
   setTimeout(() => { const t = $('#ta'); if (t) t.focus(); }, 60);
 }
 function setPickHint(kind) { window.__pickKind = kind || ''; }
+let _pickLock = 0;
 function openFilePicker() {
+  const now = Date.now();
+  if (now - _pickLock < 800) return; // 防连点重复弹原生选择框
+  _pickLock = now;
   setPickHint('html');
   $('#fileIn').click();
 }
@@ -1921,6 +2348,9 @@ function updateAiNote() {
 /* ---------- 提交 ---------- */
 function submitFile(file) {
   if (!/\.html?$/i.test(file.name)) { toast('只支持 .html / .htm'); return; }
+  // 0 字节文件在进入转换前明确拦下，不建任务
+  if (!file.size) { toast('文件为空，请重新选择'); return; }
+  // 与界面文案、后端请求体上限（8 MB）保持一致
   if (file.size > 8 * 1024 * 1024) { toast('文件超过 8 MB，先精简一下'); return; }
   const t = newTask('file', file.name.replace(/\.html?$/i, ''));
   CUR = t.id;
@@ -1938,7 +2368,10 @@ function submitFile(file) {
     runQueue();
   }).catch(err => {
     t.status = 'failed';
-    t.err = '读不了这个文件：' + (err && err.message ? err.message : err);
+    const _em = String((err && err.message) || err || '');
+    t.err = (/Failed to fetch|Load failed|NetworkError/i.test(_em) || _unloading)
+      ? '上次没跑完（窗口被关了）。重新拖一次文件就行。'
+      : '读不了这个文件：' + friendly(_em);
     saveTasks(); renderTasks();
     if (t.id === CUR) selectTask(CUR);
   });
@@ -2021,25 +2454,50 @@ async function refreshLive() {
   try {
     const c = await api('/api/config');
     CFG = c;
+    showEngineBanner(false);
     try { fillAiModels(); } catch (e) { /* 忽略 */ }
     const d = await api('/api/doctor').catch(() => null);
     const dot = $('#dot'), txt = $('#liveText');
-    if (d && d.ok === false && d.error) { dot.className = 'bad'; txt.textContent = '引擎有问题'; }
-    else if (!c.hasKey) { dot.className = 'warn'; txt.textContent = '能用（AI 未配置）'; }
-    else { dot.className = 'ok'; txt.textContent = '就绪'; }
+    // 状态口径（与 /api/doctor 契约一致）：baseOk=false 才算引擎有问题；
+    // 引擎正常但 AI 未配置/不可达（ok=false、aiOk=false）只是中性提示，不能亮红点
+    const baseBad = !d ? true : (d.baseOk === false || (d.ok === false && d.aiOk !== false && !d.aiError));
+    if (baseBad) { dot.className = 'bad'; txt.textContent = T('引擎有问题'); }
+    else if (!c.hasKey || (d && d.aiOk === false)) { dot.className = 'warn'; txt.textContent = T('能用（AI 未配置）'); }
+    else { dot.className = 'ok'; txt.textContent = T('就绪'); }
     try {
       const _list = (c.models && c.models.length ? c.models : MODELS) || [];
       const am = _list.find(m => m.id === (c.activeModelId || ACTIVE_MODEL)) || _list[0] || {};
       const provName = am.provider === 'deepseek' ? 'DeepSeek' : (am.name || am.provider || '');
-      $('#footL').textContent = (c.hasKey ? '就绪' : '可以用，AI 未配置') + (am.model ? ' · ' + provName + ' · ' + am.model : '');
-    } catch { $('#footL').textContent = c.hasKey ? '就绪' : '可以用，AI 未配置'; }
+      const fl = $('#footL'); if (fl) fl.setAttribute('data-no-i18n', '');
+      const readyTxt = T(c.hasKey ? '就绪' : '可以用，AI 未配置');
+      const _pn = (provName === '默认' || provName === '默认服务商') ? T(provName) : provName;
+      fl.textContent = readyTxt + (am.model ? ' · ' + _pn + ' · ' + am.model : '');
+    } catch { const fl = $('#footL'); if (fl) fl.textContent = T(c.hasKey ? '就绪' : '可以用，AI 未配置'); }
     $('#footR').textContent = (c.outDir || '').replace(/^\/Users\/[^/]+/, '~');
     updateAiNote();
   } catch (e) {
     $('#dot').className = 'bad';
-    $('#liveText').textContent = '服务没起来';
+    $('#liveText').textContent = T('服务没起来');
     showEngineBanner(true);
   }
+}
+
+// 轻量探活：页面开着时本地服务被停掉，也要马上把状态改成红色 + 横幅，
+// 服务恢复后在下一次轮询自动回到就绪（无需手动刷新页面）
+let _engPolling = false;
+async function pollEngine() {
+  if (_engPolling) return;
+  _engPolling = true;
+  try {
+    const r = await fetch('/api/health', { headers: authHeaders(), cache: 'no-store' });
+    if (!r.ok) throw new Error('down');
+    const dot = $('#dot');
+    if (dot && dot.className === 'bad') { try { await refreshLive(); } catch (e) {} }
+  } catch (e) {
+    const dot = $('#dot'); if (dot) dot.className = 'bad';
+    const lt = $('#liveText'); if (lt) lt.textContent = T('服务没起来');
+    showEngineBanner(true);
+  } finally { _engPolling = false; }
 }
 
 // 本地引擎断开：把「假死」变成可解释的状态，并给一个重试入口
@@ -2049,9 +2507,9 @@ function showEngineBanner(on) {
     el = document.createElement('div');
     el.id = 'engineBanner';
     el.className = 'engine-banner';
-    el.innerHTML = '<span>本地引擎没有响应，页面会暂时用不了。</span>' +
-      '<button type="button" id="engineRetry">重试连接</button>' +
-      '<span class="eb-hint">如果一直连不上：完全退出 裁页入画 再打开。</span>';
+    el.innerHTML = '<span data-no-i18n>' + esc(T('本地引擎没有响应，页面会暂时用不了。')) + '</span>' +
+      '<button type="button" id="engineRetry" data-no-i18n>' + esc(T('重试连接')) + '</button>' +
+      '<span class="eb-hint" data-no-i18n>' + esc(T('如果一直连不上：完全退出 裁页入画 再打开。')) + '</span>';
     document.body.appendChild(el);
     document.getElementById('engineRetry').onclick = () => {
       el.classList.add('busy');
@@ -2093,11 +2551,12 @@ function providerById(id) {
   return PROVIDERS.find(p => p.id === id) || PROVIDERS[PROVIDERS.length - 1];
 }
 
-function renderModels() {
+function renderModels(harvest = true) {
   const box = $('#modelList');
   if (!box) return;
   // 重建前先把没保存的编辑收回：切换/删除模型时会重渲染，不能把正在填的字段丢掉
-  try {
+  // openSet 刚从服务端取回配置后必须传 false，否则旧 DOM 会把刚取的值覆盖回去
+  if (harvest) try {
     box.querySelectorAll('.mcard').forEach(card => {
       const m = MODELS[Number(card.dataset.mi)];
       if (!m) return;
@@ -2105,6 +2564,12 @@ function renderModels() {
     });
   } catch (e) {}
   if (!MODELS.length) {
+    // 停服/读取失败时不能显示成「还没有模型」，要让人知道是服务不可达（SH-109）
+    if (window._SET_LOAD_FAILED) {
+      box.innerHTML = '<div class="mcard"><div class="mhd"><b>连不上本地服务，模型列表没读出来</b></div>'
+        + '<div class="mbody" style="display:block">服务可能刚断开或正在重启。稍等几秒后关掉设置重新打开；如果一直连不上，完全退出 裁页入画 再打开。</div></div>';
+      return;
+    }
     box.innerHTML = '<div class="mcard"><div class="mhd"><b>还没有模型</b></div>'
       + '<div class="mbody" style="display:block">点下面「添加一个模型」，填上服务商和 Key 就能用。</div></div>';
     return;
@@ -2114,8 +2579,8 @@ function renderModels() {
     const on = m.id === ACTIVE_MODEL;
     return `<div class="mcard${on ? ' on' : ''}" data-mi="${i}" data-mid="${m.id}">
       <div class="mhd">
-        <b>${esc(m.name || pv.name)}</b>
-        <span class="mtag">${esc(m.model || '未填模型')}</span>
+        <b data-no-i18n>${esc(m.name || pv.name)}</b>
+        <span class="mtag" data-no-i18n>${esc(m.model || '未填模型')}</span>
         ${on ? '<span class="mon">正在用</span>' : ''}
         <span class="msp">
           <button class="btn2" data-act="exp" type="button">编辑</button>
@@ -2182,12 +2647,17 @@ function renderModels() {
         m[f] = inp.value;
         if (f === 'provider') {
           const pv = providerById(inp.value);
-          if (pv.base) {
+          // 换服务商就把地址和模型名一起换成新服务商的默认值，不保留上一个服务商/自定义的旧值
+          if (pv.id !== 'custom') {
             m.base = pv.base;
-            if (!m.model || PROVIDERS.some(pp => pp.model === m.model)) m.model = pv.model;
+            m.model = pv.model;
             const card2 = inp.closest('.mcard');
-            card2.querySelector('[data-f="base"]').value = m.base;
-            card2.querySelector('[data-f="model"]').value = m.model;
+            if (card2) {
+              card2.querySelector('[data-f="base"]').value = m.base;
+              card2.querySelector('[data-f="model"]').value = m.model;
+              const tag = card2.querySelector('.mtag');
+              if (tag) tag.textContent = m.model || '未填模型';
+            }
           }
         }
         markDirty();
@@ -2231,7 +2701,7 @@ function fillAiModels(pick) {
   sel.style.display = '';
   sel.disabled = false;
   const cur = pick || (CFG && CFG.activeModelId) || usable[0].id;
-  sel.innerHTML = usable.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${esc(m.name || m.model || m.id)}</option>`).join('');
+  sel.innerHTML = usable.map(m => `<option data-no-i18n value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${esc(m.name || m.model || m.id)}</option>`).join('');
   return usable.some(m => m.id === cur) ? cur : usable[0].id;
 }
 
@@ -2247,6 +2717,12 @@ async function testModel(id) {
   try {
     await post('/api/config', { models: MODELS, activeModelId: ACTIVE_MODEL });
     const r = await post('/api/test-model', { id });
+    // 后端以 {ok:false, error} 表示失败，不能因为 HTTP 200 就显示“通了”
+    if (!r || r.ok === false) {
+      const why = (r && (r.error || r.message)) || '没有返回结果';
+      if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」没通：${friendly(why)}`; }
+      return;
+    }
     if (out) { out.className = 'mtest ok'; out.textContent = `「${m.name || id}」通了 · ${r.model || m.model} · ${r.ms || 0} ms`; }
   } catch (e) {
     if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」没通：${friendly(e.message)}`; }
@@ -2284,6 +2760,8 @@ function setSec(name) {
 }
 // 「关于」显示内容：版本、构建时间、平台、更新日志、反馈等（设置页与关于对话框共用）
 function aboutHtml(a, localFailed = 0) {
+  const en = isEnUi();
+  const L = (zh, e) => en ? e : zh;
   const fmtTime = t => {
     if (!t) return '—';
     const d = new Date(t);
@@ -2296,17 +2774,17 @@ function aboutHtml(a, localFailed = 0) {
   const failed = (a.failed || 0) + localFailed;
   const done = a.done || 0;
   return `
-    <div class="kv"><span>版本</span><span>${esc(a.version || '—')}</span></div>
-    <div class="kv"><span>构建时间</span><span>${esc(a.buildTime ? fmtTime(a.buildTime) : '—')}</span></div>
-    <div class="kv"><span>平台</span><span>${esc((a.platformLabel || a.platform || '—') + (a.arch ? ' · ' + a.arch : ''))}</span></div>
-    <div class="kv"><span>数据目录</span><span>${esc((a.dataDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
-    <div class="kv"><span>产物目录</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
-    <div class="kv"><span>累计生成</span><span>${total} 条（成功 ${done}，失败 ${failed}）</span></div>
-    <div class="kv"><span>最早记录</span><span>${a.since ? esc(fmtTime(a.since)) : '—'}</span></div>
-    <div class="kv"><span>更新日志</span><span>${ext(a.changelog || a.site, '查看更新日志')}</span></div>
-    <div class="kv"><span>历史版本</span><span>${ext(a.releases, 'GitHub Releases')}</span></div>
-    <div class="kv"><span>反馈</span><span>${ext(a.feedback, '问题反馈 / 提建议')}</span></div>
-    <div class="kv"><span>官网</span><span>${ext(a.site, '青藤坊官网')}</span></div>`;
+    <div class="kv"><span>${L('版本', 'Version')}</span><span>${esc(a.version || '—')}</span></div>
+    <div class="kv"><span>${L('构建时间', 'Built')}</span><span>${esc(a.buildTime ? fmtTime(a.buildTime) : '—')}</span></div>
+    <div class="kv"><span>${L('平台', 'Platform')}</span><span>${esc((a.platformLabel || a.platform || '—') + (a.arch ? ' · ' + a.arch : ''))}</span></div>
+    <div class="kv"><span>${L('数据目录', 'Data folder')}</span><span>${esc((a.dataDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
+    <div class="kv"><span>${L('产物目录', 'Output folder')}</span><span>${esc((a.outDir || '').replace(/^\/Users\/[^/]+/, '~') || '—')}</span></div>
+    <div class="kv"><span>${L('累计生成', 'Total runs')}</span><span>${en ? `${total} (Success ${done}, Failed ${failed})` : `${total} 条（成功 ${done}，失败 ${failed}）`}</span></div>
+    <div class="kv"><span>${L('最早记录', 'First run')}</span><span>${a.since ? esc(fmtTime(a.since)) : '—'}</span></div>
+    <div class="kv"><span>${L('更新日志', 'Changelog')}</span><span>${ext(a.changelog || a.site, L('查看更新日志', 'View changelog'))}</span></div>
+    <div class="kv"><span>${L('历史版本', 'Releases')}</span><span>${ext(a.releases, 'GitHub Releases')}</span></div>
+    <div class="kv"><span>${L('反馈', 'Feedback')}</span><span>${ext(a.feedback, L('问题反馈 / 提建议', 'Feedback / suggestions'))}</span></div>
+    <div class="kv"><span>${L('官网', 'Website')}</span><span>${ext(a.site, L('青藤坊官网', 'Qingtengfang'))}</span></div>`;
 }
 function bindAboutExtLinks(root) {
   if (!root) return;
@@ -2326,29 +2804,102 @@ async function loadSetAbout() {
     box.innerHTML = aboutHtml(a);
     bindAboutExtLinks(box);
   } catch (e) {
-    box.innerHTML = `<div class="kv"><span>读取失败</span><span>${esc(friendly(e.message))}</span></div>`;
+    box.innerHTML = `<div class="kv"><span>${isEnUi() ? 'Failed to load' : '读取失败'}</span><span>${esc(friendly(e.message))}</span></div>`;
   }
+}
+
+let SET_SNAP = '';
+let SET_BUSY = false;
+let SET_SRV = null;   // 打开设置时服务端的模型/选项快照，取消时回滚用
+function settingsSnapshot() {
+  return JSON.stringify({ models: MODELS, active: ACTIVE_MODEL, out: ($('#cfgOut') || {}).value || '' });
+}
+function showSetErr(e) {
+  const en = isEnUi();
+  let el = document.getElementById('setErrBox');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'setErrBox';
+    el.className = 'set-err';
+    const body = $('#setBody');
+    if (body) body.prepend(el); else return;
+  }
+  const raw = String((e && e.message) || e || '');
+  const perm = /EACCES|EPERM|EROFS|E_OUT_READONLY|E_DISK_FULL|permission denied|read-only file system|只读文件系统|没有写入权限|写入权限/i.test(raw);
+  el.innerHTML = '';
+  const txt = document.createElement('span');
+  txt.textContent = friendly(raw);
+  el.appendChild(txt);
+  if (perm) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn2'; b.id = 'btnOpenSysSet';
+    b.textContent = T('打开系统设置');
+    b.onclick = openSystemSettings;
+    el.appendChild(b);
+  }
+  el.hidden = false;
+  const body = $('#setBody');
+  if (body) body.scrollTop = 0;
+}
+function clearSetErr() { const el = document.getElementById('setErrBox'); if (el) { el.hidden = true; el.innerHTML = ''; } }
+function openSystemSettings() {
+  const en = isEnUi();
+  const fail = () => toast(en ? 'Could not open System Settings. Open it manually: System Settings › Privacy & Security.'
+    : '没能自动打开系统设置，请手动打开：系统设置 › 隐私与安全性');
+  // 优先调用后端新增的专用接口；没有时回退到系统设置 URL（后端 open-url 若拒绝则提示手动）
+  const tryUrl = () => {
+    Promise.resolve(post('/api/open-system-settings', {})).then(r => {
+      if (r && r.ok === false) throw new Error(r.error || 'failed');
+      toast(en ? 'Opened System Settings' : '已打开系统设置');
+    }).catch(() => {
+      Promise.resolve(post('/api/open-url', { url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders' }))
+        .then(r => {
+          if (!r || r.ok === false) throw new Error('failed');
+          toast(en ? 'Opened System Settings' : '已打开系统设置');
+        }).catch(fail);
+    });
+  };
+  tryUrl();
 }
 
 async function openSet() {
   setSec('model');
+  clearSetErr();
+  window._SET_LOAD_FAILED = false;
   try {
     const c = await api('/api/config');
+    window._SET_LOAD_FAILED = false;
     const _rp = Number(c.rpVersion) === 11 ? '11' : '9';
     $$('#rpSeg button').forEach(b => b.classList.toggle('on', b.dataset.rp === _rp));
-    MODELS = Array.isArray(c.models) ? JSON.parse(JSON.stringify(c.models)) : [];
+    // 后端对全新数据目录会自动迁移出一条默认模型卡（m-default / deepseek-chat）；
+    // 对使用者来说这等于「还没配过模型」，设置里应显示空态引导而不是一张假模型卡
+    const _cms = Array.isArray(c.models) ? JSON.parse(JSON.stringify(c.models)) : [];
+    MODELS = _cms.filter(m => !(m && m.id === 'm-default' && !m.hasKey && !m.key && (m.provider === 'custom' || !m.provider)));
     ACTIVE_MODEL = c.activeModelId || MODELS[0]?.id || '';
-    renderModels();
+    if (!MODELS.some(m => m.id === ACTIVE_MODEL)) ACTIVE_MODEL = MODELS[0]?.id || '';
+    // 刚取回服务端配置：不能从旧 DOM 采集值回写 MODELS
+    renderModels(false);
     const oc = $('#cfgOut');
     if (oc) oc.value = c.outDir || '';
     const am = $('#cfgAiMode');
     if (am) am.value = ['auto', 'spec', 'chunked', 'single'].includes(c.aiMode) ? c.aiMode : 'auto';
     const lg = $('#cfgLang');
     if (lg) lg.value = ['auto', 'zh-CN', 'en-US'].includes(c.language) ? c.language : 'auto';
-  } catch (e) { /* 忽略 */ }
+    SET_SRV = JSON.parse(JSON.stringify({
+      models: MODELS, active: ACTIVE_MODEL, rp: _rp,
+      out: oc ? oc.value : '', aiMode: am ? am.value : 'auto', lang: lg ? lg.value : 'auto'
+    }));
+  } catch (e) {
+    // 读配置失败（多半是停服）：不能静化成空列表，要给出人话原因（SH-109）
+    window._SET_LOAD_FAILED = true;
+    MODELS = []; ACTIVE_MODEL = '';
+    try { renderModels(false); } catch (e2) {}
+    showSetErr(new Error('连不上本地服务（可能刚断开或正在重启）'));
+  }
   const oh = $('#outHint');
   if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已经转好的文件会一起搬过去。'; }
   const _dirty = $('#setDirty'); if (_dirty) _dirty.hidden = true;
+  SET_SNAP = settingsSnapshot();
   $s('#dlgSet').showModal?.();
   loadSetAbout();
   setTimeout(() => { const b = $('#btnAddModel'); if (b) { try { b.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } } }, 30);
@@ -2371,18 +2922,21 @@ async function applyOutDir(dir) {
   }
 }
 async function saveSet() {
+  if (SET_BUSY) return;
   const rpBtn = $$('#rpSeg button').find(b => b.classList.contains('on'));
   // 设置里存的是「设置面板」的选择；以前误读了 AI 面板的临时选择，导致设置永远不生效
   const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
   const _aiMode = $('#cfgAiMode') && ['auto', 'spec', 'chunked', 'single'].includes($('#cfgAiMode').value) ? $('#cfgAiMode').value : 'auto';
   const _lang = $('#cfgLang') && ['auto', 'zh-CN', 'en-US'].includes($('#cfgLang').value) ? $('#cfgLang').value : 'auto';
   const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: true };
+  SET_BUSY = true;
   try {
     const _saved = await post('/api/config', body);
     // 语言立即生效（服务端按配置返回解析后的界面语言）
     const _newLang = (_saved && _saved.uiLang) || (_lang === 'en-US' ? 'en-US' : _lang === 'zh-CN' ? 'zh-CN' : uiLang());
     try { if (window.__i18n) window.__i18n.setLang(_newLang); } catch (e) {}
     const _d = $('#setDirty'); if (_d) _d.hidden = true;
+    clearSetErr();
     $s('#dlgSet').close?.();
     toast('设置已保存');
     // 保存后立刻刷新本地配置，上传路径才不会拿着旧的默认版本
@@ -2391,7 +2945,12 @@ async function saveSet() {
     loadSetAbout();
   } catch (e) {
     setSec('model');
+    showSetErr(e);
     toast(friendly(e.message));
+    // 保存失败多半是服务停了：顺手刷新连接状态，让顶栏圆点/红横幅同步
+    try { refreshLive(); } catch (_) {}
+  } finally {
+    SET_BUSY = false;
   }
 }
 async function openAbout() {
@@ -2400,10 +2959,10 @@ async function openAbout() {
   $s('#dlgAbout').showModal?.();
   try {
     const a = await api('/api/about');
-    box.innerHTML = aboutHtml(a) + `\n<div class="kv"><span>AI</span><span>${CFG.hasKey ? '已配置' : '未配置'}</span></div>`;
+    box.innerHTML = aboutHtml(a) + `\n<div class="kv"><span>AI</span><span>${CFG.hasKey ? (isEnUi() ? 'Configured' : '已配置') : (isEnUi() ? 'Not configured' : '未配置')}</span></div>`;
     bindAboutExtLinks(box);
   } catch (e) {
-    box.innerHTML = '<div class="kv"><span>读取失败</span><span>' + esc(friendly(e.message)) + '</span></div>';
+    box.innerHTML = '<div class="kv"><span>' + (isEnUi() ? 'Failed to load' : '读取失败') + '</span><span>' + esc(friendly(e.message)) + '</span></div>';
   }
 }
 async function openLogs() {
@@ -2473,6 +3032,9 @@ function bind() {
   document.addEventListener('contextmenu', e => e.preventDefault());
   $('#cmpL')?.addEventListener('load', () => {
     try { $('#cmpL').contentDocument.addEventListener('contextmenu', e => e.preventDefault()); } catch (e) {}
+  });
+  $('#htmlFrame')?.addEventListener('load', () => {
+    try { $('#htmlFrame').contentDocument.addEventListener('contextmenu', e => e.preventDefault()); } catch (e) {}
   });
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); $s('#btnFold').click(); }
@@ -2605,6 +3167,10 @@ function bind() {
     if (!seg) return;
     seg.classList.toggle('is-off', MODE !== 'axure');
     seg.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「一步出原型」时生效';
+    // 灰化状态下仍要有悬停提示：样式不再用 pointer-events:none，按钮的 title 同步挂上
+    [...seg.querySelectorAll('button[data-rp]')].forEach(b => {
+      b.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「一步出原型」时生效';
+    });
   };
   $$('#mode > button[data-mode]').forEach(b => b.onclick = () => {
     MODE = b.dataset.mode === 'rp' ? 'axure' : 'html';
@@ -2666,9 +3232,16 @@ function bind() {
       f.text().then(html => {
         t._html = html;
         const nm = guessNameFromHtml(html);
-        if (nm) t.title = nm;
+        t.title = nm || f.name.replace(/\.html?$/i, '') || (isEnUi() ? 'Imported page' : '导入的页面');
         t.status = 'queued'; t.stage = null; t.err = null; t.seconds = null;
         t.rpName = null; t.previewName = null; t.nodes = null; t.pages = null;
+        // 换文件是「按新网页重新出稿」：旧版本列表与旧产物信息全部清掉（CORE-124）
+        t.versions = [];
+        delete t.htmlName; delete t.images; delete t.srcW; delete t.srcH;
+        delete t.previewData; delete t.rpSize; delete t.genWarnings; delete t.rpWarning;
+        delete t.links; delete t.design; delete t.genVisual; delete t.coverage;
+        t._swapped = true;
+        t.time = Date.now();
         saveTasks(); try { renderTasks(); } catch (e) {}
         try { if (t.id === CUR) { show('running'); renderRun(t); } } catch (e) {}
         runQueue();
@@ -2698,7 +3271,7 @@ function bind() {
       ta.focus();
       try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
     }
-    toast('改完文案，点「生成原型」就是新的一版');
+    toast('改完文案，点「生成」就是新的一版');
   };
 
   $s('#btnSet').onclick = openSet;
@@ -2719,12 +3292,25 @@ function bind() {
   $s('#btnTestModel').onclick = async () => {
     const out = $('#modelTestOut');
     const cur = MODELS.find(m => m.id === ACTIVE_MODEL);
-    if (!cur) { if (out) { out.className = 'mtest bad'; out.textContent = '先加一个模型'; } return; }
+    if (!cur) {
+      // 区分「服务不可达」与「确实没配模型」：停服时不能只说「先加一个模型」（SH-109）
+      if (window._SET_LOAD_FAILED) {
+        if (out) { out.className = 'mtest bad'; out.textContent = '连不上本地服务（可能刚断开或正在重启），恢复后再测试'; }
+        return;
+      }
+      if (out) { out.className = 'mtest bad'; out.textContent = '先加一个模型'; }
+      return;
+    }
     if (out) { out.className = 'mtest'; out.textContent = '正在试…'; }
     try {
       // 先把当前列表存下去，测试用的就是用户在界面上看到的那套
       await post('/api/config', { models: MODELS, activeModelId: ACTIVE_MODEL });
       const r = await post('/api/test-model', { id: cur.id });
+      if (!r || r.ok === false) {
+        const why = (r && (r.error || r.message)) || '没有返回结果';
+        if (out) { out.className = 'mtest bad'; out.textContent = `没通：${friendly(why)}`; }
+        return;
+      }
       if (out) { out.className = 'mtest ok'; out.textContent = `通了 · ${r.model || cur.model || ''} · ${r.ms || 0} ms`; }
     } catch (e) {
       if (out) { out.className = 'mtest bad'; out.textContent = friendly(e.message); }
@@ -2768,7 +3354,27 @@ function bind() {
     if (oc) oc.value = p;
     await applyOutDir(p);
   };
-  $s('#btnSetCancel').onclick = () => $s('#dlgSet').close?.();
+  $s('#btnSetCancel').onclick = () => {
+    const dirty = settingsSnapshot() !== SET_SNAP;
+    if (dirty) {
+      // 取消前确认：确认了才丢弃未保存的改动
+      const ok = confirm(isEnUi() ? 'Discard unsaved changes?' : '有还没保存的修改，确定取消吗？取消会丢掉这次修改。');
+      if (!ok) return;
+    }
+    // 丢弃草稿：内存态和界面一起回到打开设置时的服务端值，免得下次重开还是丢弃值
+    if (SET_SRV) {
+      MODELS = JSON.parse(JSON.stringify(SET_SRV.models || []));
+      ACTIVE_MODEL = SET_SRV.active || '';
+      $$('#rpSeg button').forEach(b => b.classList.toggle('on', b.dataset.rp === SET_SRV.rp));
+      const oc = $('#cfgOut'); if (oc) oc.value = SET_SRV.out || '';
+      const am = $('#cfgAiMode'); if (am) am.value = SET_SRV.aiMode || 'auto';
+      const lg = $('#cfgLang'); if (lg) lg.value = SET_SRV.lang || 'auto';
+      renderModels(false);
+      SET_SNAP = settingsSnapshot();
+      const _d = $('#setDirty'); if (_d) _d.hidden = true;
+    }
+    $s('#dlgSet').close?.();
+  };
   $s('#btnSetSave').onclick = async () => {
     const want = ($('#cfgOut')?.value || '').trim();
     const cur = (CFG.outDir || '').trim();
@@ -2785,12 +3391,17 @@ function bind() {
     if (out) out.textContent = '测试中…';
     try {
       const r = await api('/api/doctor');
-      const msg = r.ok ? '引擎和 AI 都正常' : '有问题：' + friendly(r.error || '');
+      let msg;
+      // 后端契约：AI 不可达时 ok:false 且 aiOk:false；原因优先取 error / aiError / out
+      if (!r || r.ok === false) msg = '有问题：' + friendly((r && (r.error || r.aiError || r.out)) || '');
+      else if (r.aiOk === false) msg = '本地引擎正常，但 AI 还没配好：' + friendly(r.aiError || '去「模型」里填 Key 再保存');
+      else msg = '引擎和 AI 都正常';
+      if (out) out.className = (!r || r.ok === false || r.aiOk === false) ? 'mtest bad' : 'mtest ok';
       if (out) out.textContent = msg;
       else toast(msg);
     } catch (e) {
       const msg = friendly(e.message);
-      if (out) out.textContent = msg;
+      if (out) { out.className = 'mtest bad'; out.textContent = msg; }
       else toast(msg);
     }
   };
@@ -2831,11 +3442,20 @@ function bind() {
     try {
       const r = await api('/api/update-check');
       if (!r || !r.ok) {
-        const _msg = friendly((r && r.error) || '网络异常');
+        const _rawMsg = String((r && r.error) || '');
+        let _msg;
+        if (/Failed to fetch|Load failed|NetworkError|fetch failed|TypeError/i.test(_rawMsg)) {
+          _msg = isEnUi() ? 'cannot reach the update server, check your network and try again' : '连不上更新服务器，检查网络后再试';
+        } else if (isEnUi()) {
+          _msg = friendly(_rawMsg) || 'the update server is temporarily unavailable, please try again later';
+          if (/[\u4e00-\u9fff]/.test(_msg)) _msg = 'the update server is temporarily unavailable, please try again later';
+        } else {
+          _msg = friendly(_rawMsg) || '网络异常，稍后再试';
+        }
         const _link = (r && (r.changelog || r.page)) || 'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye';
         _setChkTip(isEnUi()
           ? 'Update check failed: ' + _msg + ' Try again later, or open the official site for the latest version.'
-          : '检查失败：' + _msg + ' 可稍后再试，或去官网查看最新版本。', _link);
+          : '检查更新失败：' + _msg + ' 可稍后再试，或去官网查看最新版本。', _link);
         return;
       }
       if (r && r.ok && r.latest) {
@@ -2864,9 +3484,13 @@ function bind() {
         : '版本信息不完整，可稍后再试，或去官网查看最新版本。',
         'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye');
     } catch (e) {
+      const _rawMsg = String((e && e.message) || e || '');
+      const _msg = /Failed to fetch|Load failed|NetworkError|fetch failed|TypeError/i.test(_rawMsg)
+        ? (isEnUi() ? 'cannot reach the update server' : '连不上更新服务器，检查网络后再试')
+        : friendly(_rawMsg);
       _setChkTip(isEnUi()
-        ? 'Update check failed: ' + friendly(e.message) + ' Try again later.'
-        : '检查更新失败：' + friendly(e.message) + ' 可稍后再试。',
+        ? 'Update check failed: ' + _msg + ' Try again later, or open the official site for the latest version.'
+        : '检查更新失败：' + _msg + ' 可稍后再试，或去官网查看最新版本。',
         'https://www.jianqingteng.com/qingtengfang/app/caiye?c=caiye');
     } finally {
       _updating = false;
@@ -2886,12 +3510,49 @@ function bind() {
   bindDrop();
   renderTasks();
   refreshCheckupTasks();
-  if (TASKS.length) {
-    let _cur = '';
-    try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}
-    const _pick = (_cur && TASKS.some(t => t.id === _cur)) ? _cur : TASKS[0].id;
-    try { selectTask(_pick); } catch (e) { console.warn(e); }
-  } else show('empty');
+  // 上次停在体检/规范记录上：刷新后恢复到那个视图，不要落回普通任务/空态
+  let _ckSaved = null;
+  try { _ckSaved = JSON.parse(localStorage.getItem('cyrh.ckcur.v1') || 'null'); } catch (e) {}
+  let _wsSaved = '';
+  try { _wsSaved = localStorage.getItem('cyrh.ws.v1') || ''; } catch (e) {}
+  // checkup.js 在本脚本之后加载：要恢复体检/规范视图（含准备页）必须先等 CheckupUI 就绪（SH-164）
+  if ((_ckSaved && _ckSaved.id && !window.CheckupUI) || ((_wsSaved === 'checkup' || _wsSaved === 'spec') && !window.CheckupUI)) {
+    await new Promise(res => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (window.CheckupUI) return res(true);
+        if (Date.now() - t0 > 2500) return res(false);
+        setTimeout(tick, 30);
+      };
+      tick();
+    });
+  }
+  const _restoreFallback = () => {
+    if ((_wsSaved === 'checkup' || _wsSaved === 'spec') && window.CheckupUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
+    if (_wsSaved === 'ai') { try { openAiPanel(); return; } catch (e) {} }
+    if (TASKS.length) {
+      let _cur = '';
+      try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}
+      const _pick = (_cur && TASKS.some(t => t.id === _cur)) ? _cur : TASKS[0].id;
+      try { selectTask(_pick); return; } catch (e) { console.warn(e); }
+    }
+    show('empty');
+  };
+  if (_ckSaved && _ckSaved.id && (_ckSaved.mode === 'checkup' || _ckSaved.mode === 'spec') && window.CheckupUI) {
+    Promise.resolve(window.CheckupUI.openItem(_ckSaved.id, _ckSaved.mode)).then(ok => {
+      if (ok) {
+        CK_CUR = _ckSaved.id; CUR = null; WS = _ckSaved.mode;
+        try { localStorage.setItem('cyrh.ws.v1', _ckSaved.mode); } catch (e) {}
+        if (window.CheckupUI.enter) window.CheckupUI.enter(_ckSaved.mode);
+        show('checkup'); syncTabs(_ckSaved.mode); renderTasks();
+      } else {
+        try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
+        _restoreFallback();
+      }
+    }).catch(() => { try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {} _restoreFallback(); });
+  } else {
+    _restoreFallback();
+  }
   await refreshLive();
   try { fillAiModels(); } catch (e) { /* 忽略 */ }
   try { initCompareEvents(); } catch (e) { /* 忽略 */ }
@@ -2922,11 +3583,35 @@ function bind() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) repaint(); });
   // 打开界面就跟服务器对一次账，历史以服务器为准
   mergeServerHistory().then(() => {
-    if (!CUR && TASKS.length) {
+    // 只在文件工作区且确实没选中任务时自动选最新；不要打断 AI 面板/体检准备页的恢复
+    if (WS === 'file' && !CUR && TASKS.length) {
+      // 体检/规范视图正在恢复或已显示时不能切回文件结果页（SH-164）
+      if (_ckSaved && _ckSaved.id) return;
+      const ckVisible = document.getElementById('checkupView') && !document.getElementById('checkupView').hidden;
+      if (ckVisible) return;
       CUR = TASKS[0].id;
       try { renderTasks(); selectTask(CUR); } catch (e) { console.warn('[merge]', e); }
     }
   }).catch(() => {});
   syncHistory().catch(() => {});
   runQueue();
+  // 后台完成的任务（例如服务端还在跑、或体检在跑）：定时对账，8 秒内把结果同步回界面
+  setInterval(() => {
+    if (document.hidden) return;
+    try { pollEngine(); } catch (e) {}
+    const pending = TASKS.some(t => t.status === 'running' || t.status === 'queued'
+      || (t.status === 'failed' && /上次没跑完/.test(String(t.err || ''))));
+    if (pending) { try { syncHistory().catch(() => {}); } catch (e) {} }
+    try {
+      const ckRun = window.CheckupUI && window.CheckupUI.getRunning && window.CheckupUI.getRunning();
+      if (ckRun) {
+        window.__ckRunShown = true;
+        try { if (window.CheckupUI.pollOnce) window.CheckupUI.pollOnce(); } catch (e) {}
+        try { refreshCheckupTasks(); } catch (e) {}
+      } else if (window.__ckRunShown) {
+        window.__ckRunShown = false;
+        try { refreshCheckupTasks(); } catch (e) {}
+      }
+    } catch (e) {}
+  }, 3000);
 })();

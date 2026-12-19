@@ -249,7 +249,7 @@ export function mountCheckup(ctx) {
         ] : [
           { key: 'parse', label: '读取文件', step: 0 },
           { key: 'rules', label: '规则检查', step: 1 },
-          { key: 'ai', label: 'AI 检查', step: 2 },
+          { key: 'ai', label: 'AI 语义检查', step: 2 },
           { key: 'visual', label: '视觉与证据', step: 3 },
           { key: 'report', label: '生成报告', step: 4 },
         ];
@@ -354,8 +354,17 @@ export function mountCheckup(ctx) {
         const files = fileList(dir);
         // 把历史里的补充字段（若存在）合并到 checkup 上
         if (item && item.extra) Object.assign(checkup, item.extra);
+        // SP Token 表/JSON 必须显示完整 design-tokens.json，而不是 checkup.json 里的摘要
+        try {
+          const tf = join(dir, 'design-tokens.json');
+          if (existsSync(tf)) checkup.designTokens = JSON.parse(readFileSync(tf, 'utf8'));
+        } catch {}
         const view = parseResultView(checkup, { files });
         view.summary = checkup.stats || {};
+        const specLimits = Array.isArray(checkup.spec?.limits) ? checkup.spec.limits : [];
+        const protoLimits = Array.isArray(checkup.irSummary?.limits) ? checkup.irSummary.limits : [];
+        view.specLimits = specLimits;
+        view.limits = [...new Set([...protoLimits, ...specLimits])];
         sendJson(res, 200, { ok: true, id, jobId: id, mode: checkup.meta?.mode || (checkup.input?.kind === 'spec' ? 'spec' : 'checkup'), dirName: item ? item.dirName : (j && j.resultDir ? basename(dir) : ''), checkup, view, files, dir });
         return true;
       }
@@ -387,7 +396,7 @@ export function mountCheckup(ctx) {
           for (const it of checkup.specCompare.items) {
             if (it.id === issueId) {
               it.status = status; it.statusUpdatedAt = new Date().toISOString();
-              if (it.manual) it.resolved = status === 'confirmed' || status === 'false-positive' || status === 'ignored';
+              if (it.manual || it.status === 'manual' || it.manualReason || it.checked === false || it.verify === 'manual') it.resolved = status === 'confirmed' || status === 'false-positive' || status === 'ignored';
               found = true; break;
             }
           }
@@ -428,9 +437,9 @@ export function mountCheckup(ctx) {
         const body = await readJsonBody(req, res); if (!body) return true;
         const id = String(body.id || '');
         const item = histItem(id);
-        if (!item) throw fail('E_NOT_FOUND');
+        if (!item) throw fail('E_NOT_FOUND', { message: '这个体检任务已经不存在了（可能被清理，或输出目录换过）。请重新体检一次，或换一个历史任务打开。' });
         const dir = dirFor(id);
-        if (!dir) throw fail('E_NOT_FOUND');
+        if (!dir) throw fail('E_NOT_FOUND', { message: '这个任务的体检文件夹已经找不到了（可能被移动或删除）。请重新体检一次。' });
         const target = String(body.target || 'report');
         let p;
         if (target === 'dir') p = dir;
@@ -444,10 +453,22 @@ export function mountCheckup(ctx) {
           if (!name) throw fail('E_MISSING_ARTIFACT');
           p = safeChild(dir, name);
         }
-        if (!existsSync(p)) throw fail('E_NOT_FOUND');
-        if (body.reveal && ctx.revealPath) ctx.revealPath(p);
-        else if (ctx.openPath) await ctx.openPath(p);
-        else throw fail('E_INTERNAL', { message: '客户端未提供打开能力' });
+        if (!existsSync(p)) {
+          throw fail('E_NOT_FOUND', { message: target === 'dir'
+            ? '体检文件夹已经不在了（可能被移动或删除）。请重新体检一次。'
+            : '要打开的文件已经不在了（可能被移动或删除）。请在结果页重新导出后再试，或手动打开体检文件夹查看。' });
+        }
+        let opened = true;
+        try {
+          if (body.reveal) opened = ctx.revealPath ? await ctx.revealPath(p) : false;
+          else if (ctx.openPath) opened = await ctx.openPath(p);
+          else throw new Error('no-opener');
+        } catch (err) {
+          throw fail('E_INTERNAL', { message: body.reveal ? '没能在访达/资源管理器里显示这个文件夹。请手动打开输出目录查看。' : '没能打开这个文件（可能系统没有可用的默认打开程序，或没有访问权限）。请手动打开体检文件夹查看，或在系统设置里检查默认程序。' });
+        }
+        if (opened === false) {
+          throw fail('E_INTERNAL', { message: body.reveal ? '没能在访达/资源管理器里显示这个文件夹。请手动打开输出目录查看。' : '没能打开这个文件（可能系统没有可用的默认打开程序，或没有访问权限）。请手动打开体检文件夹查看，或在系统设置里检查默认程序。' });
+        }
         sendJson(res, 200, { ok: true, path: p });
         return true;
       }
@@ -507,8 +528,15 @@ export function mountCheckup(ctx) {
       return true;
     } catch (e) {
       if (res.headersSent) { try { res.end(); } catch {} return true; }
-      const code = isAppError(e) ? e.code : (e && e.code) || 'E_INTERNAL';
-      const body = errorBody(code, e && e.detail ? e.detail : {});
+      let code = isAppError(e) ? e.code : (e && e.code) || 'E_INTERNAL';
+      let detail = e && e.detail ? e.detail : {};
+      if (!isAppError(e)) {
+        const fsCode = e && e.code;
+        if (fsCode === 'EACCES' || fsCode === 'EPERM') { code = 'E_INTERNAL'; detail = { message: '没有权限读写体检文件（输出目录可能是只读的，或系统未授权本应用访问）。请换一个可写的输出目录，或在系统设置里给本应用授权后重试。' }; }
+        else if (fsCode === 'ENOSPC') { code = 'E_INTERNAL'; detail = { message: '磁盘空间不足，无法完成体检。请清理磁盘空间后重试。' }; }
+        else if (fsCode === 'EROFS') { code = 'E_INTERNAL'; detail = { message: '输出目录所在的磁盘是只读的，无法写入体检结果。请换一个可写的输出目录后重试。' }; }
+      }
+      const body = errorBody(code, detail);
       sendJson(res, httpFor(code) || 500, body);
       return true;
     }

@@ -33,7 +33,7 @@ export async function readRpJson(rpPath, { timeoutMs = READ_TIMEOUT_MS, execPath
   if (typeof rpPath !== 'string' || !rpPath.trim()) throw fail('E_RP_PARSE', { message: 'rp 路径为空' });
   let stat;
   try { stat = await readFile(rpPath); } catch (e) {
-    throw fail('E_RP_PARSE', { message: `无法读取 rp 文件：${e.code || e.message}` });
+    throw fail('E_BAD_RP', { message: '无法读取原型文件，请确认文件存在且有读取权限后重新上传' });
   }
   if (!stat.length) throw fail('E_RP_PARSE', { message: 'rp 文件为空' });
   return await new Promise((resolve, reject) => {
@@ -41,11 +41,16 @@ export async function readRpJson(rpPath, { timeoutMs = READ_TIMEOUT_MS, execPath
       timeout: timeoutMs, maxBuffer: READ_MAX_BUFFER, encoding: 'utf8', windowsHide: true,
     }, (err, stdout, stderr) => {
       if (err) {
-        const detail = (stderr || stdout || err.message || '').toString().trim().slice(0, 600);
+        const raw = (stderr || stdout || err.message || '').toString();
         if (err.killed || err.signal === 'SIGTERM') {
-          reject(fail('E_RP_PARSE', { message: `rp-read 超时（>${Math.round(timeoutMs / 1000)}s）：${rpPath}`, reason: 'timeout' }));
+          reject(fail('E_RP_PARSE', { message: '原型文件解析超时，文件可能过大或结构异常，请重新导出 .rp 后重试', reason: 'timeout' }));
+        } else if (/magic\s+[0-9a-f ]+!=\s*ac\s*ef|Not an Axure \.rp/i.test(raw)) {
+          reject(fail('E_BAD_RP', { message: '不是有效的 Axure 原型文件（.rp 文件头应为 ac ef）。请确认选择的是 Axure 导出的 .rp 文件，或重新导出后再上传' }));
+        } else if (/ENOENT|no such file/i.test(raw)) {
+          reject(fail('E_RP_PARSE', { message: '原型文件不存在或已被移动，请重新上传' }));
         } else {
-          reject(fail('E_RP_PARSE', { message: `rp-read 解析失败：${detail || '未知错误'}`, exitCode: err.code }));
+          // 不把脚本堆栈、绝对路径或英文原始报错透给用户
+          reject(fail('E_RP_PARSE', { message: '这个 .rp 文件解析失败，结构无法识别。可以重新导出 .rp，或导出 HTML 包再试', exitCode: err.code }));
         }
         return;
       }
@@ -56,7 +61,7 @@ export async function readRpJson(rpPath, { timeoutMs = READ_TIMEOUT_MS, execPath
         if (!json || typeof json !== 'object') throw new Error('不是对象');
         resolve(json);
       } catch (e) {
-        reject(fail('E_RP_PARSE', { message: `rp-read 输出不是合法 JSON：${e.message}`, stdoutHead: text.slice(0, 200) }));
+        reject(fail('E_RP_PARSE', { message: '这个 .rp 文件解析失败，结构无法识别。可以重新导出 .rp，或导出 HTML 包再试' }));
       }
     });
   });

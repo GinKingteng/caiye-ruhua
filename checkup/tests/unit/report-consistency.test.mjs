@@ -145,8 +145,7 @@ test('buildReportModel 从文件读取：统计自洽、排序稳定、与 HTML/
     assert.ok(/<w:t[^>]*>3<\/w:t>/.test(docXml.slice(idx2, idx2 + 3500)), 'DOCX 合计行问题总数应为 3');
     // 规范比对数值一致（HTML）
     assert.ok(html.includes('规范比对共 4 条条款'));
-    assert.ok(html.includes('自动可判定 2 条（通过 1，不通过 1）'));
-    assert.ok(html.includes('需人工确认 2 条'));
+    assert.ok(html.includes('可判定 4 条（自动可判定 2 条：通过 1，不通过 1；需人工确认 2 条）'));
     // 规范比对数值一致（DOCX）
     for (const [label, value] of [['条款总数', 4], ['自动可判定', 2], ['通过', 1], ['不通过', 1], ['人工待确认', 2]]) {
       const at = docXml.indexOf(label);

@@ -211,7 +211,10 @@ test('冲突检测：同属性不同取值', () => {
   assert.equal(r.conflicts.length, 1);
   const c = r.conflicts[0];
   assert.equal(c.kind, 'font-size');
-  assert.equal(c.attribute, 'font-size');
+  assert.equal(c.attribute, 'font-size.body');
+  assert.equal(c.attributeLabel, '正文字号');
+  assert.equal(c.clauses.length, 2);
+  assert.ok(c.clauses.every(x => x.statement && x.id));
   assert.deepEqual(c.values, ['14px', '16px']);
   assert.deepEqual(c.clauseIds, ['c1', 'c2']);
   assert.ok(c.note.includes('14px'));
@@ -230,9 +233,11 @@ test('IR 健壮性：缺 pages/nodes/style 不崩溃，空规范返回零值', (
   }
   const empty = compareSpec(irOf([]), { clauses: [] });
   assert.deepEqual(empty, {
+    total: 0, conflictCount: 0,
     clauses: 0, auto: 0, pass: 0, fail: 0, manual: 0,
     manualByReason: { subjective: 0, missingData: 0, parseLimited: 0 },
     autoRate: 0, items: [], conflicts: [],
+    counts: { total: 0, judgeable: 0, pass: 0, fail: 0, manual: 0, conflict: 0, auto: 0, autoRate: 0 },
   });
   const noSpec = compareSpec(irOf([]), null);
   assert.equal(noSpec.clauses, 0);
@@ -273,4 +278,48 @@ test('toHex 颜色归一', () => {
   assert.equal(toHex('1px solid #D0D7DE'), '#D0D7DE');
   assert.equal(toHex('transparent'), null);
   assert.equal(toHex(''), null);
+});
+
+
+test('冲突单列不计三态：三态和=可判定条款数，冲突条款进入人工复核项', () => {
+  const sp = spec([
+    clause('c1', { kind: 'font-size', value: 14, unit: 'px' }, { statement: '正文字号 14px' }),
+    clause('c2', { kind: 'font-size', value: 16, unit: 'px' }, { statement: '正文字号 16px' }),
+    clause('c3', { kind: 'color', value: '#1677FF', unit: '' }, { statement: '主色 #1677FF' }),
+    clause('c4', null, { statement: '界面应简洁', manualReason: 'subjective' }),
+  ]);
+  const r = compareSpec(irOf([node('n1', { text: '正文', style: { fontSize: 14, fill: '#1677FF' } })]), sp);
+  assert.equal(r.total, 4);
+  assert.equal(r.conflictCount, 2);
+  assert.equal(r.conflicts.length, 1);
+  assert.equal(r.clauses, r.pass + r.fail + r.manual);
+  assert.equal(r.clauses, 2);
+  assert.equal(r.pass, 1);
+  assert.equal(r.manual, 1);
+  const conflictItems = r.items.filter(it => it.manualReason === 'conflict');
+  assert.equal(conflictItems.length, 2);
+  assert.ok(conflictItems.every(it => it.conflict === true && it.meta.conflict));
+});
+
+test('正文与标题字号不同值不误报冲突', () => {
+  const sp = spec([
+    clause('c1', { kind: 'font-size', value: 14, unit: 'px' }, { statement: '正文字号 14px' }),
+    clause('c2', { kind: 'font-size', value: 20, unit: 'px' }, { statement: '标题字号 20px' }),
+  ]);
+  const r = compareSpec(irOf([node('n1', { text: '正文', style: { fontSize: 14 } })]), sp);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(r.fail, 0);
+});
+
+test('多节点违规合并为一条明细：fail=明细数=失败条款数', () => {
+  const sp = spec([clause('c1', { kind: 'color', value: '#1677FF', unit: '' }, { statement: '主色 #1677FF' })]);
+  const ir = irOf([
+    node('n1', { name: '按钮A', text: 'A', style: { fill: '#FF0000' } }),
+    node('n2', { name: '按钮B', text: 'B', style: { fill: '#00FF00' } }),
+  ]);
+  const r = compareSpec(ir, sp);
+  assert.equal(r.fail, 1);
+  assert.equal(r.items.length, 1);
+  assert.deepEqual(r.items[0].nodeIds.sort(), ['n1', 'n2']);
+  assert.equal(r.items[0].meta.occurrences, 2);
 });

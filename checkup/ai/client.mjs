@@ -49,7 +49,7 @@ export async function callAi({ ask, cfg, promptPath, batch, jobId, label, temper
     temperature,
     maxTokens,
     jobId,
-    label: label || 'AI 检查',
+    label: label || 'AI 语义检查',
   });
 }
 

@@ -426,7 +426,7 @@ async function main() {
     });
     const t = await r.text();
     const ms = Date.now() - t0;
-    const refused = r.status >= 400 && /too large|太大|limit|8MB/i.test(t);
+    const refused = r.status >= 400 && /too large|太大|limit|8\s*MB/i.test(t);
     const alive = (await j('/api/about')).status === 200;
     if (refused && ms < 10000 && alive) {
       ok('大文件保护', `HTTP ${r.status} 拒绝 / ${ms}ms${r.status >= 500 ? '（状态码是 5xx，建议改成 4xx）' : ''}`);

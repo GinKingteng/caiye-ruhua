@@ -13,6 +13,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Cpath d='M9 9h14v5H14v4h7v5h-7v0H9z' fill='%23fff'/%3E%3C/svg%3E">
 <title>裁页入画 · 把网页裁成一幅能改的原型</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
@@ -218,8 +219,8 @@ header button{-webkit-app-region:no-drag}
 #shotWrap{flex:1;display:flex;align-items:flex-start;justify-content:flex-start;padding:14px 18px;min-height:0;overflow:auto}
 #shotWrap[hidden]{display:none!important}
 #shot{
-  max-width:none;border-radius:var(--r-md);box-shadow:0 1px 3px rgba(16,25,21,.08);
-  background:#fff;display:block;
+  max-width:100%;height:auto;border-radius:var(--r-md);box-shadow:0 1px 3px rgba(16,25,21,.08);
+  background:#fff;display:block;object-fit:contain;
 }
 #cmpBox{flex:1;display:flex;gap:8px;padding:8px 10px 10px;min-height:0}
 #cmpBox>div{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
@@ -233,8 +234,10 @@ header button{-webkit-app-region:no-drag}
   white-space:pre-wrap;word-break:break-all}
 #done .ft{
   flex:none;height:52px;display:flex;align-items:center;gap:8px;padding:0 18px;
-  border-top:1px solid var(--line);background:var(--card);
+  border-top:1px solid var(--line);background:var(--card);flex-wrap:nowrap;overflow-x:auto;
 }
+#done .ft .btn2{flex:none;white-space:nowrap}
+#done .ft .fmeta{flex:none;white-space:nowrap}
 .btn2{
   padding:6px 14px;border-radius:var(--r-xs);border:1px solid var(--line-in);
   font-size:12px;color:var(--ink2);background:var(--card);transition:.14s;
@@ -575,7 +578,7 @@ html[data-theme="dark"] .set-nav button.on{background:rgba(79,140,255,.18);color
   .seg button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
 @media (max-width:1080px){.ai-ft #pTime{display:none}}
 .upd-tip{font-size:12px;color:var(--muted);line-height:1.2;margin-right:8px}
-.seg.is-off{opacity:.45;pointer-events:none}
+.seg.is-off{opacity:.45;cursor:not-allowed}
 .chk{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);cursor:pointer;user-select:none}
 .chk input{width:16px;height:16px;accent-color:var(--accent, #2F6FD8);cursor:pointer}
 .usage-note{margin-top:10px;font-size:12px;line-height:1.7;color:var(--muted);background:var(--sunken);border:1px solid var(--line);border-radius:10px;padding:10px 12px}

@@ -260,9 +260,16 @@ function checkVs03(ir, ctx) {
   const t = ctx.thresholds;
   const tol = t.overflowTolerancePx;
   for (const { page, nodes } of ctx.pages) {
+    const map = nodeMapOf(page);
+    const scrollable = (n) => {
+      if (isInputScrollable(n) || n.meta?.scrollable === true) return true;
+      const ov = String(n.style?.overflow || n.style?.overflowY || n.style?.overflowX || '');
+      return /auto|scroll/i.test(ov);
+    };
     for (const n of nodes) {
       if (!n || !hasText(n) || isHidden(n)) continue;
-      if (isInputScrollable(n) || n.meta?.scrollable === true) continue;
+      // 本人或任一祖先为可滚动容器（overflow:auto/scroll）：内容超出可视区不是缺陷
+      if (scrollable(n) || ancestorsOf(n, map).some(scrollable)) continue;
       const m = n.meta || {};
       const w = Number(n.w), h = Number(n.h);
       let hit = false;

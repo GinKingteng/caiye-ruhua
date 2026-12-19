@@ -165,6 +165,23 @@ export function attributeOf(clause) {
       if (h && !w) return 'size.height';
       return 'size';
     }
+    case 'font-size': {
+      // 正文字号与标题字号是不同语义属性，不能互相判为冲突
+      if (/正文|body|段落|正文文本/i.test(stmt)) return 'font-size.body';
+      if (/标题|heading|\bh[1-6]\b|大标题|副标题/i.test(stmt)) return 'font-size.heading';
+      return 'font-size';
+    }
+    case 'color': {
+      if (/主色|primary|品牌色/i.test(stmt)) return 'color.primary';
+      if (/成功|success/i.test(stmt)) return 'color.success';
+      if (/错误|危险|error|danger/i.test(stmt)) return 'color.error';
+      if (/警告|warning/i.test(stmt)) return 'color.warning';
+      if (/链接|link/i.test(stmt)) return 'color.link';
+      if (/背景|background/i.test(stmt)) return 'color.background';
+      if (/边框|border/i.test(stmt)) return 'color.border';
+      if (/文字|文本|正文色|text/i.test(stmt)) return 'color.text';
+      return 'color';
+    }
     case 'spacing': {
       if (/内边距|padding|容器/.test(stmt)) return 'spacing.padding';
       if (/间隙|区块间距|块间距|间距/.test(stmt)) return 'spacing.gap';
@@ -270,7 +287,7 @@ function makeFailDraft(clause, ctx, draft) {
   });
 }
 
-function makeManualDraft(clause, ctx, reason) {
+function makeManualDraft(clause, ctx, reason, note = '') {
   const { file } = ctx;
   const quant = clause?.quantifiable || null;
   const expected = quant ? fmtQuant(quant) : null;
@@ -282,7 +299,7 @@ function makeManualDraft(clause, ctx, reason) {
     category: 'VS',
     severity: 'low',
     title: `人工核对：${trimText(statement, 40) || '规范条款'}`,
-    detail: `${statement}（无法自动判定，原因：${reason}）`,
+    detail: `${statement}（无法自动判定，原因：${reason}${note ? `；${note}` : ''}）`,
     pageId: null,
     page: null,
     scope: 'project',
@@ -296,7 +313,7 @@ function makeManualDraft(clause, ctx, reason) {
     quote: clause?.quote || clause?.statement || '',
     location: clause?.location || { section: '全文' },
     clauseId: clause?.id ?? null,
-    meta: { clauseId: clause?.id ?? null, kind, manualReason: reason },
+    meta: { clauseId: clause?.id ?? null, kind, manualReason: reason, ...(note ? { conflict: note } : {}) },
   });
 }
 
@@ -340,6 +357,30 @@ function colorPropsOf(style) {
   return out;
 }
 
+/**
+ * 同一规范条款在多节点上违规时合并为一条不符合明细（保留全部节点与细节），
+ * 这样「不符合数 = 明细数」且三态之和 = 可判定条款数（A7 复算成立）。
+ */
+function mergeItemsByClause(items) {
+  const map = new Map();
+  const out = [];
+  for (const it of items) {
+    const key = it?.clauseId ?? it?.meta?.clauseId ?? `__n${out.length}`;
+    if (!map.has(key)) {
+      map.set(key, it);
+      out.push(it);
+      continue;
+    }
+    const base = map.get(key);
+    const extra = it.detail || '';
+    base.detail = base.detail ? `${base.detail}；${extra}` : extra;
+    base.nodeIds = [...new Set([...(base.nodeIds || []), ...(it.nodeIds || [])])];
+    base.snippet = [base.snippet, it.snippet].filter(Boolean).join(' / ').slice(0, 300);
+    base.meta = { ...(base.meta || {}), occurrences: (Number(base.meta?.occurrences) || 1) + 1 };
+  }
+  return out;
+}
+
 function evalColorGroup(clauses, ctx) {
   const palette = [];
   for (const c of clauses) {
@@ -377,29 +418,33 @@ function evalColorGroup(clauses, ctx) {
         }
         if (matched) continue;
         violations += 1;
-        const clause = nearest?.clause || clauses[0];
-        const expected = nearest?.hex || paletteHexes[0];
-        items.push(makeFailDraft(clause, ctx, {
-          ruleId: 'VS-12',
-          title: '颜色不在规范色板内',
-          detail: `「${nodeLabel(node)}」的 ${prop} 颜色 ${hex} 不在规范色板（${paletteHexes.join('、')}）内，最接近 ${expected}${hex !== expected ? `（ΔE ${round(nearestDelta, 1)}）` : ''}`,
-          pageId: page.id,
-          page: { id: page.id, name: page.name },
-          nodeIds: [node.id],
-          scope: 'node',
-          bbox: bboxOf(node),
-          snippet: node.text || node.name || '',
-          suggestion: `把该颜色改为规范色板中的 ${expected}`,
-          specExpected: expected,
-          specActual: hex,
-          meta: { actual: hex, expected, prop, palette: paletteHexes, deltaE: round(nearestDelta, 1) },
-        }));
+        // 失败组里每个条款都要进入「不符合」三态：为组内每条色板条款各生成一条明细
+        //（同一节点的同一条款由 mergeItemsByClause 合并），保证 fail = 不符合明细数 = 失败条款数。
+        const nearHex = nearest?.hex || paletteHexes[0];
+        for (const p of palette) {
+          const expected = p.hex;
+          items.push(makeFailDraft(p.clause, ctx, {
+            ruleId: 'VS-12',
+            title: '颜色不在规范色板内',
+            detail: `「${nodeLabel(node)}」的 ${prop} 颜色 ${hex} 不在规范色板（${paletteHexes.join('、')}）内，最接近 ${nearHex}${hex !== nearHex ? `（ΔE ${round(nearestDelta, 1)}）` : ''}`,
+            pageId: page.id,
+            page: { id: page.id, name: page.name },
+            nodeIds: [node.id],
+            scope: 'node',
+            bbox: bboxOf(node),
+            snippet: node.text || node.name || '',
+            suggestion: `把该颜色改为规范色板中的 ${expected}`,
+            specExpected: expected,
+            specActual: hex,
+            meta: { actual: hex, expected, prop, palette: paletteHexes, deltaE: round(nearestDelta, 1) },
+          }));
+        }
       }
     }
   }
   if (!checked) return { outcome: 'manual', reason: 'missing-data', clauses };
   if (!violations) return { outcome: 'pass', clauses };
-  return { outcome: 'fail', clauses, items };
+  return { outcome: 'fail', clauses, items: mergeItemsByClause(items) };
 }
 
 function sizeTargets(clauses, ctx) {
@@ -435,12 +480,23 @@ function collectTargets(clauses, attr, kind, ctx) {
     targets.push({ clause, page, node, prop, actual, ...extra });
   };
   if (kind === 'font-size') {
+    const headingNode = (node) => {
+      const t = String(node.type || '').toLowerCase();
+      if (t === 'heading' || t === 'title' || /^h[1-6]$/.test(String(node.tag || '').toLowerCase())) return true;
+      if (/标题|heading/i.test(String(node.name || ''))) return true;
+      if (String(node.tag || '').toLowerCase() === 'h1' || String(node.tag || '').toLowerCase() === 'h2' || String(node.tag || '').toLowerCase() === 'h3') return true;
+      return false;
+    };
     for (const c of clauses) {
+      const role = attributeOf(c);
       for (const { page, node } of ctx.visibleNodes) {
         const fs = Number(node.style?.fontSize);
         if (!isFiniteNum(node.style?.fontSize) || !(fs > 0)) continue;
         const hasText = String(node.text || '').trim() !== '';
         if (!hasText && !TEXT_TYPES.has(node.type)) continue;
+        // 标题字号只核对标题类节点，正文字号只核对非标题类节点，避免互相误判
+        if (role === 'font-size.heading' && !headingNode(node)) continue;
+        if (role === 'font-size.body' && headingNode(node)) continue;
         push(c, page, node, 'fontSize', fs);
       }
     }
@@ -551,69 +607,72 @@ function evalNumericGroup(clauses, attr, kind, ctx) {
     seen.add(dedupe);
     if (matchGroupValue(t.actual, entries)) continue;
     const nearest = nearestEntry(t.actual, entries);
-    const clause = nearest.clause;
-    const expected = nearest.value;
-    const unit = clause.quantifiable.unit || 'px';
     const node = t.node;
     const page = t.page;
-    let title, detail, suggestion, propLabel;
-    if (kind === 'font-size') {
-      title = '字号与规范不一致';
-      propLabel = '字号';
-      detail = `「${nodeLabel(node)}」字号 ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把字号改为 ${expected}${unit}`;
-    } else if (kind === 'radius') {
-      title = '圆角与规范不一致';
-      propLabel = '圆角';
-      detail = `「${nodeLabel(node)}」圆角 ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把圆角改为 ${expected}${unit}`;
-    } else if (kind === 'size') {
-      title = '组件尺寸与规范不一致';
-      const isH = t.prop === 'height';
-      propLabel = isH ? '高度' : '宽度';
-      detail = `「${nodeLabel(node)}」${propLabel} ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把${propLabel}改为 ${expected}${unit}`;
-    } else if (kind === 'page-width') {
-      title = '画布宽度与规范不一致';
-      propLabel = '画布宽度';
-      detail = `页面「${page.name || page.id}」宽度 ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把画布宽度改为 ${expected}${unit}`;
-    } else if (kind === 'spacing') {
-      const labels = {
-        'spacing.page-margin': '页面边距',
-        'spacing.padding': '容器内边距',
-        'spacing.gap': '区块间距',
-        spacing: '区块间距',
-      };
-      propLabel = labels[attr] || '间距';
-      const side = t.prop === 'marginX' ? '（左）' : t.prop === 'marginY' ? '（上）' : t.prop.startsWith('padding.') ? `（${t.prop.split('.')[1]}）` : '';
-      title = `${propLabel}与规范不一致`;
-      detail = (node ? `「${nodeLabel(node)}」` : '') + `${propLabel}${side} ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把${propLabel}${side}改为 ${expected}${unit}`;
-    } else {
-      title = '与规范数值不一致';
-      propLabel = t.prop;
-      detail = `「${nodeLabel(node)}」${propLabel} ${t.actual}${unit}，规范为 ${expected}${unit}`;
-      suggestion = `按规范把${propLabel}改为 ${expected}${unit}`;
+    // 失败组里每条条款都要进入三态：为组内每条条款各生成一条明细（同条款多节点由 mergeItemsByClause 合并）
+    for (const e of entries) {
+      const clause = e.clause;
+      const expected = e.value;
+      const unit = clause.quantifiable.unit || 'px';
+      let title, detail, suggestion, propLabel;
+      if (kind === 'font-size') {
+        title = '字号与规范不一致';
+        propLabel = '字号';
+        detail = `「${nodeLabel(node)}」字号 ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把字号改为 ${expected}${unit}`;
+      } else if (kind === 'radius') {
+        title = '圆角与规范不一致';
+        propLabel = '圆角';
+        detail = `「${nodeLabel(node)}」圆角 ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把圆角改为 ${expected}${unit}`;
+      } else if (kind === 'size') {
+        title = '组件尺寸与规范不一致';
+        const isH = t.prop === 'height';
+        propLabel = isH ? '高度' : '宽度';
+        detail = `「${nodeLabel(node)}」${propLabel} ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把${propLabel}改为 ${expected}${unit}`;
+      } else if (kind === 'page-width') {
+        title = '画布宽度与规范不一致';
+        propLabel = '画布宽度';
+        detail = `页面「${page.name || page.id}」宽度 ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把画布宽度改为 ${expected}${unit}`;
+      } else if (kind === 'spacing') {
+        const labels = {
+          'spacing.page-margin': '页面边距',
+          'spacing.padding': '容器内边距',
+          'spacing.gap': '区块间距',
+          spacing: '区块间距',
+        };
+        propLabel = labels[attr] || '间距';
+        const side = t.prop === 'marginX' ? '（左）' : t.prop === 'marginY' ? '（上）' : t.prop.startsWith('padding.') ? `（${t.prop.split('.')[1]}）` : '';
+        title = `${propLabel}与规范不一致`;
+        detail = (node ? `「${nodeLabel(node)}」` : '') + `${propLabel}${side} ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把${propLabel}${side}改为 ${expected}${unit}`;
+      } else {
+        title = '与规范数值不一致';
+        propLabel = t.prop;
+        detail = `「${nodeLabel(node)}」${propLabel} ${t.actual}${unit}，规范为 ${expected}${unit}`;
+        suggestion = `按规范把${propLabel}改为 ${expected}${unit}`;
+      }
+      items.push(makeFailDraft(clause, ctx, {
+        ruleId: 'VS-13',
+        title,
+        detail,
+        pageId: page.id,
+        page: { id: page.id, name: page.name },
+        nodeIds: node ? [node.id] : [],
+        scope: node ? 'node' : 'page',
+        bbox: node ? bboxOf(node) : null,
+        snippet: node ? (node.text || node.name || '') : (page.name || ''),
+        suggestion,
+        specExpected: `${expected}${unit}`,
+        specActual: `${t.actual}${unit}`,
+        meta: { actual: t.actual, expected, unit, attribute: propLabel, prop: t.prop, pageId: page.id, nearestExpected: nearest ? `${nearest.value}${unit}` : undefined },
+      }));
     }
-    items.push(makeFailDraft(clause, ctx, {
-      ruleId: 'VS-13',
-      title,
-      detail,
-      pageId: page.id,
-      page: { id: page.id, name: page.name },
-      nodeIds: node ? [node.id] : [],
-      scope: node ? 'node' : 'page',
-      bbox: node ? bboxOf(node) : null,
-      snippet: node ? (node.text || node.name || '') : (page.name || ''),
-      suggestion,
-      specExpected: `${expected}${unit}`,
-      specActual: `${t.actual}${unit}`,
-      meta: { actual: t.actual, expected, unit, attribute: propLabel, prop: t.prop, pageId: page.id },
-    }));
   }
   if (!items.length) return { outcome: 'pass', clauses };
-  return { outcome: 'fail', clauses, items };
+  return { outcome: 'fail', clauses, items: mergeItemsByClause(items) };
 }
 
 function effectiveBgHex(node, pageCtx) {
@@ -647,6 +706,10 @@ function evalContrastGroup(clauses, ctx) {
   } else {
     return { outcome: 'manual', reason: 'missing-data', clauses };
   }
+  // 失败时每个相关条款都要进入三态：有条款阈值用条款阈值，无阈值回退到 fallback 时组内条款共用 fallback
+  const failingEntries = valid.length
+    ? valid
+    : clauses.map((c) => ({ clause: c, value: maxThreshold }));
   const pageById = new Map(ctx.pages.map((p) => [p.id, p]));
   const items = [];
   let checked = 0;
@@ -668,43 +731,77 @@ function evalContrastGroup(clauses, ctx) {
     if (!Number.isFinite(ratio)) continue;
     checked += 1;
     if (ratio + 1e-6 >= maxThreshold) continue;
-    const expected = `${maxThreshold}:1`;
     const actual = `${round(ratio, 2)}:1`;
-    items.push(makeFailDraft(clauseForThreshold, ctx, {
-      ruleId: 'VS-13',
-      title: '对比度低于规范阈值',
-      detail: `「${nodeLabel(node)}」文字色 ${toHex(st.color ?? st.fill) || fgRaw} 与背景 ${bgHex} 对比度 ${actual}，低于规范阈值 ${expected}`,
-      pageId: page.id,
-      page: { id: page.id, name: page.name },
-      nodeIds: [node.id],
-      scope: 'node',
-      bbox: bboxOf(node),
-      snippet: node.text || node.name || '',
-      suggestion: `调整文字色或背景色，使对比度达到 ${expected} 以上`,
-      specExpected: expected,
-      specActual: actual,
-      meta: { actual: round(ratio, 2), expected: maxThreshold, unit: ':1', ratio: round(ratio, 2), background: bgHex, prop: 'contrast' },
-    }));
+    // 只给实际低于阈值的条款生成不符合项（阈值更高的条款才算失败）
+    for (const e of failingEntries) {
+      if (ratio + 1e-6 >= e.value) continue;
+      const expected = `${e.value}:1`;
+      items.push(makeFailDraft(e.clause, ctx, {
+        ruleId: 'VS-13',
+        title: '对比度低于规范阈值',
+        detail: `「${nodeLabel(node)}」文字色 ${toHex(st.color ?? st.fill) || fgRaw} 与背景 ${bgHex} 对比度 ${actual}，低于规范阈值 ${expected}`,
+        pageId: page.id,
+        page: { id: page.id, name: page.name },
+        nodeIds: [node.id],
+        scope: 'node',
+        bbox: bboxOf(node),
+        snippet: node.text || node.name || '',
+        suggestion: `调整文字色或背景色，使对比度达到 ${expected} 以上`,
+        specExpected: expected,
+        specActual: actual,
+        meta: { actual: round(ratio, 2), expected: e.value, unit: ':1', ratio: round(ratio, 2), background: bgHex, prop: 'contrast' },
+      }));
+    }
   }
   if (!checked) return { outcome: 'manual', reason: 'missing-data', clauses };
   if (!items.length) return { outcome: 'pass', clauses };
-  return { outcome: 'fail', clauses, items };
+  return { outcome: 'fail', clauses, items: mergeItemsByClause(items) };
 }
 
 // ---------------------------------------------------------------------------
 // 冲突检测
 // ---------------------------------------------------------------------------
 
+const ATTR_LABEL = {
+  'font-size.body': '正文字号',
+  'font-size.heading': '标题字号',
+  'color.primary': '主色',
+  'color.success': '成功色',
+  'color.error': '错误色',
+  'color.warning': '警告色',
+  'color.link': '链接色',
+  'color.background': '背景色',
+  'color.border': '边框色',
+  'color.text': '文字色',
+  'size.width': '宽度',
+  'size.height': '高度',
+  'spacing.padding': '容器内边距',
+  'spacing.gap': '区块间距',
+  'spacing.page-margin': '页面边距',
+};
+function attrLabel(attr) { return ATTR_LABEL[attr] || attr; }
+
 function detectConflicts(autoClauses) {
   const byKey = new Map();
   for (const c of autoClauses) {
     const q = c.quantifiable;
-    if (!q || q.kind === 'color') continue;
+    if (!q) continue;
+    const attr = attributeOf(c);
+    if (!attr) continue;
+    if (q.kind === 'color') {
+      const hex = toHex(q.value);
+      if (!hex) continue;
+      const key = `color|${attr}`;
+      if (!byKey.has(key)) byKey.set(key, { kind: 'color', attr, map: new Map() });
+      const bucket = byKey.get(key);
+      const vk = String(hex);
+      if (!bucket.map.has(vk)) bucket.map.set(vk, { value: hex, unit: '', clauseIds: [] });
+      bucket.map.get(vk).clauseIds.push(c.id);
+      continue;
+    }
     if (!NUMERIC_KINDS.has(q.kind)) continue;
     const value = Number(q.value);
     if (!Number.isFinite(value)) continue;
-    const attr = attributeOf(c);
-    if (!attr) continue;
     const key = `${q.kind}|${attr}`;
     if (!byKey.has(key)) byKey.set(key, { kind: q.kind, attr, map: new Map() });
     const bucket = byKey.get(key);
@@ -718,12 +815,19 @@ function detectConflicts(autoClauses) {
     const entries = [...bucket.map.values()];
     const values = entries.map((e) => (bucket.kind === 'contrast' ? `${e.value}:1` : `${e.value}${e.unit || ''}`));
     const clauseIds = [...new Set(entries.flatMap((e) => e.clauseIds))];
+    const label = attrLabel(bucket.attr);
     conflicts.push({
       clauseIds,
       kind: bucket.kind,
       attribute: bucket.attr,
+      attributeLabel: label,
       values,
-      note: `规范中同属性「${bucket.attr}」存在不同取值：${values.join('、')}，请确认以哪条为准`,
+      clauses: clauseIds.map((id) => {
+        const c = autoClauses.find((x) => String(x.id) === String(id));
+        return { id: String(id), statement: String(c?.statement || ''), quote: String(c?.quote || ''), value: c?.quantifiable ? fmtQuant(c.quantifiable) : '' };
+      }),
+      note: `规范中同属性「${label}」存在不同取值：${values.join('、')}，请确认以哪条为准`,
+      merged: clauseIds.length > 1,
     });
   }
   conflicts.sort((a, b) => String(a.attribute).localeCompare(String(b.attribute)));
@@ -741,6 +845,16 @@ function detectConflicts(autoClauses) {
  * @param {{thresholds?: object}} [opts]
  * @returns {{clauses:number, auto:number, pass:number, fail:number, manual:number, autoRate:number, manualByReason:{subjective:number,missingData:number,parseLimited:number}, items:Array, conflicts:Array}}
  */
+const UNSUPPORTED_CATEGORY_LABELS = { interaction: '交互', content: '内容', layout: '结构/布局', data: '数据' };
+function categoryNote(clause, result) {
+  const cat = String(clause?.category || '');
+  const label = UNSUPPORTED_CATEGORY_LABELS[cat];
+  if (!label) return '';
+  if (!Array.isArray(result.unsupportedCategories)) result.unsupportedCategories = [];
+  if (!result.unsupportedCategories.includes(cat)) result.unsupportedCategories.push(cat);
+  return `该类条款（${label}类）暂不支持自动比对，需人工核对`;
+}
+
 export function compareSpec(ir, spec, opts = {}) {
   const thresholds = { ...(opts.thresholds || {}) };
   const rawClauses = Array.isArray(spec?.clauses) ? spec.clauses.filter((c) => c && typeof c === 'object') : [];
@@ -751,6 +865,8 @@ export function compareSpec(ir, spec, opts = {}) {
     spec,
   };
   const result = {
+    total: rawClauses.length,
+    conflictCount: 0,
     clauses: rawClauses.length,
     auto: 0,
     pass: 0,
@@ -760,19 +876,32 @@ export function compareSpec(ir, spec, opts = {}) {
     autoRate: 0,
     items: [],
     conflicts: [],
+    counts: {
+      total: rawClauses.length, judgeable: rawClauses.length,
+      pass: 0, fail: 0, manual: 0, conflict: 0, auto: 0, autoRate: 0,
+    },
   };
   if (!rawClauses.length) return result;
 
-  const autoClauses = [];
+  const autoAll = [];
   const manualClauses = [];
   for (const c of rawClauses) {
     const q = c.quantifiable;
     if (c.decision === 'auto' && q && AUTO_KINDS.includes(q.kind)) {
-      autoClauses.push(c);
+      autoAll.push(c);
     } else {
       manualClauses.push(c);
     }
   }
+
+  // 冲突条款：同属性不同取值 → 不参与自动判定，单列冲突并转人工复核
+  const conflicts = detectConflicts(autoAll);
+  const conflictById = new Map();
+  for (const cf of conflicts) {
+    for (const cid of cf.clauseIds || []) conflictById.set(String(cid), cf.note);
+  }
+  const autoClauses = autoAll.filter((c) => !conflictById.has(String(c.id)));
+  const conflictClauses = autoAll.filter((c) => conflictById.has(String(c.id)));
 
   // 人工核对条款
   for (const c of manualClauses) {
@@ -784,9 +913,23 @@ export function compareSpec(ir, spec, opts = {}) {
       });
     }
     if (!MANUAL_REASON_SET.has(reason)) reason = 'missing-data';
+    const notes = [];
+    const catLabel = categoryNote(c, result);
+    if (catLabel) notes.push(catLabel);
     result.manual += 1;
     result.manualByReason[MANUAL_TO_CAMEL[reason]] += 1;
-    result.items.push(makeManualDraft(c, ctx, reason));
+    result.items.push(makeManualDraft(c, ctx, reason, notes.join('；')));
+  }
+  // 冲突条款单列（不计入三态）：仍保留人工复核项，写明冲突原因与双方取值
+  for (const c of conflictClauses) {
+    const notes = [conflictById.get(String(c.id))];
+    const catLabel = categoryNote(c, result);
+    if (catLabel) notes.push(catLabel);
+    const draft = makeManualDraft(c, ctx, 'conflict', notes.filter(Boolean).join('；'));
+    draft.manualReason = 'conflict';
+    draft.conflict = true;
+    draft.meta = { ...(draft.meta || {}), manualReason: 'conflict', conflict: conflictById.get(String(c.id)) };
+    result.items.push(draft);
   }
 
   // 自动条款按 (kind, attribute) 分组
@@ -812,7 +955,11 @@ export function compareSpec(ir, spec, opts = {}) {
         result.items.push(makeManualDraft(c, ctx, reason));
       }
     } else if (evalResult.outcome === 'fail') {
-      for (const c of evalResult.clauses) result.fail += 1;
+      // 不通过数 = 不符合明细条数（与报告/结果页明细一致）
+      const failCount = (evalResult.items || []).length;
+      result.fail += failCount;
+      // 组内未出现在失败明细里的条款视为符合（目前仅对比度阈值不同才可能出现部分符合）
+      if (clauses.length > failCount) result.pass += clauses.length - failCount;
       for (const it of evalResult.items || []) result.items.push(it);
     } else {
       for (const c of evalResult.clauses) result.pass += 1;
@@ -820,8 +967,25 @@ export function compareSpec(ir, spec, opts = {}) {
   }
 
   result.auto = result.pass + result.fail;
-  result.autoRate = result.clauses > 0 ? Number((result.auto / result.clauses).toFixed(4)) : 0;
-  result.conflicts = detectConflicts(autoClauses);
+  // 可判定条款数 = 符合 + 不符合 + 人工核对（冲突条款单列，不计入三态）
+  result.clauses = result.pass + result.fail + result.manual;
+  result.total = rawClauses.length;
+  result.conflictCount = conflictClauses.length;
+  result.autoRate = result.clauses > 0 ? Number(Math.min(1, result.auto / result.clauses).toFixed(4)) : 0;
+  result.conflicts = conflicts;
+  result.counts = {
+    total: result.total,
+    judgeable: result.clauses,
+    pass: result.pass,
+    fail: result.fail,
+    manual: result.manual,
+    conflict: result.conflictCount,
+    auto: result.auto,
+    autoRate: result.autoRate,
+  };
+  if (Array.isArray(result.unsupportedCategories) && result.unsupportedCategories.length) {
+    result.unsupportedNote = `结构/交互/内容/数据类条款暂不支持自动比对，已全部进入人工核对清单（涉及类别：${result.unsupportedCategories.join('、')}）`;
+  }
   return result;
 }
 

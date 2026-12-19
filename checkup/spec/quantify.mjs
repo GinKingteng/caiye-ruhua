@@ -73,7 +73,7 @@ export function extractColors(text) {
 
 function classifyContext(ctx) {
   const s = String(ctx || '').toLowerCase();
-  if (/(字号|字体大小|字体尺寸|文字大小|文本大小|titlefont|bodyfont|font[\s_-]*size|fontsizes?|font[\s_-]*sizes?)/.test(s)) return 'font-size';
+  if (/(字号|字体大小|字体尺寸|文字大小|文本大小|正文|body\s*text|body\s*font|titlefont|bodyfont|font[\s_-]*size|fontsizes?|font[\s_-]*sizes?)/.test(s)) return 'font-size';
   if (/(圆角|半径|border[\s_-]*radius|borderradius|rounded|radius)/.test(s)) return 'radius';
   if (/(间距|边距|内边距|外边距|间隙|留白|padding|margin|gap|spacing)/.test(s)) return 'spacing';
   if (/(对比度|contrast)/.test(s)) return 'contrast';

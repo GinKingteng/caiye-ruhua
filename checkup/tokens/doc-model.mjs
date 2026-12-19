@@ -78,7 +78,7 @@ function defaultChapterBlocks(key, tokens, meta) {
     }
     case 'overview': {
       const lowText = meta.lowSampleSections.length ? meta.lowSampleSections.map(sectionLabel).join('、') : '无';
-      return [
+      const overviewBlocks = [
         p(`本规范由「${meta.sourceName}」原型自动提炼，覆盖 ${meta.pageCount} 个页面、${meta.widgetCount} 个元件（节点），数据来自解析后的 IR 统计，不含人工访谈与品牌资料。`),
         p(`提炼置信度：${confidenceLabel(meta.confidence)}（判定：${confidenceDescription(meta.confidence)}）；样本不足章节：${lowText}；待人工确认项：${meta.manualReviewCount} 条。`),
         p(`本规范正文${meta.draftMethod === 'ai' ? '由 AI 归纳生成，并已逐章节核对来源数据' : '由固定模板生成（未启用 AI 归纳）'}；章节结构：封面、概览、色彩、字体与字阶、间距与栅格、圆角描边阴影、组件、布局、交互模式、文案与命名、可访问性基线、设计决策与待人工确认、附录，共 13 章。`),
@@ -93,6 +93,11 @@ function defaultChapterBlocks(key, tokens, meta) {
           ['正文生成方式', draftMethodLabel(meta.draftMethod)],
         ]),
       ];
+      const limits = Array.isArray(tokens.limits) ? tokens.limits.filter(Boolean) : [];
+      if (limits.length) {
+        overviewBlocks.push(p(`检查范围限制（共 ${limits.length} 条，以下内容未自动解析，请人工核对）：`), list(limits));
+      }
+      return overviewBlocks;
     }
     case 'color': {
       const colorItems = [];

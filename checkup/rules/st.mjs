@@ -48,6 +48,7 @@ const DEFAULT_NAME_PATTERNS = [
   /^index$/,
   /^首页?\s*\d+$/,
   /^\d+$/,
+  /^[!?.,;:~_\-—=*#@]+$/, // 纯符号/感叹号等无意义标题按缺失处理
 ];
 
 function checkSt02(ir, ctx) {

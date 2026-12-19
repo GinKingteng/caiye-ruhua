@@ -15,6 +15,7 @@ import { runSemanticCheck } from './ai/semantic.mjs';
 import { renderIrPages } from './input/render.mjs';
 import { cropIssueImage, issueAssetRel } from './report/crop.mjs';
 import { resolvePython, resolvePythonEnv } from './python.mjs';
+import { readZipEntries } from './safety/zip-read.mjs';
 import { extractDesignTokens } from './tokens/extract.mjs';
 import { buildDesignSpec, serializeSpecMarkdown } from './tokens/build-spec.mjs';
 import { reexport } from './report/export.mjs';
@@ -37,9 +38,20 @@ function cleanTitle(raw) {
   return s || '体检';
 }
 
+function fsErrorText(e, action) {
+  const code = e && e.code;
+  if (code === 'EACCES' || code === 'EPERM') return `没有权限${action}（输出目录可能是只读的，或系统未授权本应用访问）。请换一个可写的输出目录，或在系统设置 → 隐私与安全性 → 文件与文件夹里给「裁页入画」授权后重试。`;
+  if (code === 'ENOSPC') return `磁盘空间不足，无法${action}。请清理磁盘空间后重试。`;
+  if (code === 'EROFS') return `输出目录所在的磁盘是只读的，无法${action}。请换一个可写的输出目录后重试。`;
+  if (code === 'ENOENT') return `找不到输出目录，无法${action}。请检查输出目录是否被移动或删除后重试。`;
+  if (code === 'E_SOURCE_IO') return `读取或写入文件失败（可能是权限不足或文件被占用）。请确认文件可读后重试。`;
+  return '';
+}
+
 function makeJobDir(ctx, title) {
   const root = checkupRoot(ctx);
-  mkdirSync(root, { recursive: true });
+  try { mkdirSync(root, { recursive: true }); }
+  catch (e) { throw fail('E_INTERNAL', { message: fsErrorText(e, '创建体检目录') || '无法创建体检目录，请检查输出目录是否可写' }); }
   const base = `${cleanTitle(title)}-${stamp()}`;
   for (let i = 1; i < 100; i++) {
     const name = i === 1 ? base : `${base}-${i}`;
@@ -47,9 +59,13 @@ function makeJobDir(ctx, title) {
     if (!safe) continue;
     const dir = join(root, safe);
     if (existsSync(dir)) continue;
-    mkdirSync(dir, { recursive: true });
-    mkdirSync(join(dir, 'assets', 'pages'), { recursive: true });
-    mkdirSync(join(dir, 'assets', 'issues'), { recursive: true });
+    try {
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(join(dir, 'assets', 'pages'), { recursive: true });
+      mkdirSync(join(dir, 'assets', 'issues'), { recursive: true });
+    } catch (e) {
+      throw fail('E_INTERNAL', { message: fsErrorText(e, '创建体检目录') || '无法创建体检目录，请检查输出目录是否可写后重试' });
+    }
     return { dir, dirName: safe };
   }
   throw fail('E_INTERNAL', { message: '无法创建体检目录' });
@@ -93,6 +109,24 @@ function specRunOpts(ctx, cfg) {
   };
 }
 
+function irNodes(ir) {
+  const out = [];
+  for (const p of (Array.isArray(ir?.pages) ? ir.pages : [])) {
+    for (const n of (Array.isArray(p?.nodes) ? p.nodes : [])) if (n) out.push(n);
+  }
+  return out;
+}
+
+function assertIrHasContent(ir, label = '页面') {
+  const pages = Array.isArray(ir?.pages) ? ir.pages : [];
+  const nodes = irNodes(ir);
+  const hasText = nodes.some(n => String(n.text ?? '').trim());
+  const hasWidget = nodes.some(n => n && n.type && !['page', 'root', 'body', 'document', 'frame'].includes(String(n.type).toLowerCase()));
+  if (!pages.length || (!hasWidget && !hasText)) {
+    throw fail('E_NO_CONTENT', { message: `${label}没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。` });
+  }
+}
+
 export async function inspectPrototype(ctx, cfg, upload, { mode = 'standard' } = {}) {
   let buf;
   try { buf = readFileSync(upload.path); } catch { throw fail('E_BAD_RP', { message: '原型文件读取失败' }); }
@@ -105,6 +139,7 @@ export async function inspectPrototype(ctx, cfg, upload, { mode = 'standard' } =
     ir = await parseHtmlToIr(upload.path, { name: upload.fileName, sourceHash });
   }
   assertIr(ir);
+  assertIrHasContent(ir, '原型页面');
   const summary = irSummary(ir);
   const parseWarnings = (ir.parseReport && ir.parseReport.warnings) || [];
   const limits = (ir.parseReport && ir.parseReport.limits) || [];
@@ -123,12 +158,72 @@ export async function inspectPrototype(ctx, cfg, upload, { mode = 'standard' } =
 
 export async function inspectSpec(ctx, cfg, upload) {
   const ext = String(upload.ext || '').toLowerCase() || ((/\.([A-Za-z0-9]+)$/.exec(String(upload.fileName || '')) || [])[1] ? '.' + /\.([A-Za-z0-9]+)$/.exec(String(upload.fileName || ''))[1].toLowerCase() : '');
+  // 规范 zip：允许「包含规范文档的压缩包」（md/txt/docx/pdf/html/htm/json）；Axure HTML 包仍按原型解析
+  if (ext === '.zip') {
+    let entries;
+    try {
+      entries = readZipEntries(readFileSync(upload.path));
+    } catch (e) {
+      if (isAppError(e)) throw e;
+      throw fail('E_ZIP_BAD', { message: '压缩包结构损坏（不是有效的 zip），请重新导出后再上传' });
+    }
+    const names = [...entries.keys()].filter(n => !/(^|\/)(__MACOSX|\.[^/]*)/.test(n) && !n.endsWith('/'));
+    const isAxureZip = names.some(n => /(^|\/)data\/document\.js$/i.test(n));
+    if (!isAxureZip) {
+      // 可识别的规范文档：md/txt/docx/pdf/json 一律接受；普通网页 HTML 只有在明确是「设计规范」
+      // （文件名 design-spec/规范，或页面是工具生成的「设计规范」文档）时才接受，避免把随便一个 zip 里的
+      // 普通 page.html 当成规范（S19 notaxure.zip）。
+      const looksLikeSpecHtml = (name, buf) => {
+        if (/design[-_ ]?spec|规范/i.test(String(name || ''))) return true;
+        let s = '';
+        try { s = Buffer.from(buf || []).slice(0, 16384).toString('utf8'); } catch { s = ''; }
+        if (!s) return false;
+        if (/<meta[^>]+name=["']generator["'][^>]*裁页入画[^>]*设计规范/i.test(s)) return true;
+        if (/<title[^>]*>[^<]*设计规范[^<]*<\/title>/i.test(s)) return true;
+        if (/<h1[^>]*>[\s\S]{0,80}?设计规范[\s\S]{0,40}?<\/h1>/i.test(s)) return true;
+        return false;
+      };
+      const SPEC_DOC_RE = /\.(md|markdown|txt|text|json|docx|pdf)$/i;
+      const HTML_RE = /\.html?$/i;
+      const ranked = names
+        .filter(n => SPEC_DOC_RE.test(n))
+        .sort((a, b) => {
+          const rank = n => (/\.(md|markdown)$/i.test(n) ? 0 : /\.txt$/i.test(n) ? 1 : /\.docx$/i.test(n) ? 2 : /\.pdf$/i.test(n) ? 3 : 4);
+          return rank(a) - rank(b) || a.length - b.length;
+        });
+      const specName = ranked[0] || names.find(n => HTML_RE.test(n) && looksLikeSpecHtml(n, entries.get(n)));
+      if (!specName) {
+        throw fail('E_NOT_AXURE', { message: '压缩包里没有可识别的规范文档（支持 .md / .txt / .docx / .pdf / .json，或设计规范 HTML 文档），也不是 Axure 导出的 HTML 原型包（缺少 data/document.js）。请把规范文档打进压缩包后再上传；普通网页（page.html）不能作为规范来源', hint: '规范压缩包里请放 .md / .txt / .docx / .pdf / .json 文档（或设计规范 HTML）；原型请直接上传 .rp 或 Axure 导出的 HTML 包' });
+      }
+      const subExt = (/\.([A-Za-z0-9]+)$/.exec(specName) || [])[1].toLowerCase();
+      const subPath = join(upload.dir || join(ctx.getOut(), '体检', '.tmp'), `spec-from-zip.${subExt}`);
+      writeFileSync(subPath, entries.get(specName));
+      const limitNote = `规范来源为压缩包：已解析其中的「${specName}」，压缩包内其他文件未参与解析`;
+      if (subExt === 'html' || subExt === 'htm') {
+        const inner = await inspectSpec(ctx, cfg, { ...upload, path: subPath, ext: '.' + subExt, fileName: specName });
+        return { ...inner, limits: [...(inner.limits || []), limitNote] };
+      }
+      const sp2 = await parseSpec(subPath, { ...specRunOpts(ctx, cfg), ext: subExt });
+      return {
+        format: sp2.format, text: sp2.text, pages: sp2.pages || [],
+        clauses: sp2.clauses || [], counts: sp2.counts || { total: 0, quantifiable: 0, manual: 0, byCategory: {} },
+        limits: [...(sp2.limits || []), limitNote], fileName: upload.fileName,
+      };
+    }
+  }
   const irSpec = ['.html', '.htm', '.rp', '.zip'].includes(ext);
   if (irSpec) {
     let ir;
     if (ext === '.rp') ir = await parseRpToIr(upload.path, { name: upload.fileName, sourceHash: upload.sha256, timeoutMs: 120000 });
     else ir = await parseHtmlToIr(upload.path, { name: upload.fileName, sourceHash: upload.sha256 });
     assertIr(ir);
+    if (ext === '.zip') {
+      const isAxureZip = (ir.parseReport?.adapters || []).some(a => a && a.name === 'axure-html');
+      if (!isAxureZip) {
+        throw fail('E_NOT_AXURE', { message: '这个 zip 不是 Axure 导出的 HTML 包（缺少 data/document.js），不能作为规范来源；请上传 Axure HTML 包，或改用 .html / .md / .docx / .pdf 规范文件', hint: '请上传 Axure 导出的 HTML 包，或改用 .html / .md / .docx / .pdf / .json 规范文件' });
+      }
+    }
+    assertIrHasContent(ir, '规范来源页面');
     const tokens = extractDesignTokens(ir, { generatedAt: new Date().toISOString() });
     let text = '';
     try { text = buildDesignSpec({}, tokens, {}).md || ''; } catch {}
@@ -139,13 +234,34 @@ export async function inspectSpec(ctx, cfg, upload) {
     let quantifiable = 0, manual = 0;
     for (const c of clauses) {
       byCategory[c.category] = (byCategory[c.category] || 0) + 1;
-      if (c.quantifiable) quantifiable += 1;
       if (c.decision === 'manual') manual += 1;
+      else quantifiable += 1;
     }
+    const limits = [...(parsed.limits || [])];
+    // HTML 规范静态解析限制标注：@media / 外链样式 / 脚本动态样式不静默丢弃
+    if (ext === '.html' || ext === '.htm') {
+      let rawHtml = '';
+      try { rawHtml = readFileSync(upload.path, 'utf8'); } catch { rawHtml = ''; }
+      if (/@media\b/i.test(rawHtml)) {
+        limits.push('响应式媒体查询样式未纳入：页面 @media 中的样式未参与 Token 提取，响应式断点/移动端样式请人工核对');
+      }
+      if (/<link\b[^>]*rel\s*=\s*["']?stylesheet/i.test(rawHtml)) {
+        limits.push('外链样式未解析：<link rel="stylesheet"> 引用的外部 CSS 未读取，其中的色值/字号/间距未纳入，请人工核对');
+      }
+      if (/<script\b/i.test(rawHtml)) {
+        limits.push('JS 动态注入样式未纳入：页面脚本动态添加/修改的样式未参与提取，请人工核对');
+      }
+    }
+    if (ext === '.rp' || ext === '.zip') {
+      limits.push('规范来源为 Axure ' + (ext === '.rp' ? '.rp' : 'HTML 包') + '：按静态解析结果提取设计 Token 生成条款，未执行浏览器渲染，布局/交互/内容类条款可能存在偏差，复杂条款请人工复核');
+    } else {
+      limits.push('规范来源为 HTML 页面：按静态解析结果提取设计 Token 生成条款，未执行浏览器渲染，布局/交互/内容类条款可能存在偏差，复杂条款请人工复核');
+    }
+    tokens.limits = limits;
     return {
       format: ext.slice(1), text, pages: [], clauses,
       counts: { total: clauses.length, quantifiable, manual, byCategory },
-      limits: parsed.limits || [], fileName: upload.fileName, tokens,
+      limits, fileName: upload.fileName, tokens,
     };
   }
   const fmt = formatOf(upload.fileName);
@@ -161,7 +277,13 @@ export async function inspectSpec(ctx, cfg, upload) {
 export async function rulesSummary() {
   return {
     rulesVersion: RULES_VERSION,
-    rules: RULES_META.map(r => ({ id: r.id, name: r.name, category: r.category, severity: r.severity, description: r.description || '', exemptions: r.exemptions || [] })),
+    rules: RULES_META.map(r => ({
+      id: r.id, name: r.name, description: r.description || '', category: r.category, severity: r.severity,
+      mode: r.mode || 'rule', scope: r.scope || 'node', enabled: r.enabled !== false,
+      version: r.version || RULES_VERSION, source: r.source || '裁页入画体检规则',
+      appliesTo: Array.isArray(r.appliesTo) ? r.appliesTo : ['checkup'],
+      requiresSpec: !!r.requiresSpec, exemptions: r.exemptions || [], params: r.params || {},
+    })),
   };
 }
 
@@ -288,6 +410,8 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       let tokens;
       try { tokens = sp.tokens || extractDesignTokens({ pages: [] }, { generatedAt: new Date().toISOString() }); }
       catch { tokens = { schema: 'caiye/design-tokens/1', generatedAt: new Date().toISOString(), confidence: {}, manualReview: [] }; }
+      // 规范解析限制随 tokens 进入规范文档（md/html/docx 的「检查范围限制」），并同步写入 checkup.spec.limits
+      tokens = { ...tokens, limits: [...new Set([...(Array.isArray(tokens.limits) ? tokens.limits : []), ...(sp.limits || [])])] };
       checkCancel();
       setStage('draft', '生成规范文档');
       const made = makeJobDir(ctx, job.options.title || proto.fileName || '设计规范');
@@ -316,7 +440,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       writeJsonAtomic(join(resultDir, 'design-tokens.json'), tokens);
       writeJsonAtomic(join(resultDir, 'spec-clauses.json'), {
         schema: 'caiye/checkup-spec-clauses/1', sourceFile: proto.fileName, format: sp.format,
-        counts: { total: clauses.length, quantifiable: clauses.filter(c => c.quantifiable).length, manual: clauses.filter(c => c.decision === 'manual').length, byCategory: sp.counts?.byCategory || {} },
+        counts: { total: clauses.length, quantifiable: clauses.filter(c => c.decision !== 'manual').length, manual: clauses.filter(c => c.decision === 'manual').length, byCategory: sp.counts?.byCategory || {} },
         limits: sp.limits || [], clauses,
       });
       writeJsonAtomic(join(resultDir, 'rules-meta.json'), (await runCheckup({ pages: [] }, { options: { mode } })).rulesMeta);
@@ -328,11 +452,12 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
         opts: { mode: 'spec', specDoc: true, assetsDir: join(resultDir, 'assets'), toolName: '裁页入画', toolVersion: toolVersion() },
       });
       files = normalizeExportResult(exp).files;
+      checkCancel();
       checkup = {
         ...pseudoCheckup, stats: { total: 0, bySeverity: { high: 0, medium: 0, low: 0 }, byCategory: {}, auto: 0, llm: 0, manual: 0 },
         issues: [], specCompare: null, unexecutedRules: [],
-        spec: { format: sp.format, clauses, counts: { total: clauses.length } },
-        designTokens: { schema: tokens.schema, generatedAt: tokens.generatedAt, confidence: tokens.confidence || {}, draftMethod: 'template' },
+        spec: { format: sp.format, clauses, counts: { total: clauses.length }, limits: sp.limits || [] },
+        designTokens: tokens,
         designSpec: { generatedAt: new Date().toISOString(), draftMethod: 'template' },
       };
       writeJsonAtomic(join(resultDir, 'checkup.json'), checkup);
@@ -344,6 +469,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
         stats: { total: 0, high: 0, medium: 0, low: 0, manual: 0 }, openHigh: 0,
         aiStatus: checkup.aiStatus, specCompare: false, files, warnings: exp.warnings || [], failed: exp.failed || [], durationMs: Date.now() - started,
       };
+      checkCancel();
       upsertCheckupHistory(ctx, histItem);
       job.status = 'done'; job.done = true; job.running = false; updProgress();
       return job;
@@ -377,7 +503,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       specData = { ...sp, clauses };
       specData.counts = {
         total: clauses.length,
-        quantifiable: clauses.filter(c => c.quantifiable).length,
+        quantifiable: clauses.filter(c => c.decision !== 'manual').length,
         manual: clauses.filter(c => c.decision === 'manual').length,
         byCategory: specData.counts.byCategory || {},
       };
@@ -391,7 +517,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
     checkCancel();
     markDone('rules');
 
-    setStage('ai', 'AI 检查与规范比对');
+    setStage('ai', 'AI 语义检查与规范比对');
     let aiFindings = [];
     let aiStatus = { semantic: 'disabled', specParse: specData ? (specParseAi && specParseAi.aiStatus === 'ai' ? 'ai' : 'rule') : 'disabled', specDraft: 'template' };
     let aiMeta = { semantic: null, specParse: specParseAi ? specParseAi.aiMeta : null, specDraft: null };
@@ -439,6 +565,9 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
     let tokens = null;
     try {
       tokens = extractDesignTokens(ir, { generatedAt: new Date().toISOString() });
+      if (specData && Array.isArray(specData.limits) && specData.limits.length) {
+        tokens = { ...tokens, limits: [...new Set([...(Array.isArray(tokens.limits) ? tokens.limits : []), ...specData.limits])] };
+      }
       checkCancel();
       const ds = buildDesignSpec(
         { tool: { name: '裁页入画', version: toolVersion() }, input: { fileName: proto.fileName, sha256: ins.sourceHash, kind: ins.kind }, options: { ai: job.options.ai }, pages: ir.pages || [] },
@@ -482,6 +611,7 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       options: { ai: { ...job.options.ai }, specCompare: !!cmp, exportFormats: job.options.exports || ['html'] },
       aiStatus, aiMeta, unexecutedRules: unexecuted, stats, issues,
       specCompare: cmp || null,
+      spec: specData ? { sourceFile: specData.fileName || specIn.fileName, format: specData.format, counts: specData.counts, limits: specData.limits || [] } : null,
       designTokens: tokens ? { generatedAt: tokens.generatedAt, schema: tokens.schema, confidence: tokens.confidence, draftMethod: tokens.generation && tokens.generation.draftMethod } : null,
       designSpec: designSpec ? { generatedAt: new Date().toISOString(), draftMethod: 'template' } : null,
       pages: (ir.pages || []).map(p => ({ id: p.id, name: p.name, width: p.width, height: p.height })),
@@ -533,8 +663,13 @@ export async function runCheckupJob(ctx, job, { hasModel, exportJob, log = () =>
       job.resultDir = null;
     } else {
       job.status = 'failed'; job.done = true; job.running = false;
-      job.error = String(e && e.message || e).slice(0, 500);
-      job.errorCode = (isAppError(e) && e.code) || (e && e.code) || 'E_INTERNAL';
+      const fsText = fsErrorText(e, '写入体检结果');
+      job.error = (fsText || String(e && e.message || e)).slice(0, 500);
+      job.errorCode = fsText ? 'E_INTERNAL' : ((isAppError(e) && e.code) || (e && e.code) || 'E_INTERNAL');
+      if (!isAppError(e) && !fsText && /EACCES|EPERM|ENOSPC|EROFS|E_SOURCE_IO|permission denied|no space left/i.test(job.error)) {
+        job.error = '写入体检结果失败（输出目录可能只读或磁盘空间不足）。请检查输出目录权限/磁盘空间后重试。';
+        job.errorCode = 'E_INTERNAL';
+      }
       if (resultDir) { try { rmSync(resultDir, { recursive: true, force: true }); } catch {} }
       job.resultDir = null;
     }

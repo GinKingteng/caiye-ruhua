@@ -66,14 +66,14 @@
       if (m) {
         var o = core.replace(p.re, p.en);
         if (hasCJK(o) && fragRe) o = o.replace(fragRe, function (m0) { return fragMap[m0] != null ? fragMap[m0] : m0; });
-        if (o !== core && !hasCJK(o)) o = normPunct(o);
-        return o;
+        // 只有整句完全变成英文才采用；仍残留中文说明句子含内容/未被完整翻译，宁可保留原文也不产出中英混排（SH-103/SH-108）
+        if (o !== core && !hasCJK(o)) return normPunct(o);
       }
     }
     var out = core;
     if (fragRe) out = out.replace(fragRe, function (m0) { return fragMap[m0] != null ? fragMap[m0] : m0; });
-    if (out !== core && !hasCJK(out)) out = normPunct(out);
-    return out;
+    if (out !== core && !hasCJK(out)) return normPunct(out);
+    return core;
   }
 
   function tr(input) {

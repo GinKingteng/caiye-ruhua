@@ -61,7 +61,7 @@ export function resolveManualReason(statement, quant, opts = {}) {
   if (isSubjective(s)) return 'subjective';
   const format = opts.format || '';
   const mediaCount = Number(opts.mediaCount) || 0;
-  if (format === 'docx' && mediaCount > 0 && VISUAL_RE.test(s)) return 'parse-limited';
+  if (format === 'docx' && mediaCount > 0 && (/(图片|图像|图示|截图|配图|图中|如图|见图|下图|上图)/.test(s)) && VISUAL_RE.test(s)) return 'parse-limited';
   if (IMAGE_REF_RE.test(s) && (VISUAL_RE.test(s) || /(规范|样式|颜色|尺寸)/.test(s))) return 'parse-limited';
   if (quant && (quant.kind === 'contains' || quant.kind === 'forbids')) return 'missing-data';
   return 'missing-data';
@@ -280,7 +280,9 @@ function parseText(text, opts, push, limits) {
       flushParagraph();
     } else {
       const nt = nextRaw.trim();
-      if (!nt || MD_HEADING_RE.test(nt) || LIST_RE.test(nextRaw) || isTableRow(nt) || /^```/.test(nt)) {
+      const NUMERIC_CLAUSE = /(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?\s*(?:px|pt|rem|em|%|ms|s)\b)/;
+      if (!nt || MD_HEADING_RE.test(nt) || LIST_RE.test(nextRaw) || isTableRow(nt) || /^```/.test(nt)
+        || (format === 'md' && NUMERIC_CLAUSE.test(line) && NUMERIC_CLAUSE.test(nt))) {
         flushParagraph();
       }
     }
@@ -433,7 +435,7 @@ function parseDocxBlocks(blocks, opts, push, limits) {
     }
   }
   if (mediaCount > 0) {
-    limits.push(`docx 内嵌图片中的色值未解析（共 ${mediaCount} 张图片）`);
+    limits.push(`docx 内嵌图片中的色值未解析（共 ${mediaCount} 张图片）；规范中该条款依赖图片内色值，请人工核对或提供文本版（如 hex 值 / 表格）`);
   }
 }
 
@@ -474,7 +476,7 @@ export function parseClauses(input, opts = {}) {
     clauses.push({
       id,
       category: 'other',
-      statement: `文档含 ${mediaCount} 张内嵌图片，图片中的规范内容（色值/图示）未自动解析，需人工核对`,
+      statement: `文档含 ${mediaCount} 张内嵌图片，图片中的规范内容（色值/图示）未自动解析，需人工核对；规范中该条款依赖图片内色值，请人工核对或提供文本版（如 hex 值 / 表格）`,
       quote: '',
       location: { section: '内嵌图片' },
       checkable: true,

@@ -145,7 +145,8 @@ export async function reexport(dir, { formats, model = null, checkup = null, opt
       specClauses: specClausesRaw ?? undefined,
       specCompare: specCompareFile ?? undefined,
       pages: Array.isArray(cj?.pages) ? cj.pages : undefined,
-      designTokens: o.designTokens,
+      // 报告里的 SP Token 表必须来自完整 design-tokens.json 产物；checkup.json 里的 designTokens 只是摘要
+      designTokens: o.designTokens ?? readJsonFile(path.join(baseDir, 'design-tokens.json')) ?? undefined,
       designSpec: o.designSpec,
       maxInline: o.maxInline,
       generatedAt: o.generatedAt,

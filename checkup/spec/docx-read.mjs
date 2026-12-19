@@ -154,9 +154,11 @@ export function parseDocx(buffer) {
 
   const blocks = [];
   let i = 0;
+  // 性能：缓存下一个表格位置，避免每段都用 indexOf 扫描剩余整篇 XML（2 万段时是 O(n²)，曾耗时 7s+）
+  let nextTbl = body.indexOf('<w:tbl', 0);
   while (i < body.length) {
     const nextP = body.indexOf('<w:p', i);
-    const nextTbl = body.indexOf('<w:tbl', i);
+    if (nextTbl >= 0 && nextTbl < i) nextTbl = body.indexOf('<w:tbl', i);
     if (nextP < 0 && nextTbl < 0) break;
     const nextIsTbl = nextTbl >= 0 && (nextP < 0 || nextTbl < nextP);
     if (nextIsTbl) {

@@ -278,6 +278,8 @@ const WD06_PATTERNS = [
   /^[a-z]+[_ -]?\d+$/i,
 ];
 const WD06_SKIP = new Set(['background', 'page', 'shape', 'line']);
+// 这些元件类型默认没有名字（文本/标签/标题等由内容派生），未命名不算问题，避免干净页误报
+const WD06_AUTO_NAMELESS = new Set(['text', 'label', 'heading', 'link', 'listItem', 'cell', 'tableHeader', 'image', 'icon']);
 
 function checkWd06(ir, ctx) {
   const out = [];
@@ -286,7 +288,10 @@ function checkWd06(ir, ctx) {
       if (!n || WD06_SKIP.has(n.type)) continue;
       const raw = nfkc(n.name);
       let reason = null;
-      if (!raw) reason = '未命名';
+      if (!raw) {
+        if (WD06_AUTO_NAMELESS.has(n.type)) continue;
+        reason = '未命名';
+      }
       else {
         for (const re of WD06_PATTERNS) {
           if (re.test(raw)) { reason = `名称「${raw}」为默认名/序号名`; break; }

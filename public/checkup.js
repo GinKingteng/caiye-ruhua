@@ -5,20 +5,47 @@
 (function () {
   'use strict';
 
-  var LIMITS = { rp: 100 * 1024 * 1024, zip: 500 * 1024 * 1024, html: 50 * 1024 * 1024, folder: 500 * 1024 * 1024, spec: 200 * 1024 * 1024, maxFiles: 20000, maxDepth: 12 };
+  var MB = 1024 * 1024;
+  // 与后端 checkup/input/limits.mjs 保持一致
+  var LIMITS = { rp: 100 * MB, zip: 200 * MB, html: 50 * MB, folder: 500 * MB, docx: 50 * MB, pdf: 100 * MB, text: 10 * MB, spec: 200 * MB, maxFiles: 20000, maxDepth: 12 };
+  function specLimitFor(name) {
+    var n = String(name || '').toLowerCase();
+    if (/\.(md|txt|json)$/.test(n)) return LIMITS.text;
+    if (/\.docx$/.test(n)) return LIMITS.docx;
+    if (/\.pdf$/.test(n)) return LIMITS.pdf;
+    if (/\.rp$/.test(n)) return LIMITS.rp;
+    if (/\.zip$/.test(n)) return LIMITS.zip;
+    return LIMITS.html;
+  }
+  function limitText(bytes) { return Math.round(bytes / MB) + 'MB'; }
 
   var CAT = { ST: '结构', WD: '视觉', IX: '交互', VS: '规范', CT: '内容' };
   var SEV = { high: '高', medium: '中', low: '低' };
+  function sevLabel(sev) { return sev === 'high' ? L('高', 'High') : sev === 'medium' ? L('中', 'Medium') : sev === 'low' ? L('低', 'Low') : String(sev || ''); }
+  function sevChip(sev) { return esc(sevLabel(sev) || sev); }
   var SEV_ORDER = { high: 0, medium: 1, low: 2 };
   var STATUS = { 'open': '待处理', 'confirmed': '已确认', 'false-positive': '误报', 'ignored': '忽略' };
-  var REASON = { 'no-spec': '未上传规范', 'ai-disabled': '未开启 AI 语义检查', 'input-kind': '输入类型不支持', 'no-nav-data': '缺少导航数据' };
-  var MANUAL_REASON = { subjective: '主观审美 / 体验判断', missingData: '缺少可用数据', parseLimited: '源文件解析受限' };
+  var REASON = {
+    'no-spec': ['未上传规范', 'No spec uploaded'],
+    'generic-html': ['通用 HTML 无交互数据', 'Generic HTML has no interaction data'],
+    'ai-disabled': ['未开启 AI 语义检查', 'AI semantic check is off'],
+    'unsupported-type': ['不支持的元件类型', 'Unsupported widget type'],
+    'limits': ['超出解析上限', 'Exceeds parse limits'],
+    'no-nav-data': ['缺少导航数据', 'Missing navigation data'],
+    'input-kind': ['输入类型不支持', 'Input type not supported'],
+    'no-data': ['缺少数据', 'Missing data'],
+    'not_applicable': ['不适用', 'Not applicable']
+  };
+  var MANUAL_REASON = { conflict: '规范条款冲突（待人工确认）', subjective: '主观审美 / 体验判断', missingData: '缺少可用数据', parseLimited: '源文件解析受限', 'missing-data': '缺少可用数据', 'parse-limited': '源文件解析受限', 'subjective-judgment': '主观审美 / 体验判断' };
+  function manualReasonLabel(r) { return MANUAL_REASON[r] || r || '需人工判断'; }
+  function manualReasonKey(r) { return r === 'missing-data' ? 'missingData' : (r === 'parse-limited' ? 'parseLimited' : (r === 'subjective-judgment' ? 'subjective' : r)); }
   var META_LABEL = { actual: '实际值', expected: '期望值', background: '背景色', foreground: '前景色', color: '颜色', ratio: '对比度', fontSize: '字号', lineHeight: '行高', fontFamily: '字体', width: '宽度', height: '高度', size: '尺寸', count: '数量', opacity: '不透明度', overlap: '重叠', gap: '间距', page: '页面', node: '元件' };
   var MISSING_LABEL = { 'render-timeout': '截图渲染超时', 'render-failed': '截图渲染失败', 'no-render': '没有可渲染的页面', 'out-of-range': '问题位置超出页面范围' };
   var INPUT_KIND = { 'rp': 'Axure .rp', 'html-zip': 'HTML 包（.zip）', 'html-single': '单页 HTML', 'spec': '设计规范文档', 'html-folder': 'HTML 文件夹' };
 
   function T(x) { return (window.t && typeof window.t === 'function') ? window.t(x) : x; }
   function EN() { return ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US'; }
+  function L(zh, en) { return EN() ? en : zh; }
   var CS = {
     mode: 'checkup',
     step: 'prepare',
@@ -75,11 +102,29 @@
   function arr(v) { return Array.isArray(v) ? v : []; }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function errObj(code, message, hint, detail) { return { failed: true, code: code || 'E_UNKNOWN', message: message || '操作失败', hint: hint || '', detail: detail || null }; }
+  // 统一人话兜底：绝不把 EACCES / TypeError / Failed to fetch 原文丢给用户
+  function friendlyErr(e, fallback) {
+    var msg = String((e && (e.message || e.detail)) || e || '');
+    var code = (e && e.code) || '';
+    if (/EACCES|EPERM|EROFS|permission denied|read-only file system/i.test(msg + ' ' + code)) {
+      return errObj('E_WRITE', '无法写入输出目录（体检报告和临时文件写不进去）', '请检查输出目录/数据目录的写入权限，或到设置里换一个可写目录后重试。');
+    }
+    if (/Failed to fetch|NetworkError|Load failed|fetch failed|ECONNREFUSED|connect ECONNREFUSED/i.test(msg + ' ' + code)) {
+      return errObj('E_NET', '连不上本地服务（可能刚断开或正在重启）', '确认应用主窗口还开着，等两秒后点「重试」。');
+    }
+    if (e && (e.message || e.hint) && !/^(TypeError|Error|node:internal)/.test(msg)) {
+      var out = errObj(code || 'E_UNKNOWN', e.message || fallback || '操作失败', e.hint || '', e.detail || null);
+      if (e.status) out.status = e.status;
+      return out;
+    }
+    var clean = msg.replace(/\s+at\s+[\s\S]*$/, '').replace(/^(TypeError|Error|RangeError):\s*/, '').trim();
+    return errObj(code || 'E_UNKNOWN', fallback || clean || '操作失败', '请重试一次；如果还不行，返回准备步骤重新选择文件。');
+  }
   function errText(e) {
     if (!e) return '未知错误';
     if (typeof e === 'string') return e;
-    var s = e.message || '操作失败';
-    if (e.hint) s += '：' + e.hint;
+    var s = String(e.message || '操作失败').replace(/^资源不存在：/, '').replace(/^任务不存在或已被清理$/, '产物文件不存在或已被清理');
+    if (e.hint) s += /[。.!！?？]$/.test(s) ? ' ' + e.hint : '：' + e.hint;
     if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) s += '（缺少：' + e.detail.missing.join('、') + '）';
     return s;
   }
@@ -116,13 +161,17 @@
     return base === '.DS_Store' || base === 'Thumbs.db' || base === 'desktop.ini' || base.indexOf('._') === 0;
   }
   function catLabel(k) { return CAT[k] ? CAT[k] + ' ' + k : String(k || '其他'); }
-  function reasonLabel(r) { return REASON[r] || String(r || '其他原因'); }
+  function reasonLabel(r) { var v = REASON[r]; return v ? L(v[0], v[1]) : String(r || L('其他原因', 'Other reason')); }
   function warnText(w) {
     if (w == null) return '';
-    if (typeof w === 'string') return w;
+    if (typeof w === 'string') {
+      var _en = EN(), _m = /^docx 内嵌图片中的色值未解析（共 (\d+) 张图片）；/.exec(w);
+      if (_en && _m) return 'Colors inside images embedded in the .docx were not parsed (' + _m[1] + ' image(s)); clauses relying on image color values need manual review or a text version (hex values / tables).';
+      return T(w);
+    }
     if (typeof w === 'object') {
-      if (w.detail) return w.code ? w.detail + '（' + w.code + '）' : w.detail;
-      if (w.message) return w.message;
+      if (w.detail) return T(w.code ? w.detail + '（' + w.code + '）' : w.detail);
+      if (w.message) return T(w.message);
       if (w.code) return w.code;
       try { return JSON.stringify(w); } catch (e) { return String(w); }
     }
@@ -131,11 +180,12 @@
   function chipForStatus(st) { return st === 'confirmed' ? 'ok' : (st === 'false-positive' || st === 'ignored') ? 'warn' : ''; }
   function ruleModeLabel(m) { return m === 'rule' ? '离线规则' : m === 'rule+llm' ? '规则 + AI 语义' : m === 'llm' ? 'AI 语义' : String(m || ''); }
   function kindLabel(kind, detected, axureVersion) {
-    if (kind === 'rp') return 'Axure ' + (axureVersion ? axureVersion + ' ' : '') + '.rp 文件';
-    if (kind === 'html-zip') return (detected === 'axure' ? 'Axure HTML 包' : detected === 'generic-html' ? '通用 HTML 包' : 'HTML 包') + '（.zip）';
-    if (kind === 'html-single') return '单页 HTML（.html）';
-    if (detected === 'axure') return 'Axure 原型' + (axureVersion ? '（' + axureVersion + '）' : '');
-    return kind || detected || '未知类型';
+    var en = EN();
+    if (kind === 'rp') return en ? ('Axure' + (axureVersion ? ' ' + axureVersion : '') + ' .rp file') : ('Axure ' + (axureVersion ? axureVersion + ' ' : '') + '.rp 文件');
+    if (kind === 'html-zip') return (detected === 'axure' ? L('Axure HTML 包', 'Axure HTML package') : detected === 'generic-html' ? L('通用 HTML 包', 'Generic HTML package') : L('HTML 包', 'HTML package')) + '（.zip）';
+    if (kind === 'html-single') return L('单页 HTML（.html）', 'Single-page HTML (.html)');
+    if (detected === 'axure') return L('Axure 原型', 'Axure prototype') + (axureVersion ? (en ? ' (' + axureVersion + ')' : '（' + axureVersion + '）') : '');
+    return kind || detected || L('未知类型', 'Unknown type');
   }
   function fileBadge(name) {
     var e = extOf(name);
@@ -157,7 +207,7 @@
     var init = { method: opt.method || 'GET', headers: authHeaders(), credentials: 'same-origin' };
     if (opt.body !== undefined) { init.body = JSON.stringify(opt.body); init.headers['Content-Type'] = 'application/json'; }
     var res;
-    try { res = await fetch(path, init); } catch (e) { throw errObj('E_NET', '无法连接本地服务，请确认应用仍在运行', String((e && e.message) || e)); }
+    try { res = await fetch(path, init); } catch (e) { throw errObj('E_NET', '连不上本地服务（可能刚断开或正在重启）', '确认应用主窗口还开着，稍等几秒再点「重试」'); }
     var text = '';
     try { text = await res.text(); } catch (e) { text = ''; }
     var data = null;
@@ -236,7 +286,7 @@
   function enter(mode) {
     mode = mode === 'spec' ? 'spec' : 'checkup';
     if (mode !== CS.mode) {
-      if (CS.step === 'running') { toast('体检运行中，完成后可切换模式', true); return false; }
+      if (CS.step === 'running') { toast('体检运行中，完成后可切换模式。', true); return false; }
       switchMode(mode);
       if (CS.mode !== mode) return false;
     }
@@ -298,7 +348,8 @@
     if (!e) return '';
     var extra = '';
     if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) extra = '<br>缺少产物：' + esc(e.detail.missing.join('、'));
-    return '<div class="ck-alert err"><div><b>' + esc(e.message || '操作失败') + '</b>' + (e.hint ? '<br>' + esc(e.hint) : '') + extra + (e.code ? ' <span class="ck-mono">' + esc(e.code) + '</span>' : '') + '</div></div>';
+    var sysBtn = (e.code === 'E_WRITE' || /EACCES|EPERM|EROFS|permission|只读/.test(String(e.message || ''))) ? ' <button class="ck-btn xs" data-act="open-sysset">打开系统设置</button>' : '';
+    return '<div class="ck-alert err"><div><b>' + esc(e.message || '操作失败') + '</b>' + (e.hint ? '<br>' + esc(e.hint) : '') + extra + sysBtn + '</div></div>';
   }
 
   // ---------- 准备步骤 ----------
@@ -314,55 +365,70 @@
     html += '<div class="ck-card"><div class="ck-title">选项</div>' + optionsHtml() + '</div>';
     html += errorAlertHtml();
     var disabled = !canStart();
+    var startWhy = startDisabledTitle();
     html += '<div class="ck-row end">' + (CS.busy ? '<span class="ck-muted">正在校验…</span>' : '')
-      + '<button class="ck-btn pri" data-act="start-check" ' + (disabled ? 'disabled' : '') + ' title="' + esc(startDisabledTitle()) + '">' + (isSpec ? '开始提炼' : '开始检查') + '</button></div>';
+      + '<button class="ck-btn pri" data-act="start-check" ' + (disabled ? 'disabled aria-disabled="true"' : '')
+      + ' title="' + esc(startWhy || '') + '" aria-label="' + esc(startWhy || (isSpec ? '开始提炼' : '开始检查')) + '">' + (isSpec ? '开始提炼' : '开始检查') + '</button></div>';
     html += '</div>';
     return html;
   }
   function dropHtml(zone, title, sub) {
     var ico = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15v3.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V15" stroke-linecap="round"/></svg>';
     var acts;
-    if (zone === 'spec') acts = '<button class="ck-btn sm" data-act="pick-spec-file" type="button">选择规范文件</button>';
-    else acts = '<button class="ck-btn sm pri" data-act="pick-proto-file" type="button">选择文件</button><button class="ck-btn sm" data-act="pick-proto-folder" type="button">选择文件夹</button>';
-    return '<div class="ck-drop" data-drop="' + zone + '"><div class="ck-drop-ico">' + ico + '</div><div class="ck-drop-main"><b>' + esc(title) + '</b><span>' + esc(sub) + '</span></div><div class="ck-drop-side">' + acts + '</div></div>';
+    if (zone === 'spec') acts = '<button class="ck-btn sm" data-act="pick-spec-file" type="button">' + L('选择规范文件', 'Choose spec file') + '</button>';
+    else acts = '<button class="ck-btn sm pri" data-act="pick-proto-file" type="button">' + L('选择文件', 'Choose file') + '</button><button class="ck-btn sm" data-act="pick-proto-folder" type="button">' + L('选择文件夹', 'Choose folder') + '</button>';
+    return '<div class="ck-drop" data-drop="' + zone + '" data-no-i18n><div class="ck-drop-ico">' + ico + '</div><div class="ck-drop-main"><b>' + esc(title) + '</b><span>' + esc(sub) + '</span></div><div class="ck-drop-side">' + acts + '</div></div>';
   }
   function protoSectionHtml() {
     var p = CS.proto, html = '';
     if (!p) {
-      html += dropHtml('proto', '拖入原型文件或文件夹', '单文件上限：.rp 100MB · .zip 500MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000');
+      html += dropHtml('proto', L('拖入原型文件或文件夹', 'Drop a prototype file or folder here'), L('单文件上限：.rp 100MB · .zip 200MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000', 'Per-file limits: .rp 100MB · .zip 200MB · .html/.htm 50MB; folder total ≤ 500MB, files ≤ 20000'));
       html += '<input type="file" id="ckProtoFile" accept=".rp,.zip,.html,.htm" hidden><input type="file" id="ckProtoDir" webkitdirectory hidden>';
       return html;
     }
-    html += '<div class="ck-file"><div class="ck-file-ico">' + esc(p.shape === 'folder-zip' ? 'ZIP' : fileBadge(p.name)) + '</div>'
+    html += '<div class="ck-file" data-drop="proto"><div class="ck-file-ico">' + esc(p.shape === 'folder-zip' ? 'ZIP' : fileBadge(p.name)) + '</div>'
       + '<div class="ck-file-main"><b title="' + esc(p.name) + '">' + esc(p.name) + '</b><span id="ckProtoProg">' + esc(progText('proto')) + '</span></div>'
       + '<div class="ck-file-side">'
       + (p.uploading || p.zipping ? '' : ((p.error || !p.uploadId) ? '<button class="ck-btn xs" data-act="retry-proto">重新上传</button>' : ''))
       + '<button class="ck-btn xs" data-act="pick-proto-file">换文件</button><button class="ck-btn xs" data-act="pick-proto-folder">换文件夹</button><button class="ck-btn xs ghost" data-act="remove-proto">移除</button>'
       + '</div></div>';
     if (p.error) html += '<div class="ck-mt8">' + errorAlertHtml(p.error) + '</div>';
-    html += '<div class="ck-folder-hint">支持单文件与整文件夹拖入；文件夹会先在本机按原目录结构打包为 zip（不压缩）再上传，' + '.DS_Store / __MACOSX 等系统文件自动忽略。</div>';
+    html += '<div class="ck-folder-hint">' + T("支持单文件与整文件夹拖入（已上传后也可以直接拖新文件替换）；文件夹会先在本机按原目录结构打包为 zip（不压缩）再上传，.DS_Store / __MACOSX 等系统文件自动忽略。") + '</div>';
     html += '<input type="file" id="ckProtoFile" accept=".rp,.zip,.html,.htm" hidden><input type="file" id="ckProtoDir" webkitdirectory hidden>';
     return html;
   }
   function specSectionHtml(main) {
     var s = CS.spec, html = '';
     if (!s) {
-      html += dropHtml('spec', '拖入规范文件', main ? '支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定' : '可选：支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json');
-      html += main ? '<div class="ck-folder-hint">提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。</div>'
-        : '<div class="ck-folder-hint">规范条款按规则抽取（可量化条款自动判定，主观条款进入人工核对清单）；开启「AI 规范增强」可额外归纳条款。</div>';
+      html += dropHtml('spec', L('拖入规范文件', 'Drop a spec document here'), main ? L('支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定', 'Supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json; used to extract colors / fonts / spacing / components / layout conventions') : L('可选：支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', 'Optional: supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json'));
+      html += main ? '<div class="ck-folder-hint">' + T("提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。") + '</div>'
+        : '<div class="ck-folder-hint">' + T("规范条款按规则抽取（可量化条款自动判定，主观条款进入人工核对清单）；开启「AI 规范增强」可额外归纳条款。") + '</div>';
       html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
       return html;
     }
-    html += '<div class="ck-file"><div class="ck-file-ico">' + esc(fileBadge(s.name)) + '</div>'
+    html += '<div class="ck-file" data-drop="spec"><div class="ck-file-ico">' + esc(fileBadge(s.name)) + '</div>'
       + '<div class="ck-file-main"><b title="' + esc(s.name) + '">' + esc(s.name) + '</b><span id="ckSpecProg">' + esc(progText('spec')) + '</span></div>'
       + '<div class="ck-file-side">'
       + (s.uploading || s.parsing ? '' : ((s.error || !s.uploadId) ? '<button class="ck-btn xs" data-act="retry-spec">重新上传</button>' : ''))
+      + ((!s.uploading && !s.parsing && s.uploadId && s.parse && s.parse.error) ? '<button class="ck-btn xs" data-act="retry-spec-parse">' + T('重试解析') + '</button>' : '')
       + '<button class="ck-btn xs" data-act="pick-spec-file">更换</button><button class="ck-btn xs ghost" data-act="remove-spec">移除</button>'
       + '</div></div>';
     if (s.error) html += '<div class="ck-mt8">' + errorAlertHtml(s.error) + '</div>';
     if (s.parse && s.parse.error) html += '<div class="ck-mt8">' + errorAlertHtml(s.parse.error) + '</div>';
-    html += main ? '<div class="ck-folder-hint">提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。</div>'
-      : '<div class="ck-folder-hint">规范条款按规则抽取；上传成功后可在结果页查看「规范符合性」比对。</div>';
+    if ((s.parsing || (s.parse && s.parse.loading)) && !s.error) html += '<div class="ck-mt8 ck-muted" style="font-size:12px">正在解析规范文件…</div>';
+    if (s.parsed && typeof s.parsed === 'object' && !(s.parse && s.parse.error) && !s.parsing) {
+      var _pw = [];
+      var _arr = s.parsed.parseWarnings || s.parsed.limits || [];
+      if (Array.isArray(_arr)) for (var _i = 0; _i < _arr.length && _i < 5; _i++) {
+        var _w = _arr[_i];
+        _pw.push(typeof _w === 'string' ? _w : ((_w && (_w.detail || _w.message || _w.code)) || String(_w)));
+      }
+      var _cnt = Number(s.parsed.clauseCount || 0);
+      if (!_cnt) _pw.push('没有从这份规范里解析出任何条款（可能是扫描件/加密 PDF 或文档里没有规范内容）；仍可开始，但规范比对会缺少依据。建议换一份可复制文字的文件重试。');
+      if (_pw.length) html += '<div class="ck-alert warn" style="margin-top:8px"><div>' + _pw.map(function (x) { return '· ' + esc(warnText(x)); }).join('<br>') + '</div></div>';
+    }
+    html += main ? '<div class="ck-folder-hint">' + T("提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。") + '</div>'
+      : '<div class="ck-folder-hint">' + T("规范条款按规则抽取；上传成功后可在结果页查看「规范符合性」比对。") + '</div>';
     html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
     return html;
   }
@@ -457,6 +523,7 @@
     if (p.error || !p.uploadId) return '原型文件尚未上传成功，请重试或更换';
     if (CS.spec && CS.spec.uploading) return '规范文件上传中…';
     if (CS.spec && CS.spec.error) return '规范文件上传失败，请重试或移除';
+    if (CS.spec && CS.spec.parsing) return '规范条款解析中…';
     if (CS.spec && CS.spec.parse && CS.spec.parse.loading) return '规范条款解析中…';
     if (CS.spec && CS.spec.parse && CS.spec.parse.error) return '规范解析失败，请更换或移除';
     return '';
@@ -482,13 +549,22 @@
     var c = (pr && pr.counts) || {};
     var total = numOr(c.total, arr(pr && pr.clauses).length);
     var q = c.quantifiable, m = c.manual;
-    var extra = (q != null || m != null) ? '（可量化 ' + numOr(q, '—') + ' / 人工核对 ' + numOr(m, '—') + '）' : '';
-    var how = pr && pr.ai && pr.ai.used ? 'AI 抽取' : '规则抽取';
-    return how + ' ' + total + ' 条' + extra;
+    var hasQM = q != null || m != null;
+    var aiUsed = pr && pr.ai && pr.ai.used;
+    if (EN()) {
+      return (aiUsed ? 'AI extraction' : 'Rule extraction') + ' ' + total + ' clause' + (Number(total) === 1 ? '' : 's')
+        + (hasQM ? ' (quantifiable ' + numOr(q, '—') + ' / manual review ' + numOr(m, '—') + ')' : '');
+    }
+    var extra = hasQM ? '（可量化 ' + numOr(q, '—') + ' / 人工核对 ' + numOr(m, '—') + '）' : '';
+    return (aiUsed ? 'AI 抽取' : '规则抽取') + ' ' + total + ' 条' + extra;
   }
 
   // ---------- 选择 / 上传 ----------
+  var _pickLock = 0;
   function openPicker(sel) {
+    var now = Date.now();
+    if (now - _pickLock < 800) return;
+    _pickLock = now;
     window.__pickKind = sel === '#ckProtoDir' ? 'proto-dir' : (sel === '#ckSpecFile' ? 'spec' : 'proto');
     var inp = $(sel); if (inp) inp.click();
   }
@@ -497,13 +573,14 @@
     var ext = extOf(f.name);
     if (['rp', 'zip', 'html', 'htm'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '原型文件仅支持 .rp / .zip / .html / .htm', '当前选择：' + f.name); render(); return; }
     var limit = ext === 'rp' ? LIMITS.rp : ext === 'zip' ? LIMITS.zip : LIMITS.html;
-    if (f.size > limit) { CS.error = errObj('E_TOO_LARGE', '文件超过大小上限：' + fmtSize(f.size), '上限 ' + fmtSize(limit) + '（.rp 100MB / .zip 500MB / .html 50MB），请压缩或拆分后重试。'); render(); return; }
+    if (f.size > limit) { CS.error = errObj('E_TOO_LARGE', '文件超过大小上限：' + fmtSize(f.size), '上限 ' + fmtSize(limit) + '（.rp 100MB / .zip 200MB / .html 50MB），请压缩或拆分后重试。'); render(); return; }
     CS.error = null; CS.aiNotice = null; CS.preview = null;
     startProtoUpload({ blob: f, name: f.name, shape: 'file', meta: kindLabel(ext === 'rp' ? 'rp' : ext === 'zip' ? 'html-zip' : 'html-single') + ' · ' + fmtSize(f.size) });
   }
   function pickProtoDir(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
-    if (!files.length || CS.busy) return;
+    if (CS.busy) return;
+    if (!files.length) { CS.error = errObj('E_EMPTY_FOLDER', '这个文件夹是空的，或者只有系统忽略文件（如 .DS_Store）', '请换一个有 .rp / .html / .htm 文件的文件夹重试。'); render(); return; }
     var folderName = '', entries = [];
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
@@ -514,6 +591,7 @@
       if (!p || isJunkPath(p)) continue;
       entries.push({ path: p, file: f });
     }
+    if (!entries.length) { CS.error = errObj('E_EMPTY_FOLDER', '这个文件夹里没有可用文件（只包含系统忽略文件或空目录）', '请换一个有 .rp / .html / .htm 文件的文件夹重试。'); render(); return; }
     if (!folderName) folderName = '原型文件夹';
     startFolderZip(entries, folderName);
   }
@@ -599,7 +677,8 @@
     if (!f || CS.busy) return;
     var ext = extOf(f.name);
     if (['html','htm','rp','zip','docx','pdf','md','txt','json'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '规范文件仅支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', '当前选择：' + f.name); render(); return; }
-    if (f.size > LIMITS.spec) { CS.error = errObj('E_TOO_LARGE', '规范文件超过大小上限：' + fmtSize(f.size), '上限 ' + fmtSize(LIMITS.spec)); render(); return; }
+    var sl = specLimitFor(f.name);
+    if (f.size > sl) { CS.error = errObj('E_TOO_LARGE', '规范文件超过大小上限：' + fmtSize(f.size), '该类型上限 ' + fmtSize(sl) + '（.md/.txt/.json 10MB · .docx 50MB · .pdf 100MB · .html/.htm 50MB · .rp 100MB · .zip 200MB）'); render(); return; }
     CS.error = null; CS.aiNotice = null; CS.preview = null;
     startSpecUpload(f);
   }
@@ -628,13 +707,13 @@
         s.parsed = pr; s.parsing = false; s.parse = { loading: false, error: null };
       } catch (e2) {
         if (s.seq !== CS.specSeq || CS.spec !== s) return;
-        s.parsing = false; s.parse = { loading: false, error: e2 };
+        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, '规范解析失败，可点「重试解析」') };
         if (e2.code === 'E_NOT_FOUND' || e2.status === 404) s.uploadId = null;
       }
       if (CS.step === 'prepare') render();
     } catch (e) {
       if (s.seq !== CS.specSeq || CS.spec !== s) return;
-      s.uploading = false; s.xhr = null; s.error = e;
+      s.uploading = false; s.xhr = null; s.error = friendlyErr(e, '规范文件上传失败');
       if (CS.step === 'prepare') render();
     }
   }
@@ -644,6 +723,24 @@
     CS.error = null;
     uploadSpecBlob(s);
     render();
+  }
+  function retrySpecParse() {
+    var s = CS.spec;
+    if (!s || !s.uploadId || s.uploading || s.parsing) return;
+    s.parsing = true; s.parse = { loading: false, error: null };
+    if (CS.step === 'prepare') render();
+    (async function () {
+      try {
+        var pr = await capi('/api/checkup/spec/parse', { method: 'POST', body: { uploadId: s.uploadId, ai: { specEnhance: false } } });
+        if (CS.spec !== s) return;
+        s.parsed = pr; s.parsing = false; s.parse = { loading: false, error: null };
+      } catch (e2) {
+        if (CS.spec !== s) return;
+        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, '规范解析失败') };
+        if (e2 && (e2.code === 'E_NOT_FOUND' || e2.status === 404)) s.uploadId = null;
+      }
+      if (CS.step === 'prepare') render();
+    })();
   }
   function clearSpec() {
     if (CS.spec && CS.spec.xhr) { try { CS.spec.xhr.abort(); } catch (e) {} }
@@ -747,21 +844,21 @@
     if (!root || root.hidden) return;
     ev.preventDefault();
     if (CS.step !== 'prepare') return;
-    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop') : null;
+    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop, .ck-file[data-drop]') : null;
     if (z) { try { ev.dataTransfer.dropEffect = 'copy'; } catch (e) {} z.classList.add('drag'); }
   }
   function onDragLeave(ev) {
-    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop') : null;
+    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop, .ck-file[data-drop]') : null;
     if (z && !(ev.relatedTarget && z.contains(ev.relatedTarget))) z.classList.remove('drag');
   }
   function onDrop(ev) {
     var root = document.getElementById('checkupView');
     if (!root || root.hidden) return;
     ev.preventDefault();
-    var rootEls = root.querySelectorAll('.ck-drop.drag');
+    var rootEls = root.querySelectorAll('.ck-drop.drag, .ck-file.drag');
     for (var i = 0; i < rootEls.length; i++) rootEls[i].classList.remove('drag');
     if (CS.step !== 'prepare' || CS.busy) return;
-    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop') : null;
+    var z = ev.target && ev.target.closest ? ev.target.closest('.ck-drop, .ck-file[data-drop]') : null;
     if (!z) return;
     handleDropData(ev.dataTransfer, z.dataset.drop);
   }
@@ -813,9 +910,10 @@
   function aiPreviewText() {
     var out = [];
     var sem = CS.aiModels && CS.aiModels.semantic, spe = CS.aiModels && CS.aiModels.specEnhance;
-    if (CS.mode === 'checkup') out.push('AI 语义检查：' + (CS.opts.aiSemantic && !aiBlocked('semantic') ? '将开启' : (sem === 'no-model' ? '未配置模型，已关闭' : '不开启')));
-    if (aiApplies('specEnhance')) out.push('AI 规范增强：' + (CS.opts.aiSpecEnhance && !aiBlocked('specEnhance') ? '将开启' : (spe === 'no-model' ? '未配置模型，已关闭' : '不开启')));
-    return out.length ? out.join('；') : '不调用模型';
+    var yes = L('将开启', 'on'), off = L('不开启', 'off'), nomodel = L('未配置模型，已关闭', 'no model configured, off'), none = L('不调用模型', 'No model calls');
+    if (CS.mode === 'checkup') out.push(L('AI 语义检查：', 'AI semantic check: ') + (CS.opts.aiSemantic && !aiBlocked('semantic') ? yes : (sem === 'no-model' ? nomodel : off)));
+    if (aiApplies('specEnhance')) out.push(L('AI 规范增强：', 'AI spec enhancement: ') + (CS.opts.aiSpecEnhance && !aiBlocked('specEnhance') ? yes : (spe === 'no-model' ? nomodel : off)));
+    return out.length ? out.join(L('；', '; ')) : none;
   }
   function previewHtml() {
     var pv = CS.preview || {};
@@ -825,37 +923,37 @@
     var spec = pv.spec || {};
     if (isSpec) {
       var src = (spec.format || spec.clauseCount != null || spec.fileName) ? spec : proto;
-      rows.push(['文件', esc(src.fileName || src.name || (CS.spec && CS.spec.name) || '—')]);
+      rows.push([L('文件', 'File'), esc(src.fileName || src.name || (CS.spec && CS.spec.name) || '—')]);
       var fmt = String(src.format || extOf((CS.spec && CS.spec.name) || '') || '').toUpperCase();
-      if (fmt) rows.push(['格式', esc(fmt)]);
+      if (fmt) rows.push([L('格式', 'Format'), esc(fmt)]);
       var cTotal = src.clauseCount != null ? num(src.clauseCount) : (src.counts && src.counts.total);
-      if (cTotal != null) rows.push(['规范条款', esc(cTotal + ' 条' + (src.quantifiable != null || src.manual != null ? '（可量化 ' + numOr(src.quantifiable, '—') + ' / 人工核对 ' + numOr(src.manual, '—') + '）' : ''))]);
+      if (cTotal != null) rows.push([L('规范条款', 'Spec clauses'), esc(cTotal + L(' 条', ' clauses') + (src.quantifiable != null || src.manual != null ? L('（可量化 ', ' (quantifiable ') + numOr(src.quantifiable, '—') + L(' / 人工核对 ', ' / manual ') + numOr(src.manual, '—') + L('）', ')') : ''))]);
     } else {
-      rows.push(['原型文件', esc(proto.fileName || (CS.proto && CS.proto.name) || '—')]);
-      rows.push(['输入类型', esc(kindLabel(proto.kind, proto.detected, proto.axureVersion))]);
-      if (proto.pageCount != null || proto.widgetCount != null) rows.push(['规模', esc(numOr(proto.pageCount, '—') + ' 个页面 · ' + numOr(proto.widgetCount, '—') + ' 个元件')]);
+      rows.push([L('原型文件', 'Prototype file'), esc(proto.fileName || (CS.proto && CS.proto.name) || '—')]);
+      rows.push([L('输入类型', 'Input type'), esc(kindLabel(proto.kind, proto.detected, proto.axureVersion))]);
+      if (proto.pageCount != null || proto.widgetCount != null) rows.push([L('规模', 'Scale'), esc(numOr(proto.pageCount, '—') + L(' 个页面 · ', ' pages · ') + numOr(proto.widgetCount, '—') + L(' 个元件', ' widgets'))]);
       if (spec && (spec.fileName || spec.clauseCount != null)) {
-        rows.push(['规范文件', esc((spec.fileName || '') + (spec.format ? ' · ' + String(spec.format).toUpperCase() : '') + (spec.clauseCount != null ? ' · ' + num(spec.clauseCount) + ' 条' + (spec.quantifiable != null ? '（可量化 ' + num(spec.quantifiable) + ' / 人工 ' + numOr(spec.manual, '—') + '）' : '') : ''))]);
+        rows.push([L('规范文件', 'Spec file'), esc((spec.fileName || '') + (spec.format ? ' · ' + String(spec.format).toUpperCase() : '') + (spec.clauseCount != null ? ' · ' + num(spec.clauseCount) + L(' 条', ' clauses') + (spec.quantifiable != null ? L('（可量化 ', ' (quantifiable ') + num(spec.quantifiable) + L(' / 人工 ', ' / manual ') + numOr(spec.manual, '—') + L('）', ')') : '') : ''))]);
       } else {
-        rows.push(['规范文件', '<span class="ck-muted">未上传（不做规范比对）</span>']);
+        rows.push([L('规范文件', 'Spec file'), '<span class="ck-muted">' + L('未上传（不做规范比对）', 'Not uploaded (no spec comparison)') + '</span>']);
       }
     }
-    rows.push(['AI 选项', esc(aiPreviewText())]);
-    var html = '<div class="ck-wrap"><div class="ck-card"><div class="ck-title">' + (isSpec ? '确认提炼内容' : '确认检查内容') + '</div><div class="ck-kv">'
+    rows.push([L('AI 选项', 'AI options'), esc(aiPreviewText())]);
+    var html = '<div class="ck-wrap" data-no-i18n><div class="ck-card"><div class="ck-title">' + (isSpec ? L('确认提炼内容', 'Confirm extraction') : L('确认检查内容', 'Confirm check')) + '</div><div class="ck-kv">'
       + rows.map(function (r) { return '<div class="k">' + esc(r[0]) + '</div><div class="v">' + r[1] + '</div>'; }).join('') + '</div>';
     var warns = isSpec ? arr(spec.parseWarnings) : [].concat(arr(proto.parseWarnings), arr(spec.parseWarnings));
-    if (warns.length) html += '<div class="ck-subtitle">解析告警</div><div class="ck-alert warn"><div><ul>' + warns.map(function (w) { return '<li>' + esc(warnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
+    if (warns.length) html += '<div class="ck-subtitle">' + L('解析告警', 'Parse warnings') + '</div><div class="ck-alert warn"><div><ul>' + warns.map(function (w) { return '<li>' + esc(warnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
     var lims = isSpec ? arr(spec.limits) : [].concat(arr(proto.limits), arr(spec.limits));
-    if (lims.length) html += '<div class="ck-subtitle">解析限制</div><div class="ck-alert warn"><div><ul>' + lims.map(function (w) { return '<li>' + esc(warnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
+    if (lims.length) html += '<div class="ck-subtitle">' + L('解析限制', 'Parse limits') + '</div><div class="ck-alert warn"><div><ul>' + lims.map(function (w) { return '<li>' + esc(warnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
     var skips = isSpec ? [].concat(arr(spec.willSkipRules), arr(pv.willSkipRules)) : [].concat(arr(proto.willSkipRules), arr(pv.willSkipRules), arr(spec.willSkipRules));
-    if (skips.length) html += '<div class="ck-subtitle">将不执行的规则</div><div class="ck-alert info"><div>' + skips.map(function (w) {
+    if (skips.length) html += '<div class="ck-subtitle">' + L('将不执行的规则', 'Rules that will be skipped') + '</div><div class="ck-alert info"><div>' + skips.map(function (w) {
       if (typeof w === 'string') return esc(w);
-      return esc((w.ruleId || w.id || w.rule || '') + '（' + reasonLabel(w.reason || w.code) + '）');
-    }).join('、') + '</div></div>';
+      return esc((w.ruleId || w.id || w.rule || '') + L('（', ' (') + reasonLabel(w.reason || w.code) + L('）', ')'));
+    }).join(L('、', ', ')) + '</div></div>';
     html += '</div>';
     if (CS.aiNotice) html += '<div class="ck-alert warn"><div>' + esc(CS.aiNotice) + '</div></div>';
     html += errorAlertHtml();
-    html += '<div class="ck-row end"><button class="ck-btn" data-act="back-prepare">返回修改</button><button class="ck-btn pri" data-act="confirm-start"' + (CS.busy ? ' disabled' : '') + '>' + (CS.busy ? '正在启动…' : (isSpec ? '确认并开始提炼' : '确认并开始检查')) + '</button></div></div>';
+    html += '<div class="ck-row end"><button class="ck-btn" data-act="back-prepare">' + L('返回修改', 'Back to edit') + '</button><button class="ck-btn pri" data-act="confirm-start"' + (CS.busy ? ' disabled' : '') + '>' + (CS.busy ? L('正在启动…', 'Starting…') : (isSpec ? L('确认并开始提炼', 'Confirm and extract') : L('确认并开始检查', 'Confirm and start'))) + '</button></div></div>';
     return html;
   }
   async function doStart() {
@@ -900,7 +998,7 @@
         if (CS.opts.aiSpecEnhance) { CS.opts.aiSpecEnhance = false; turned.push('AI 规范增强'); }
         e = errObj('E_NO_MODEL', e.message || '未配置模型', (e.hint ? e.hint + '；' : '') + (turned.length ? '已自动关闭 ' + turned.join('、') + '；请返回修改后重新开始。' : '请先配置模型或关闭 AI 选项。'));
       }
-      CS.error = e;
+      CS.error = friendlyErr(e, '开始检查失败');
       render();
     }
   }
@@ -957,7 +1055,7 @@
     var notes = [];
     if (CS.mode === 'checkup' && !(CS.opts.aiSemantic && !aiBlocked('semantic'))) notes.push('AI 语义检查未开启（仅执行离线规则）');
     if (CS.mode === 'spec' || (CS.spec && CS.spec.uploadId)) { if (!(CS.opts.aiSpecEnhance && !aiBlocked('specEnhance'))) notes.push('AI 规范增强未开启（条款按规则抽取，正文按模板生成）'); }
-    notes.push('检查在后台继续，期间不能切走；完成后可在左侧任务列表或「历史记录」打开结果');
+    notes.push(L('检查在后台继续，可以切到其他页面；完成后可在左侧任务列表或「历史记录」打开结果', 'The check keeps running in the background; you can switch to other pages. When done, open the result from the task list on the left or “History”.'));
     return notes.join(' · ');
   }
   function runFootHtml() {
@@ -1030,13 +1128,21 @@
   }
   function failRun(msg) {
     stopPolling();
-    if (CS.running) { CS.running.failed = true; CS.running.error = msg || '任务失败'; CS.running.canceling = false; }
+    var raw = String(msg || '任务失败');
+    var fe = friendlyErr({ message: raw }, '检查没跑完');
+    var out = errText(fe);
+    if (!/请|下一步|重试|重新/.test(out)) out += '。下一步：返回准备步骤，确认文件与输出目录后重新开始。';
+    if (CS.running) { CS.running.failed = true; CS.running.error = out; CS.running.canceling = false; }
+    try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
     render();
+    toast('检查没跑完：' + out + '。调整文件或选项后可点「重新检查」再试一次。', true);
   }
   function canceledRun() {
     stopPolling();
     if (CS.running) { CS.running.canceled = true; CS.running.canceling = false; }
+    try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
     render();
+    toast('已取消这次检查；改好文件或选项后点「开始检查」重试。', false);
   }
   async function finishRun() {
     stopPolling();
@@ -1069,7 +1175,7 @@
     try { await capi('/api/checkup/cancel', { method: 'POST', body: { id: CS.jobId } }); }
     catch (e) {
       if (e.status === 404 || e.code === 'E_NOT_FOUND') { canceledRun(); return; }
-      toast('取消失败：' + errText(e), true);
+      var fe = friendlyErr(e, '取消没成功'); toast('取消没成功：' + errText(fe) + '。稍等两秒再点「取消」，或等它跑完自动出结果。', true);
       if (CS.running) CS.running.canceling = false;
       renderRunningParts();
     }
@@ -1079,13 +1185,20 @@
     CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.busy = false; CS.aiNotice = null;
     CS.result = null; CS.view = null; CS.files = []; CS.activeIssueId = null; CS.running = null;
     CS.cancelRequested = false;
+    try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
+    try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
     render();
     if (autoReupload) ensureUploads();
   }
   function recheck() {
     CS.jobId = null; CS.dirName = ''; CS.running = null; CS.result = null; CS.view = null; CS.files = [];
     CS.activeIssueId = null; CS.detailTab = 'issue'; CS.docTab = 'specdoc'; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
-    goPrepare(true);
+    // 重新检查：清空已选文件卡，未重新选择前开始按钮禁用；保留模式/AI/格式选项
+    if (CS.proto && CS.proto.xhr) { try { CS.proto.xhr.abort(); } catch (e) {} }
+    if (CS.spec && CS.spec.xhr) { try { CS.spec.xhr.abort(); } catch (e) {} }
+    CS.protoSeq++; CS.proto = null;
+    CS.specSeq++; CS.spec = null;
+    goPrepare(false);
   }
 
   // ---------- 结果应用 ----------
@@ -1096,6 +1209,8 @@
     CS.dirName = r.dirName || CS.dirName || '';
     if (mode) CS.mode = mode;
     CS.step = 'result';
+    // 刷新后能恢复到这次体检/规范的结果页，而不是落回普通任务/准备页
+    try { if (CS.jobId) localStorage.setItem('cyrh.ckcur.v1', JSON.stringify({ id: CS.jobId, mode: CS.mode })); } catch (e) {}
     CS.detailTab = CS.mode === 'spec' ? 'specdoc' : 'issue';
     CS.docTab = 'specdoc';
     CS.filters = { q: '', severity: '', category: '', page: '', status: '', sort: 'sev' };
@@ -1106,6 +1221,7 @@
     render();
     loadRules();
     notifyHistoryChanged();
+    try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
   }
   function firstIssueId() {
     var list = arr(CS.view && CS.view.issues);
@@ -1120,8 +1236,11 @@
     list.forEach(function (it) { var k = (it && it[key] != null) ? String(it[key]) : 'unknown'; out[k] = (out[k] || 0) + 1; });
     return out;
   }
-  function specItemIsManual(it) { return !!it && (it.status === 'manual' || it.manualReason != null || it.resolved === true); }
+  function specItemIsManual(it) { var mm = it && it.meta && it.meta.manualReason; return !!it && (it.status === 'manual' || it.manualReason != null || mm != null || it.resolved === true || it.manual === true); }
+  function specItemIsConflict(it) { return !!(it && (it.conflict === true || it.manualReason === 'conflict' || (it.meta && it.meta.manualReason === 'conflict'))); }
+  function conflictNoteOf(it) { return (it && ((it.meta && it.meta.conflict) || it.conflictNote)) || ''; }
   function specMark(it) { var s = it && (it.issueStatus || it.status); return (s === 'confirmed' || s === 'false-positive' || s === 'ignored') ? s : 'open'; }
+  function specManualResolved(it) { return !!(it && (it.resolved === true || specMark(it) !== 'open')); }
   function hasSpecCompare() { return !!(CS.view && CS.view.specCompare); }
   function fileExists(name) {
     if (!CS.files.length) return false;
@@ -1158,8 +1277,8 @@
     var sc = v.specCompare;
     var chips = '';
     if (CS.mode === 'checkup') {
-      chips += '<span class="ck-chip danger">高 ' + num(bySev.high) + '</span><span class="ck-chip warn">中 ' + num(bySev.medium) + '</span><span class="ck-chip">低 ' + num(bySev.low) + '</span><span class="ck-chip brand">问题 ' + total + '</span>';
-      if (sc) chips += '<span class="ck-chip ' + (num(sc.fail) > 0 ? 'danger' : 'ok') + '">规范比对：不符合 ' + num(sc.fail) + ' · 人工核对 ' + num(sc.manual) + '</span>';
+      chips += '<span class="ck-chip danger" data-no-i18n>' + L('高 ', 'High ') + num(bySev.high) + '</span><span class="ck-chip warn" data-no-i18n>' + L('中 ', 'Medium ') + num(bySev.medium) + '</span><span class="ck-chip" data-no-i18n>' + L('低 ', 'Low ') + num(bySev.low) + '</span><span class="ck-chip brand" data-no-i18n>' + L('问题 ', 'Issues ') + total + '</span>';
+      if (sc) { var sst = specRate(sc); chips += '<span class="ck-chip ' + (sst.fail > 0 ? 'danger' : 'ok') + '">规范比对：不符合 ' + sst.fail + ' · 人工核对 ' + sst.manual + (sst.conflict ? ' · 冲突 ' + sst.conflict : '') + '</span>'; }
     } else {
       chips += '<span class="ck-chip brand">提炼设计规范</span>';
     }
@@ -1175,7 +1294,29 @@
     return summaryCardHtml()
       + '<div class="ck-card pad-sm"><div class="ck-title" style="font-size:13px;margin-bottom:8px">问题列表 <span class="ck-sub" id="ckListCount">' + esc(listCountText()) + '</span></div>'
       + filtersHtml() + '<div class="ck-list" id="ckList">' + listHtml() + '</div></div>'
-      + specMiniCardHtml() + runInfoCardHtml();
+      + specMiniCardHtml() + limitsCardHtml() + runInfoCardHtml();
+  }
+  function limitsOfResult() {
+    var ck = CS.result || {}, out = [], seen = {};
+    function push(list) {
+      (Array.isArray(list) ? list : []).forEach(function (x) {
+        var s = typeof x === 'string' ? x : (x && (x.message || x.detail || x.text || x.error)) || '';
+        s = String(s || '').trim();
+        if (s && !seen[s]) { seen[s] = 1; out.push(s); }
+      });
+    }
+    push(ck.irSummary && ck.irSummary.limits);
+    push(ck.spec && ck.spec.limits);
+    push(ck.warnings);
+    push(CS.view && CS.view.parseWarnings);
+    if (CS.tokens && Array.isArray(CS.tokens.limits)) push(CS.tokens.limits);
+    return out;
+  }
+  function limitsCardHtml() {
+    var limits = limitsOfResult();
+    if (!limits.length) return '';
+    return '<div class="ck-card pad-sm ck-limits-card"><div class="ck-subtitle">检查范围限制</div><ul class="ck-limits">'
+      + limits.map(function (s) { return '<li>' + esc(warnText(s)) + '</li>'; }).join('') + '</ul></div>';
   }
   function summaryCardHtml() {
     var v = CS.view || {}, s = v.summary || {}, all = arr(v.issues);
@@ -1184,13 +1325,13 @@
     var byCat = (s.byCategory && typeof s.byCategory === 'object') ? s.byCategory : countBy(all, 'category');
     var html = '<div class="ck-card pad-sm"><div class="ck-stats">'
       + '<div class="ck-stat"><b>' + total + '</b><span>问题总数</span></div>'
-      + '<div class="ck-stat high"><b>' + num(bySev.high) + '</b><span>高</span></div>'
-      + '<div class="ck-stat medium"><b>' + num(bySev.medium) + '</b><span>中</span></div>'
-      + '<div class="ck-stat low"><b>' + num(bySev.low) + '</b><span>低</span></div></div>';
+      + '<div class="ck-stat high"><b>' + num(bySev.high) + '</b><span>' + L('高', 'High') + '</span></div>'
+      + '<div class="ck-stat medium"><b>' + num(bySev.medium) + '</b><span>' + L('中', 'Medium') + '</span></div>'
+      + '<div class="ck-stat low"><b>' + num(bySev.low) + '</b><span>' + L('低', 'Low') + '</span></div></div>';
     var cats = Object.keys(byCat).filter(function (k) { return num(byCat[k]) > 0; }).sort(function (a, b) { return num(byCat[b]) - num(byCat[a]); });
     if (cats.length) {
       var max = Math.max.apply(null, cats.map(function (k) { return num(byCat[k]); }));
-      html += '<div class="ck-subtitle">类别分布</div><div class="ck-bars">';
+      html += '<div class="ck-subtitle">' + T('类别分布') + '</div><div class="ck-bars">';
       cats.forEach(function (k) {
         var n = num(byCat[k]); var pct = max ? Math.max(2, Math.round(n / max * 100)) : 0;
         html += '<div class="ck-bar-row" data-act="filter-cat" data-cat="' + esc(k) + '" title="点击筛选「' + esc(catLabel(k)) + '」"><span class="ck-bar-name">' + esc(catLabel(k)) + '</span><span class="ck-bar"><i style="width:' + pct + '%"></i></span><span class="ck-bar-n">' + n + '</span></div>';
@@ -1201,23 +1342,58 @@
     return html;
   }
   function specRate(sc) {
-    var pass = num(sc.pass), fail = num(sc.fail), manual = num(sc.manual);
-    var clauses = numOr(sc.clauses, pass + fail + manual);
-    var auto = numOr(sc.auto, pass + fail);
-    var rate = sc.autoRate != null ? (num(sc.autoRate) <= 1 ? num(sc.autoRate) * 100 : num(sc.autoRate)) : (clauses ? auto / clauses * 100 : 0);
-    return { pass: pass, fail: fail, manual: manual, clauses: clauses, auto: auto, rate: rate };
+    sc = sc || {};
+    var items = arr(sc.items);
+    var pass, fail, manual, clauses, auto, total, conflict;
+    // 以后端 specCompare 的统一汇总为准（pass/fail/manual/clauses/auto/autoRate/total/conflictCount）：
+    // 前端不再从 items 重算，避免 items 少了 pass 项或冲突项被算进人工导致三处数字不一致（CK-063/139/150）
+    var backendHasCounts = sc.pass != null || sc.fail != null || sc.manual != null || sc.clauses != null || sc.autoRate != null;
+    if (backendHasCounts) {
+      pass = num(sc.pass); fail = num(sc.fail); manual = num(sc.manual);
+      auto = numOr(sc.auto, pass + fail);
+      clauses = numOr(sc.clauses, pass + fail + manual);
+      total = numOr(sc.total, clauses);
+      conflict = numOr(sc.conflictCount, arr(sc.conflicts).length);
+      if (clauses < auto + manual) clauses = auto + manual;
+    } else if (items.length) {
+      pass = 0; fail = 0; manual = 0;
+      items.forEach(function (it) {
+        if (!it) return;
+        if (specItemIsManual(it)) { manual++; return; }
+        if (it.status === 'pass') pass++; else fail++;
+      });
+      clauses = pass + fail + manual;
+      auto = pass + fail;
+      total = clauses;
+      conflict = 0;
+    } else {
+      pass = fail = manual = clauses = auto = total = conflict = 0;
+    }
+    var rate = typeof sc.autoRate === 'number' ? sc.autoRate * 100 : (clauses ? auto / clauses * 100 : 0);
+    return { pass: pass, fail: fail, manual: manual, clauses: clauses, auto: auto, rate: rate, total: total, conflict: conflict };
+  }
+  function manualReasonParts(mbr) {
+    var agg = {}, parts = [];
+    Object.keys(mbr || {}).forEach(function (k) { var n = num(mbr[k]); if (n > 0) { var kk = manualReasonKey(k); agg[kk] = (agg[kk] || 0) + n; } });
+    ['subjective', 'missingData', 'parseLimited', 'conflict'].forEach(function (k) { if (agg[k] > 0) parts.push((MANUAL_REASON[k] || k) + ' ' + agg[k]); });
+    Object.keys(agg).forEach(function (k) { if (['subjective', 'missingData', 'parseLimited', 'conflict'].indexOf(k) < 0 && agg[k] > 0) parts.push(k + ' ' + agg[k]); });
+    return parts;
   }
   function specMiniCardHtml() {
     var sc = CS.view && CS.view.specCompare;
-    if (!sc) return '<div class="ck-card pad-sm"><div class="ck-subtitle">规范比对</div><div class="ck-muted">本次未上传规范，未做规范比对。</div></div>';
+    if (!sc) return '<div class="ck-card pad-sm"><div class="ck-subtitle">' + L('规范比对', 'Spec comparison') + '</div><div class="ck-muted">' + L('本次未上传规范，未做规范比对。', 'No spec file was uploaded, so no spec comparison was run.') + '</div></div>';
     var st = specRate(sc);
-    var html = '<div class="ck-card pad-sm"><div class="ck-subtitle">规范比对 <span class="ck-grow"></span><button class="ck-link" data-act="tab-spec">查看明细 ›</button></div>'
-      + '<div class="ck-spec-tri"><div class="t pass"><b>' + st.pass + '</b><span>符合</span></div><div class="t fail"><b>' + st.fail + '</b><span>不符合</span></div><div class="t manual"><b>' + st.manual + '</b><span>人工核对</span></div></div>'
-      + '<div class="ck-kv-mini"><span class="k">规范条款</span><span class="v">' + st.clauses + ' 条</span><span class="k">自动判定率</span><span class="v">' + st.rate.toFixed(1) + '%（自动判定 ' + st.auto + ' / 共 ' + st.clauses + '）</span></div>';
-    var mbr = sc.manualByReason || {}, parts = [];
-    ['subjective', 'missingData', 'parseLimited'].forEach(function (k) { if (num(mbr[k]) > 0) parts.push(MANUAL_REASON[k] + ' ' + num(mbr[k])); });
-    Object.keys(mbr).forEach(function (k) { if (['subjective', 'missingData', 'parseLimited'].indexOf(k) < 0 && num(mbr[k]) > 0) parts.push(k + ' ' + num(mbr[k])); });
-    if (parts.length) html += '<div class="ck-muted ck-mt6">人工核对原因：' + esc(parts.join(' · ')) + '</div>';
+    var clausesTxt = L(st.clauses + ' 条' + (st.conflict > 0 ? '（另冲突 ' + st.conflict + ' 条单列）' : ''),
+      st.clauses + ' clause' + (st.clauses === 1 ? '' : 's') + (st.conflict > 0 ? ' (plus ' + st.conflict + ' conflicting clause' + (st.conflict === 1 ? '' : 's') + ' listed separately)' : ''));
+    var rateTxt = L(st.rate.toFixed(1) + '%（自动判定 ' + st.auto + ' / 共 ' + st.clauses + '）', st.rate.toFixed(1) + '% (auto-judged ' + st.auto + ' / total ' + st.clauses + ')');
+    var html = '<div class="ck-card pad-sm"><div class="ck-subtitle">' + L('规范比对', 'Spec comparison') + ' <span class="ck-grow"></span><button class="ck-link" data-act="tab-spec">' + L('查看明细 ›', 'View details ›') + '</button></div>'
+      + '<div class="ck-spec-tri"><div class="t pass"><b>' + st.pass + '</b><span>' + L('符合', 'Pass') + '</span></div><div class="t fail"><b>' + st.fail + '</b><span>' + L('不符合', 'Fail') + '</span></div><div class="t manual"><b>' + st.manual + '</b><span>' + L('人工核对', 'Manual review') + '</span></div></div>'
+      + '<div class="ck-kv-mini"><span class="k">' + L('规范条款', 'Spec clauses') + '</span><span class="v">' + esc(clausesTxt) + '</span><span class="k">' + L('自动判定率', 'Auto-judgment rate') + '</span><span class="v">' + esc(rateTxt) + '</span></div>';
+    var parts = manualReasonParts(sc.manualByReason);
+    if (parts.length) html += '<div class="ck-muted ck-mt6">' + L('人工核对原因：', 'Manual review reasons: ') + esc(parts.join(' · ')) + '</div>';
+    if (st.conflict > 0) html += '<div class="ck-muted ck-mt6">' + L('冲突 ' + st.conflict + ' 条单列，不计入三态；条款总数 ' + st.total + ' = 可判定 ' + st.clauses + ' + 冲突 ' + st.conflict,
+      st.conflict + ' conflicting clause' + (st.conflict === 1 ? '' : 's') + ' listed separately and excluded from the three states; total clauses ' + st.total + ' = decidable ' + st.clauses + ' + conflicting ' + st.conflict) + '</div>';
+    if (st.manual > 0) html += '<div class="ck-muted ck-mt6">' + L('人工判断项不参与自动判定率', 'Manual items do not count toward the auto-judgment rate') + '</div>';
     html += '</div>';
     return html;
   }
@@ -1317,7 +1493,7 @@
       Object.keys(map).forEach(function (k) { h += '<option value="' + esc(k) + '"' + (selected === k ? ' selected' : '') + '>' + esc(map[k]) + '</option>'; });
       return h;
     }
-    var sevMap = { high: '高', medium: '中', low: '低' };
+    var sevMap = { high: L('高', 'High'), medium: L('中', 'Medium'), low: L('低', 'Low') };
     var statusMap = { 'open': '待处理', 'confirmed': '已确认', 'false-positive': '误报', 'ignored': '忽略' };
     var catMap = {}; Object.keys(cats).forEach(function (k) { catMap[k] = catLabel(k); });
     var sortMap = { sev: '按严重度', page: '按页面', category: '按类别', rule: '按规则编号' };
@@ -1334,7 +1510,7 @@
   function issueRowHtml(it) {
     var st = issueStatus(it), sev = it.severity || 'medium';
     return '<div class="ck-issue' + (it.id === CS.activeIssueId ? ' on' : '') + (st === 'ignored' || st === 'false-positive' ? ' ignored' : '') + '" data-issue="' + esc(it.id || '') + '">'
-      + '<span class="ck-badge ' + esc(sev) + '">' + esc(SEV[sev] || sev) + '</span>'
+      + '<span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span>'
       + '<div class="ck-issue-main"><div class="ck-issue-title" data-no-i18n>' + esc(it.title || it.ruleId || '未命名问题') + '</div>'
       + '<div class="ck-issue-meta"><span>' + esc(pageLabel(it)) + '</span><span class="ck-rule-id">' + esc(it.ruleId || '') + '</span>'
       + (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : '')
@@ -1368,7 +1544,7 @@
     return groups.map(function (g) {
       var collapsed = !!CS.collapsedGroups[g.key], it0 = g.first;
       return '<div class="ck-group"><div class="ck-group-hd" data-act="toggle-group" data-key="' + esc(g.key) + '"><span class="ck-g-arrow">' + (collapsed ? '▸' : '▾') + '</span>'
-        + '<span class="ck-badge ' + esc(it0.severity || 'medium') + '">' + esc(SEV[it0.severity] || it0.severity || '中') + '</span>'
+        + '<span class="ck-badge ' + esc(it0.severity || 'medium') + '">' + esc(sevLabel(it0.severity) || it0.severity || L('中', 'Medium')) + '</span>'
         + '<span class="ck-g-title">' + esc(it0.title || it0.ruleId || '') + ' · ' + esc(pageLabel(it0)) + '</span><span class="ck-g-n">×' + g.items.length + '</span></div>'
         + (collapsed ? '' : '<div class="ck-group-items">' + g.items.map(issueRowHtml).join('') + '</div>') + '</div>';
     }).join('');
@@ -1502,7 +1678,7 @@
     var bbox = ev.bbox && typeof ev.bbox === 'object' ? ev.bbox : null;
     if (bbox) rows.push(['坐标', 'x=' + num(bbox.x) + ', y=' + num(bbox.y) + ', 宽 ' + num(bbox.w) + ' × 高 ' + num(bbox.h)]);
     if (ev.verify) rows.push(['判定方式', ev.verify === 'llm' ? 'AI 语义判定' : ev.verify === 'rule' ? '规则判定' : String(ev.verify)]);
-    if (it.confidence) rows.push(['置信度', SEV[it.confidence] || String(it.confidence)]);
+    if (it.confidence) rows.push([L('置信度', 'Confidence'), sevLabel(it.confidence) || String(it.confidence)]);
     if (!rows.length) return '';
     return '<div class="ck-kv2">' + rows.map(function (r) { return '<div class="k">' + esc(r[0]) + '</div><div class="v">' + esc(r[1]) + '</div>'; }).join('') + '</div>';
   }
@@ -1512,7 +1688,7 @@
     var rows = [['名称', rm.name || it.ruleId]];
     if (rm.mode) rows.push(['检查方式', ruleModeLabel(rm.mode)]);
     if (rm.category) rows.push(['类别', catLabel(rm.category)]);
-    if (rm.severity) rows.push(['默认严重度', SEV[rm.severity] || rm.severity]);
+    if (rm.severity) rows.push(['默认严重度', sevLabel(rm.severity) || rm.severity]);
     if (rm.source) rows.push(['来源', rm.source]);
     if (rm.version) rows.push(['版本', 'v' + rm.version]);
     var ex = rm.exemptions;
@@ -1534,7 +1710,7 @@
     var st = issueStatus(it), sev = it.severity || 'medium';
     var scopeTxt = it.scope === 'project' ? '项目级' : it.scope === 'page' ? '页面级' : it.scope === 'node' ? '元件级' : '';
     var html = '<div class="ck-detail">'
-      + '<div class="ck-d-head"><span class="ck-badge ' + esc(sev) + '">' + esc(SEV[sev] || sev) + '</span><span class="ck-d-rule">' + esc(it.ruleId || '') + '</span>'
+      + '<div class="ck-d-head"><span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span><span class="ck-d-rule">' + esc(it.ruleId || '') + '</span>'
       + '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span><span class="ck-grow"></span><span class="ck-muted">' + esc(scopeTxt) + '</span></div>'
       + '<h2>' + esc(it.title || '未命名问题') + '</h2>'
       + (it.detail ? '<div class="ck-d-desc">' + esc(it.detail) + '</div>' : '')
@@ -1557,7 +1733,7 @@
   function checkupRightHtml() {
     var tab = CS.detailTab || 'issue';
     var tabs = [['issue', '问题详情', '']];
-    if (hasSpecCompare()) { var sc = CS.view.specCompare; tabs.push(['spec', '规范符合性', String(num(sc.fail) + num(sc.manual))]); }
+    if (hasSpecCompare()) { var sc = CS.view.specCompare; var sst = specRate(sc); tabs.push(['spec', '规范符合性', String(sst.fail + sst.manual)]); }
     tabs.push(['report', '报告预览', '']);
     if (tab === 'spec' && !hasSpecCompare()) tab = 'issue';
     var html = tabsHtml(tabs, tab);
@@ -1574,15 +1750,17 @@
       + '<iframe class="ck-frame" sandbox="" src="' + esc(artifactUrl('report.html')) + '" title="检查报告预览"></iframe></div>';
   }
   function specItemHtml(it, isManual) {
-    var st = isManual ? (it.resolved ? 'confirmed' : 'open') : specMark(it);
+    var mres = isManual && specManualResolved(it);
+    var st = isManual ? (mres ? 'confirmed' : 'open') : specMark(it);
     var sev = it.severity || 'medium';
     var html = '<details class="ck-spec-item"' + (CS.specAllOpen ? ' open' : '') + '>'
-      + '<summary>' + (isManual ? '<span class="ck-badge medium">人工</span>' : '<span class="ck-badge ' + esc(sev) + '">' + esc(SEV[sev] || sev) + '</span>')
+      + '<summary>' + (specItemIsConflict(it) ? '<span class="ck-chip danger">冲突</span>' : (isManual ? '<span class="ck-badge medium">人工</span>' : '<span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span>'))
       + '<span class="ck-si-title">' + esc(it.title || it.ruleId || '需人工核对') + '</span>'
-      + (it.resolved ? '<span class="ck-chip ok">已核对</span>' : (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : ''))
+      + (mres ? '<span class="ck-chip ok">已人工核对</span>' : (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : ''))
       + '</summary><div class="ck-spec-body">';
+    if (isManual) html += '<div class="ck-spec-block ck-muted">人工判断项不参与自动判定率；这里的标记只记录你的核对结果。</div>';
     if (it.detail) html += '<div class="ck-spec-block">' + esc(it.detail) + '</div>';
-    if (isManual && it.manualReason) html += '<div class="ck-spec-block"><h5>需人工核对原因</h5>' + esc(MANUAL_REASON[it.manualReason] || it.manualReason) + '</div>';
+    if (isManual && it.manualReason) html += '<div class="ck-spec-block"><h5>需人工核对原因</h5>' + esc(manualReasonLabel(it.manualReason)) + '</div>';
     if (it.specRef) html += '<div class="ck-spec-block"><h5>规范依据</h5>' + specRefBlockHtml(it.specRef) + '</div>';
     html += '<div class="ck-spec-block"><h5>证据</h5>' + evidenceBlockHtml(it) + '</div>';
     if (it.suggestion) html += '<div class="ck-spec-block"><h5>修复建议</h5>' + esc(it.suggestion) + '</div>';
@@ -1593,7 +1771,7 @@
   function manualListText(items) {
     return items.map(function (it, i) {
       var src = specRefLocation(it.specRef || {});
-      return (i + 1) + '. ' + (it.title || it.id || '') + '\n   ' + (it.detail || '') + '\n   原因：' + (MANUAL_REASON[it.manualReason] || it.manualReason || '需人工判断')
+      return (i + 1) + '. ' + (it.title || it.id || '') + '\n   ' + (it.detail || '') + '\n   原因：' + manualReasonLabel(it.manualReason)
         + (it.specRef && it.specRef.quote ? '\n   规范原文：' + it.specRef.quote : '') + (src ? '\n   位置：' + src : '');
     }).join('\n\n');
   }
@@ -1602,25 +1780,46 @@
     if (!sc) return '<div class="ck-empty"><b>未做规范比对</b>本次没有上传规范文件。</div>';
     var items = arr(sc.items);
     var fails = items.filter(function (it) { return it && !specItemIsManual(it) && it.status !== 'pass'; });
-    var manuals = items.filter(function (it) { return it && specItemIsManual(it); });
+    var conflicts = items.filter(specItemIsConflict);
+    var manuals = items.filter(function (it) { return it && specItemIsManual(it) && !specItemIsConflict(it); });
     var st = specRate(sc);
-    var html = '<div class="ck-detail"><div class="ck-spec-tri"><div class="t pass"><b>' + st.pass + '</b><span>符合</span></div><div class="t fail"><b>' + st.fail + '</b><span>不符合</span></div><div class="t manual"><b>' + st.manual + '</b><span>人工核对</span></div></div>'
-      + '<div class="ck-kv2"><div class="k">规范条款</div><div class="v">' + st.clauses + ' 条</div><div class="k">自动判定率</div><div class="v">' + st.rate.toFixed(1) + '%（自动判定 ' + st.auto + ' / 共 ' + st.clauses + '）</div></div>';
-    var mbr = sc.manualByReason || {}, parts = [];
-    ['subjective', 'missingData', 'parseLimited'].forEach(function (k) { if (num(mbr[k]) > 0) parts.push(MANUAL_REASON[k] + ' ' + num(mbr[k])); });
-    Object.keys(mbr).forEach(function (k) { if (['subjective', 'missingData', 'parseLimited'].indexOf(k) < 0 && num(mbr[k]) > 0) parts.push(k + ' ' + num(mbr[k])); });
-    if (parts.length) html += '<div class="ck-muted ck-mt6">人工核对原因：' + esc(parts.join(' · ')) + '</div>';
+    var clausesTxt = L(st.clauses + ' 条' + (st.conflict > 0 ? '（另冲突 ' + st.conflict + ' 条单列）' : ''),
+      st.clauses + ' clause' + (st.clauses === 1 ? '' : 's') + (st.conflict > 0 ? ' (plus ' + st.conflict + ' conflicting clause' + (st.conflict === 1 ? '' : 's') + ' listed separately)' : ''));
+    var rateTxt = L(st.rate.toFixed(1) + '%（自动判定 ' + st.auto + ' / 共 ' + st.clauses + '）', st.rate.toFixed(1) + '% (auto-judged ' + st.auto + ' / total ' + st.clauses + ')');
+    var html = '<div class="ck-detail"><div class="ck-spec-tri"><div class="t pass"><b>' + st.pass + '</b><span>' + L('符合', 'Pass') + '</span></div><div class="t fail"><b>' + st.fail + '</b><span>' + L('不符合', 'Fail') + '</span></div><div class="t manual"><b>' + st.manual + '</b><span>' + L('人工核对', 'Manual review') + '</span></div></div>'
+      + '<div class="ck-kv2"><div class="k">' + L('规范条款', 'Spec clauses') + '</div><div class="v">' + esc(clausesTxt) + '</div><div class="k">' + L('自动判定率', 'Auto-judgment rate') + '</div><div class="v">' + esc(rateTxt) + '</div></div>';
+    if (st.conflict > 0) html += '<div class="ck-muted ck-mt6">' + L('条款总数 ' + st.total + ' = 可判定 ' + st.clauses + ' + 冲突 ' + st.conflict + '（冲突条款单列，不计入三态与自动判定率，请人工确认以哪条规范为准）',
+      'Total clauses ' + st.total + ' = decidable ' + st.clauses + ' + conflicting ' + st.conflict + ' (conflicting clauses are listed separately and excluded from the three states and the auto-judgment rate; confirm which spec value wins)') + '</div>';
+    var parts = manualReasonParts(sc.manualByReason);
+    if (parts.length) html += '<div class="ck-muted ck-mt6">' + L('人工核对原因：', 'Manual review reasons: ') + esc(parts.join(' · ')) + '</div>';
+    if (manuals.length || st.manual > 0) html += '<div class="ck-muted ck-mt6">' + L('人工判断项不参与自动判定率', 'Manual items do not count toward the auto-judgment rate') + '</div>';
     html += '<div class="ck-sec"><h4>不符合明细 <span class="ck-h4-n">' + fails.length + ' 条</span><span class="ck-grow"></span>' + (fails.length ? '<button class="ck-btn xs" data-act="toggle-spec-open">' + (CS.specAllOpen ? '全部收起' : '全部展开') + '</button>' : '') + '</h4>';
     if (!fails.length) html += '<div class="ck-empty">' + (st.pass > 0 ? '自动判定 ' + st.pass + ' 条全部符合。' : '没有不符合项。') + '</div>';
     else html += fails.map(function (it) { return specItemHtml(it, false); }).join('');
     html += '</div>';
-    html += '<div class="ck-sec"><h4>人工核对清单 <span class="ck-h4-n">' + manuals.length + ' 条</span><span class="ck-grow"></span>' + (manuals.length ? '<button class="ck-btn xs" data-act="copy-manual-all">复制全部</button>' : '') + '</h4>';
+    if (conflicts.length) {
+      html += '<div class="ck-sec"><h4>' + L('冲突条款（待人工确认）', 'Conflicting clauses (manual confirmation)') + ' <span class="ck-h4-n">' + conflicts.length + L(' 条', ' items') + '</span></h4>';
+      html += '<div class="ck-alert warn ck-mb12"><div>' + L('规范中同一属性出现不同取值：冲突条款单列，不计入三态，请确认以哪条规范为准后点「确认已核对」（可随时撤销）。', 'The same property has different values in the spec. Conflicting clauses are listed separately and excluded from the three states. Confirm which spec value wins and click “Confirm reviewed” (you can undo at any time).') + '</div></div>';
+      html += '<div class="ck-manual-list">' + conflicts.map(function (it) {
+        var note = conflictNoteOf(it);
+        return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-chip danger">' + L('冲突', 'Conflict') + '</span><span class="ck-mi-title" data-no-i18n>' + esc(it.title || it.id || '') + '</span>'
+          + '<button class="ck-btn xs" data-act="copy-manual" data-id="' + esc(it.id || '') + '">' + L('复制', 'Copy') + '</button>'
+          + (specManualResolved(it) ? '<span class="ck-chip ok">' + L('已确认核对', 'Confirmed') + '</span><button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="open">' + L('撤销', 'Undo') + '</button>' : '<button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="confirmed">' + L('确认已核对', 'Confirm reviewed') + '</button>')
+          + '</div>'
+          + (note ? '<div class="ck-mi-body ck-conflict-note" data-no-i18n>' + esc(note) + '</div>' : '')
+          + (it.detail ? '<div class="ck-mi-body" data-no-i18n>' + esc(it.detail) + '</div>' : '')
+          + (it.specRef && it.specRef.quote ? '<div class="ck-mi-body"><div class="ck-quote" data-no-i18n>' + esc(it.specRef.quote) + (specRefLocation(it.specRef) ? '<span class="ck-q-src">' + L('来源：', 'Source: ') + esc(specRefLocation(it.specRef)) + '</span>' : '') + '</div></div>' : '')
+          + '</div>';
+      }).join('') + '</div></div>';
+    }
+    html += '<div class="ck-sec"><h4>' + L('人工核对清单', 'Manual review list') + ' <span class="ck-h4-n">' + manuals.length + L(' 条', ' items') + '</span><span class="ck-grow"></span>' + (manuals.length ? '<button class="ck-btn xs" data-act="copy-manual-all">' + L('复制全部', 'Copy all') + '</button>' : '') + '</h4>';
+    if (manuals.length) html += '<div class="ck-muted ck-mt6">人工判断项不参与自动判定率；核对后点「标记已核对」会记住你的判断，可随时撤销。</div>';
     if (!manuals.length) html += '<div class="ck-muted">没有需要人工核对的条款。</div>';
     else html += '<div class="ck-manual-list">' + manuals.map(function (it) {
       return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-badge medium">人工</span><span class="ck-mi-title">' + esc(it.title || it.id || '') + '</span>'
-        + (it.manualReason ? '<span class="ck-chip warn">' + esc(MANUAL_REASON[it.manualReason] || it.manualReason) + '</span>' : '')
+        + (it.manualReason ? '<span class="ck-chip warn">' + esc(manualReasonLabel(it.manualReason)) + '</span>' : '')
         + '<button class="ck-btn xs" data-act="copy-manual" data-id="' + esc(it.id || '') + '">复制</button>'
-        + (it.resolved ? '<span class="ck-chip ok">已核对</span>' : '<button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="confirmed">标记已核对</button>')
+        + (specManualResolved(it) ? '<span class="ck-chip ok">已人工核对</span><button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="open">撤销</button>' : '<button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="confirmed">标记已核对</button>')
         + '</div>'
         + (it.detail ? '<div class="ck-mi-body">' + esc(it.detail) + '</div>' : '')
         + (it.specRef ? '<div class="ck-mi-body"><div class="ck-quote">' + (it.specRef.quote ? esc(it.specRef.quote) : '<span class="ck-muted">（无原文摘录）</span>')
@@ -1650,16 +1849,16 @@
       + '<iframe class="ck-frame" sandbox="" src="' + esc(artifactUrl('design-spec.html')) + '" title="设计规范文档预览"></iframe></div>';
   }
   function tokensMissingHtml() {
-    if (CS.tokensLoading) return '<div class="ck-empty">正在读取 design-tokens.json…</div>';
-    if (CS.tokensErr) return '<div class="ck-empty"><b>Token 读取失败</b>' + esc(errText(CS.tokensErr)) + '<br><button class="ck-btn sm" data-act="tokens-reload">重试</button></div>';
-    return '<div class="ck-empty"><b>暂无设计 Token</b>当前结果没有 designTokens 数据。可查看规范文档或重新导出。</div>';
+    if (CS.tokensLoading) return '<div class="ck-empty" data-no-i18n>' + L('正在读取 design-tokens.json…', 'Loading design-tokens.json…') + '</div>';
+    if (CS.tokensErr) return '<div class="ck-empty" data-no-i18n><b>' + L('Token 读取失败', 'Failed to load tokens') + '</b>' + esc(errText(CS.tokensErr)) + '<br><button class="ck-btn sm" data-act="tokens-reload">' + L('重试', 'Retry') + '</button><div class="ck-muted ck-mt6">' + L('可从结果页点「重新导出」重新生成 design-tokens.json，或检查产物是否被清理。', 'You can click “Export again” on the result page to regenerate design-tokens.json, or check whether the output files were cleaned up.') + '</div></div>';
+    return '<div class="ck-empty"><b>' + L('暂无设计 Token', 'No design tokens yet') + '</b>' + L('当前结果没有 design-tokens.json 产物。可重新导出或重新提炼。', 'This result has no design-tokens.json output. Export again or re-run the extraction.') + '</div>';
   }
   async function loadTokens() {
     if (CS.tokens || CS.tokensLoading) return;
     CS.tokensLoading = true; CS.tokensErr = null;
-    if (CS.mode === 'spec' && CS.step === 'result') renderRight();
+    if (CS.step === 'result') renderRight();
     try {
-      var t = await capi('/api/checkup/artifact?id=' + encodeURIComponent(CS.jobId || '') + '&file=design-tokens.json');
+      var t = await capi('/api/checkup/artifact?id=' + encodeURIComponent(CS.jobId || '') + '&file=design-tokens.json&_=' + Date.now());
       if (t && typeof t === 'object') {
         if (typeof t.content === 'string') { try { t = JSON.parse(t.content); } catch (e) {} }
         else if (t.tokens && typeof t.tokens === 'object') t = t.tokens;
@@ -1667,43 +1866,51 @@
       } else throw errObj('E_BAD_JSON', 'design-tokens.json 无法解析');
     } catch (e) { CS.tokensErr = e; }
     CS.tokensLoading = false;
-    if (CS.mode === 'spec' && CS.step === 'result') renderRight();
+    if (CS.step === 'result') renderRight();
   }
   function swatch(color) { return '<span class="ck-swatch" style="background:' + esc(color || 'transparent') + '" title="' + esc(color || '') + '"></span>'; }
   function colorChip(color, label) { return '<span class="ck-color-chip">' + swatch(color) + '<span class="ck-mono">' + esc(color || '—') + '</span>' + (label ? ' <span class="ck-muted">' + esc(label) + '</span>' : '') + '</span>'; }
   function tokensHtml() {
-    var t = CS.tokens || (CS.view && CS.view.designTokens) || null;
+    var t = CS.tokens;
     if (!t) return tokensMissingHtml();
     var html = '', hasSection = false;
     var gen = t.generation || {}, src = t.source || {}, conf = t.confidence || {};
     var chips = [];
-    if (gen.draftMethod) chips.push('<span class="ck-chip brand">' + (gen.draftMethod === 'ai' ? 'AI 归纳' : '模板归纳') + '</span>');
-    if (gen.aiEnabled !== undefined) chips.push('<span class="ck-chip">' + (gen.aiEnabled ? 'AI 增强已开启' : 'AI 增强未开启') + '</span>');
+    if (gen.draftMethod) chips.push('<span class="ck-chip brand">' + (gen.draftMethod === 'ai' ? L('AI 归纳', 'AI summary') : L('模板归纳', 'Template summary')) + '</span>');
+    if (gen.aiEnabled !== undefined) chips.push('<span class="ck-chip">' + (gen.aiEnabled ? L('AI 增强已开启', 'AI enhancement on') : L('AI 增强未开启', 'AI enhancement off')) + '</span>');
     if (t.generatedAt) chips.push('<span class="ck-chip">' + esc(fmtTime(t.generatedAt)) + '</span>');
-    if (src.name) chips.push('<span class="ck-chip" title="来源文件">' + esc(src.name) + '</span>');
-    if (src.pageCount != null) chips.push('<span class="ck-chip">' + num(src.pageCount) + ' 页 · ' + num(src.widgetCount) + ' 元件</span>');
-    if (conf.overall) chips.push('<span class="ck-chip ' + (conf.overall === 'low' ? 'warn' : conf.overall === 'high' ? 'ok' : '') + '">置信度：' + esc({ high: '高', medium: '中', low: '低' }[conf.overall] || conf.overall) + '</span>');
-    html += '<div class="ck-token-meta">' + chips.join('') + '<span class="ck-grow"></span><button class="ck-btn xs" data-act="copy-tokens">复制 design-tokens.json</button></div>';
-    if (arr(t.manualReview).length) html += '<div class="ck-alert info ck-mb12"><div><b>待人工确认：</b><ul>' + arr(t.manualReview).map(function (x) { return '<li>' + esc(typeof x === 'string' ? x : JSON.stringify(x)) + '</li>'; }).join('') + '</ul></div></div>';
+    if (src.name) chips.push('<span class="ck-chip" title="' + L('来源文件', 'Source file') + '">' + esc(src.name) + '</span>');
+    if (src.pageCount != null) chips.push('<span class="ck-chip">' + (EN() ? num(src.pageCount) + ' pages · ' + num(src.widgetCount) + ' widgets' : num(src.pageCount) + ' 页 · ' + num(src.widgetCount) + ' 元件') + '</span>');
+    if (conf.overall) chips.push('<span class="ck-chip ' + (conf.overall === 'low' ? 'warn' : conf.overall === 'high' ? 'ok' : '') + '">' + L('置信度：', 'Confidence: ') + esc(EN() ? ({ high: 'high', medium: 'medium', low: 'low' }[conf.overall] || conf.overall) : ({ high: '高', medium: '中', low: '低' }[conf.overall] || conf.overall)) + '</span>');
+    html += '<div class="ck-token-meta">' + chips.join('') + '<span class="ck-grow"></span><button class="ck-btn xs" data-act="copy-tokens">' + L('复制 design-tokens.json', 'Copy design-tokens.json') + '</button></div>';
+    var _mrs = (EN() && arr(t.manualReviewEn).length) ? arr(t.manualReviewEn) : arr(t.manualReview);
+    if (_mrs.length) {
+      var locReview = function (x) {
+        var s0 = typeof x === 'string' ? x : JSON.stringify(x);
+        if (!EN()) return s0;
+        return s0.replace(/^样本不足，请人工确认：/, 'Insufficient samples — manual confirmation needed: ');
+      };
+      html += '<div class="ck-alert info ck-mb12"><div><b>' + L('待人工确认：', 'Needs manual confirmation:') + '</b><ul>' + _mrs.map(function (x) { return '<li>' + esc(EN() ? String(x) : locReview(x)) + '</li>'; }).join('') + '</ul></div></div>';
+    }
     // 颜色
     var color = t.color || {}, pal = arr(color.palette), ch = '';
     if (pal.length) {
-      ch += '<table class="ck-tbl"><thead><tr><th>色值</th><th>角色</th><th class="ck-num">使用次数</th><th class="ck-num">页面数</th><th>备注</th></tr></thead><tbody>';
+      ch += '<table class="ck-tbl"><thead><tr><th>' + L('色值', 'Color') + '</th><th>' + L('角色', 'Role') + '</th><th class="ck-num">' + L('使用次数', 'Usage count') + '</th><th class="ck-num">' + L('页面数', 'Pages') + '</th><th>' + L('备注', 'Notes') + '</th></tr></thead><tbody>';
       pal.forEach(function (p) {
         var pagesN = Array.isArray(p.pages) ? p.pages.length : (p.pages != null ? p.pages : '');
-        ch += '<tr><td>' + swatch(p.value) + '<span class="ck-mono">' + esc(p.value || '') + '</span></td><td>' + esc(p.role || '—') + '</td><td class="ck-num">' + (p.count != null ? num(p.count) : '—') + '</td><td class="ck-num">' + (pagesN !== '' ? esc(pagesN) : '—') + '</td><td>' + (p.lowSample ? '<span class="ck-chip warn">样本偏少</span>' : '') + '</td></tr>';
+        ch += '<tr><td>' + swatch(p.value) + '<span class="ck-mono">' + esc(p.value || '') + '</span></td><td>' + esc(p.role || '—') + '</td><td class="ck-num">' + (p.count != null ? num(p.count) : '—') + '</td><td class="ck-num">' + (pagesN !== '' ? esc(pagesN) : '—') + '</td><td>' + (p.lowSample ? '<span class="ck-chip warn">' + L('样本偏少', 'Small sample') + '</span>' : '') + '</td></tr>';
       });
       ch += '</tbody></table>';
     }
     var sem = color.semantic || {};
     var semKeys = Object.keys(sem);
-    if (semKeys.length) ch += '<div class="ck-subtitle">语义色</div><div class="ck-color-row">' + semKeys.map(function (k) { return colorChip(sem[k], { success: '成功', warning: '警告', danger: '危险' }[k] || k); }).join('') + '</div>';
-    [['background', '背景色'], ['text', '文字色'], ['border', '边框色']].forEach(function (pair) {
+    if (semKeys.length) ch += '<div class="ck-subtitle">' + L('语义色', 'Semantic colors') + '</div><div class="ck-color-row">' + semKeys.map(function (k) { return colorChip(sem[k], EN() ? k : ({ success: '成功', warning: '警告', danger: '危险' }[k] || k)); }).join('') + '</div>';
+    [['background', '背景色', 'Background'], ['text', '文字色', 'Text color'], ['border', '边框色', 'Border color']].forEach(function (pair) {
       var list = arr(color[pair[0]]);
       if (!list.length) return;
-      ch += '<div class="ck-subtitle">' + pair[1] + '（' + list.length + '）</div><div class="ck-color-row">' + list.slice(0, 40).map(function (c) { return colorChip(c); }).join('') + (list.length > 40 ? '<span class="ck-muted">… 共 ' + list.length + ' 个</span>' : '') + '</div>';
+      ch += '<div class="ck-subtitle">' + L(pair[1] + '（' + list.length + '）', pair[2] + ' (' + list.length + ')') + '</div><div class="ck-color-row">' + list.slice(0, 40).map(function (c) { return colorChip(c); }).join('') + (list.length > 40 ? '<span class="ck-muted">' + L('… 共 ' + list.length + ' 个', '… ' + list.length + ' total') + '</span>' : '') + '</div>';
     });
-    if (ch) { hasSection = true; html += '<div class="ck-token-sec"><h4>颜色</h4>' + ch + '</div>'; }
+    if (ch) { hasSection = true; html += '<div class="ck-token-sec"><h4>' + L('颜色', 'Color') + '</h4>' + ch + '</div>'; }
     // 字体
     var typo = t.typography || {};
     var famRaw = typo.fontFamily || t.fontFamily || t.fonts;
@@ -1711,39 +1918,39 @@
     var fams = arr(famRaw).map(function (f) { return typeof f === 'string' ? f : (f && (f.family || f.name || f.fontFamily)) || ''; }).filter(Boolean);
     var scale = arr(typo.scale), th = '';
     if (fams.length) th += '<div class="ck-color-row">' + fams.map(function (f) { return '<span class="ck-chip">' + esc(f) + '</span>'; }).join('') + '</div>';
-    if (scale.length) th += '<table class="ck-tbl ck-mt6"><thead><tr><th>角色</th><th class="ck-num">字号</th><th class="ck-num">字重</th><th class="ck-num">次数</th></tr></thead><tbody>' + scale.map(function (x) {
+    if (scale.length) th += '<table class="ck-tbl ck-mt6"><thead><tr><th>' + L('角色', 'Role') + '</th><th class="ck-num">' + L('字号', 'Size') + '</th><th class="ck-num">' + L('字重', 'Weight') + '</th><th class="ck-num">' + L('次数', 'Count') + '</th></tr></thead><tbody>' + scale.map(function (x) {
       return '<tr><td>' + esc(x.role || '—') + '</td><td class="ck-num">' + (x.fontSize != null ? esc(x.fontSize) + 'px' : '—') + '</td><td class="ck-num">' + (x.fontWeight != null ? esc(x.fontWeight) : '—') + '</td><td class="ck-num">' + (x.count != null ? num(x.count) : '—') + '</td></tr>';
     }).join('') + '</tbody></table>';
-    if (typo.lineHeight != null || typo.minFontSize != null) th += '<div class="ck-muted ck-mt6">' + (typo.lineHeight != null ? '行高 ' + esc(typo.lineHeight) + '　' : '') + (typo.minFontSize != null ? '最小字号 ' + esc(typo.minFontSize) + 'px' : '') + '</div>';
-    if (th) { hasSection = true; html += '<div class="ck-token-sec"><h4>字体</h4>' + th + '</div>'; }
+    if (typo.lineHeight != null || typo.minFontSize != null) th += '<div class="ck-muted ck-mt6">' + (typo.lineHeight != null ? L('行高 ', 'Line height ') + esc(typo.lineHeight) + '　' : '') + (typo.minFontSize != null ? L('最小字号 ', 'Min font size ') + esc(typo.minFontSize) + 'px' : '') + '</div>';
+    if (th) { hasSection = true; html += '<div class="ck-token-sec"><h4>' + L('字体', 'Fonts') + '</h4>' + th + '</div>'; }
     // 间距 / 圆角 / 阴影
     var sp = t.spacing || {}, sh = '';
-    if (sp.base != null) sh += '<span class="ck-chip">基准 ' + esc(sp.base) + '</span>';
-    if (sp.pageMargin != null) sh += '<span class="ck-chip">页边距 ' + esc(typeof sp.pageMargin === 'object' ? JSON.stringify(sp.pageMargin) : sp.pageMargin) + '</span>';
+    if (sp.base != null) sh += '<span class="ck-chip">' + L('基准 ', 'Base ') + esc(sp.base) + '</span>';
+    if (sp.pageMargin != null) sh += '<span class="ck-chip">' + L('页边距 ', 'Page margin ') + esc(typeof sp.pageMargin === 'object' ? JSON.stringify(sp.pageMargin) : sp.pageMargin) + '</span>';
     arr(sp.scale).forEach(function (v) { sh += '<span class="ck-chip ck-mono">' + esc(typeof v === 'object' ? JSON.stringify(v) : v) + '</span>'; });
-    if (sh) { hasSection = true; html += '<div class="ck-token-sec"><h4>间距</h4><div class="ck-color-row">' + sh + '</div></div>'; }
+    if (sh) { hasSection = true; html += '<div class="ck-token-sec"><h4>' + L('间距', 'Spacing') + '</h4><div class="ck-color-row">' + sh + '</div></div>'; }
     var rad = t.radius || {}, rh = '';
-    if (rad.default != null) rh += '<span class="ck-chip">默认 ' + esc(rad.default) + '</span>';
+    if (rad.default != null) rh += '<span class="ck-chip">' + L('默认 ', 'Default ') + esc(rad.default) + '</span>';
     arr(rad.scale).forEach(function (v) { rh += '<span class="ck-chip ck-mono">' + esc(typeof v === 'object' ? JSON.stringify(v) : v) + '</span>'; });
-    if (rh) { hasSection = true; html += '<div class="ck-token-sec"><h4>圆角</h4><div class="ck-color-row">' + rh + '</div></div>'; }
+    if (rh) { hasSection = true; html += '<div class="ck-token-sec"><h4>' + L('圆角', 'Corner radius') + '</h4><div class="ck-color-row">' + rh + '</div></div>'; }
     var shd = arr((t.shadow || {}).levels);
-    if (shd.length) { hasSection = true; html += '<div class="ck-token-sec"><h4>阴影</h4><div class="ck-color-row">' + shd.map(function (v) { return '<span class="ck-chip ck-mono">' + esc(typeof v === 'object' ? JSON.stringify(v) : v) + '</span>'; }).join('') + '</div></div>'; }
+    if (shd.length) { hasSection = true; html += '<div class="ck-token-sec"><h4>' + L('阴影', 'Shadows') + '</h4><div class="ck-color-row">' + shd.map(function (v) { return '<span class="ck-chip ck-mono">' + esc(typeof v === 'object' ? JSON.stringify(v) : v) + '</span>'; }).join('') + '</div></div>'; }
     // 组件
     var comps = arr(t.components);
     if (comps.length) {
       hasSection = true;
-      html += '<div class="ck-token-sec"><h4>组件</h4><table class="ck-tbl"><thead><tr><th>组件</th><th>尺寸</th><th>样式</th><th class="ck-num">样本</th></tr></thead><tbody>';
+      html += '<div class="ck-token-sec"><h4>' + L('组件', 'Components') + '</h4><table class="ck-tbl"><thead><tr><th>' + L('组件', 'Component') + '</th><th>' + L('尺寸', 'Size') + '</th><th>' + L('样式', 'Style') + '</th><th class="ck-num">' + L('样本', 'Samples') + '</th></tr></thead><tbody>';
       comps.forEach(function (c) {
         var sz = c.size || {}, stl = c.style || {};
-        var szTxt = [sz.h != null ? '高 ' + sz.h : '', sz.paddingX != null ? '内边距 ' + sz.paddingX : ''].filter(Boolean).join(' · ') || '—';
+        var szTxt = [sz.h != null ? L('高 ', 'H ') + sz.h : '', sz.paddingX != null ? L('内边距 ', 'Padding ') + sz.paddingX : ''].filter(Boolean).join(' · ') || '—';
         var stTxt = Object.keys(stl).filter(function (k) { return stl[k] != null && stl[k] !== ''; }).map(function (k) { return k + ': ' + stl[k]; }).join(' · ') || '—';
         var samples = Array.isArray(c.samples) ? c.samples.length : (c.samples != null ? c.samples : '');
-        html += '<tr><td>' + esc(c.type || '—') + (c.lowSample ? ' <span class="ck-chip warn">样本少</span>' : '') + '</td><td>' + esc(szTxt) + '</td><td class="ck-mono">' + esc(stTxt) + '</td><td class="ck-num">' + esc(samples) + '</td></tr>';
+        html += '<tr><td>' + esc(c.type || '—') + (c.lowSample ? ' <span class="ck-chip warn">' + L('样本少', 'Small sample') + '</span>' : '') + '</td><td>' + esc(szTxt) + '</td><td class="ck-mono">' + esc(stTxt) + '</td><td class="ck-num">' + esc(samples) + '</td></tr>';
       });
       html += '</tbody></table></div>';
     }
     // 布局 / 模式 / 可访问性
-    function kvBlock(title, obj, labels) {
+    function kvBlock(titleZh, titleEn, obj, labels) {
       if (!obj || typeof obj !== 'object') return '';
       var h = '';
       Object.keys(obj).forEach(function (k) {
@@ -1753,19 +1960,20 @@
       });
       if (!h) return '';
       hasSection = true;
-      return '<div class="ck-token-sec"><h4>' + esc(title) + '</h4><div class="ck-kv2">' + h + '</div></div>';
+      return '<div class="ck-token-sec"><h4>' + esc(L(titleZh, titleEn)) + '</h4><div class="ck-kv2">' + h + '</div></div>';
     }
-    html += kvBlock('布局', t.layout, { pageWidth: '页面宽', pageHeight: '页面高', nav: '导航位置', sidebarWidth: '侧栏宽', topbarHeight: '顶栏高', sidebarBg: '侧栏底色', density: '密度', cardCols: '卡片列数' });
-    html += kvBlock('模式', t.patterns, { modal: '弹窗', tabs: '标签页', collapse: '折叠面板' });
-    html += kvBlock('可访问性', t.accessibility, { minContrast: '最小对比度', minTargetSize: '最小点击区域' });
-    if (arr(conf.lowSampleSections).length) { hasSection = true; html += '<div class="ck-muted">样本偏少的章节：' + esc(arr(conf.lowSampleSections).join('、')) + '</div>'; }
+    html += kvBlock('布局', 'Layout', t.layout, { pageWidth: L('页面宽', 'Page width'), pageHeight: L('页面高', 'Page height'), nav: L('导航位置', 'Navigation position'), sidebarWidth: L('侧栏宽', 'Sidebar width'), topbarHeight: L('顶栏高', 'Top bar height'), sidebarBg: L('侧栏底色', 'Sidebar background'), density: L('密度', 'Density'), cardCols: L('卡片列数', 'Card columns') });
+    html += kvBlock('模式', 'Patterns', t.patterns, { modal: L('弹窗', 'Modal'), tabs: L('标签页', 'Tabs'), collapse: L('折叠面板', 'Collapsible panels') });
+    html += kvBlock('可访问性', 'Accessibility', t.accessibility, { minContrast: L('最小对比度', 'Min contrast'), minTargetSize: L('最小点击区域', 'Min target size') });
+    if (arr(conf.lowSampleSections).length) { hasSection = true; html += '<div class="ck-muted">' + L('样本偏少的章节：', 'Sections with small samples: ') + esc(arr(conf.lowSampleSections).join(L('、', ', '))) + '</div>'; }
     if (!hasSection) html += '<pre class="ck-pre">' + esc(JSON.stringify(t, null, 2)) + '</pre>';
-    return html;
+    if (EN()) html += '<div class="ck-muted ck-mt6" style="margin-top:10px">Token values, role names and notes above are content generated from the source prototype and stay in Simplified Chinese.</div>';
+    return '<div class="ck-tokens" data-no-i18n>' + html + '</div>';
   }
   function rawTokensHtml() {
-    var t = CS.tokens || (CS.view && CS.view.designTokens) || null;
+    var t = CS.tokens;
     if (!t) return tokensMissingHtml();
-    return '<div class="ck-frame-wrap"><div class="ck-frame-bar"><button class="ck-btn sm" data-act="copy-tokens">复制 JSON</button><span class="ck-muted">design-tokens.json</span></div><pre class="ck-pre">' + esc(JSON.stringify(t, null, 2)) + '</pre></div>';
+    return '<div class="ck-frame-wrap" data-no-i18n><div class="ck-frame-bar"><button class="ck-btn sm" data-act="copy-tokens">' + L('复制 JSON', 'Copy JSON') + '</button><span class="ck-muted">design-tokens.json</span></div><pre class="ck-pre">' + esc(JSON.stringify(t, null, 2)) + '</pre></div>';
   }
 
   // ---------- 交互操作 ----------
@@ -1781,11 +1989,7 @@
     var r = document.getElementById('ckRight');
     var htmlFn = CS.mode === 'spec' ? specRightHtml : checkupRightHtml;
     if (r) { r.innerHTML = htmlFn(); bindEvidence(); }
-    if (CS.mode === 'spec' && (CS.docTab === 'tokens' || CS.docTab === 'raw') && !CS.tokens && !CS.tokensLoading && !CS.tokensErr) {
-      var t = CS.view && CS.view.designTokens;
-      if (t) { CS.tokens = t; r.innerHTML = htmlFn(); bindEvidence(); }
-      else setTimeout(loadTokens, 0);
-    }
+    if ((CS.docTab === 'tokens' || CS.docTab === 'raw') && !CS.tokens && !CS.tokensLoading && !CS.tokensErr) setTimeout(loadTokens, 0);
   }
   function selectIssue(id) {
     if (!id) return;
@@ -1810,8 +2014,8 @@
       var l = document.getElementById('ckList'); if (l) l.innerHTML = listHtml();
       var c = document.getElementById('ckListCount'); if (c) c.textContent = listCountText();
       renderRight();
-      toast('标注已保存：' + (STATUS[status] || status));
-    } catch (e) { toast('标注失败：' + errText(e), true); }
+      toast('标注已保存：' + (STATUS[status] || status) + '。可随时再点一次取消标注。');
+    } catch (e) { toast('标注失败：' + errText(e) + '。请稍后重试。', true); }
     CS.busy = false;
   }
   function copyText(text, okMsg) {
@@ -1822,16 +2026,16 @@
         document.body.appendChild(ta); ta.select();
         var ok = document.execCommand('copy');
         document.body.removeChild(ta);
-        toast(ok ? (okMsg || '已复制') : '复制失败，请手动选择文本复制', !ok);
-      } catch (e) { toast('复制失败：' + ((e && e.message) || e), true); }
+        toast(ok ? (okMsg || '已复制。') : '复制失败，请手动选择文本复制。', !ok);
+      } catch (e) { toast('复制失败：' + ((e && e.message) || e) + '。请手动选择文本复制。', true); }
     }
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast(okMsg || '已复制'); }, fallback);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast(okMsg || '已复制。'); }, fallback);
     else fallback();
   }
   function copyTokens() {
-    var t = CS.tokens || (CS.view && CS.view.designTokens);
-    if (!t) { toast('Token 数据尚未加载', true); return; }
-    copyText(JSON.stringify(t, null, 2), '已复制 design-tokens.json');
+    var t = CS.tokens;
+    if (!t) { toast(L('Token 数据尚未加载，请稍等或点「重试」。', 'Tokens are not loaded yet. Please wait or click “Retry”.'), true); loadTokens(); return; }
+    copyText(JSON.stringify(t, null, 2), L('已复制 design-tokens.json。', 'Copied design-tokens.json.'));
   }
   async function openExternal(target, file, id) {
     var jid = id || CS.jobId;
@@ -1839,20 +2043,24 @@
     var body = { id: jid, target: target };
     if (file) body.file = file;
     try { await capi('/api/checkup/open', { method: 'POST', body: body }); }
-    catch (e) { toast('无法打开：' + errText(e), true); }
+    catch (e) {
+      var who = target === 'dir' ? L('目录', 'folder') : (target === 'spec' ? L('规范文档', 'spec document') : L('报告', 'report'));
+      toast(L('打不开' + who + '：', 'Cannot open the ' + who + ': ') + errText(e), true);
+    }
   }
   async function deleteCurrent() {
     if (!CS.jobId) return;
     if (!window.confirm('删除当前体检记录及其产物文件？此操作不可恢复。')) return;
     try {
       await capi('/api/checkup/history/delete', { method: 'POST', body: { id: CS.jobId } });
-      toast('已删除');
+      toast('已删除。');
       CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; CS.dirName = ''; CS.activeIssueId = null;
+      try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
       CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
       render();
       if (CS.history.open) loadHistory(CS.history.page || 1);
       notifyHistoryChanged();
-    } catch (e) { toast('删除失败：' + errText(e), true); }
+    } catch (e) { toast('删除失败：' + errText(e) + '。请稍后重试。', true); }
   }
   function switchMode(mode) {
     if ((mode !== 'checkup' && mode !== 'spec') || mode === CS.mode || CS.step === 'running') return;
@@ -1860,6 +2068,7 @@
       if (!window.confirm('切换模式将返回准备步骤；当前结果仍保存在历史记录中，可从历史打开。')) return;
     }
     stopPolling();
+    try { localStorage.setItem('cyrh.ckmode.v1', mode); localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
     CS.mode = mode; CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.busy = false;
     CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; CS.dirName = ''; CS.activeIssueId = null; CS.running = null;
     CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false; CS.exportUi = null; CS.cancelRequested = false;
@@ -1979,8 +2188,8 @@
   }
   async function openHistoryItem(id, mode) {
     if (!id) return false;
-    if (CS.busy) { toast('正在处理，请稍后再试'); return false; }
-    if (CS.step === 'running') { toast('体检正在运行，等完成后再打开其他记录', true); return false; }
+    if (CS.busy) { toast('正在处理，请稍后再试。'); return false; }
+    if (CS.step === 'running') { toast('体检正在运行，等完成后再打开其他记录。', true); return false; }
     CS.busy = true;
     try {
       var r = await capi('/api/checkup/result?id=' + encodeURIComponent(id));
@@ -1991,8 +2200,8 @@
       CS.busy = false;
       return true;
     } catch (e) {
-      if (e.status === 404 || e.code === 'E_NOT_FOUND') toast('任务产物已不在，可能被清理', true);
-      else toast('打开失败：' + errText(e), true);
+      if (e.status === 404 || e.code === 'E_NOT_FOUND') toast('任务产物已不在，可能被清理。可重新体检一次。', true);
+      else toast('打开失败：' + errText(e) + '。请稍后重试。', true);
       CS.busy = false;
       return false;
     }
@@ -2002,7 +2211,7 @@
     if (!window.confirm('删除这条体检记录及其产物文件？此操作不可恢复。')) return;
     try {
       await capi('/api/checkup/history/delete', { method: 'POST', body: { id: id } });
-      toast('已删除');
+      toast('已删除。');
       if (CS.jobId === id) {
         CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; CS.dirName = ''; CS.activeIssueId = null;
         CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
@@ -2011,7 +2220,7 @@
       }
       loadHistory(CS.history.page || 1);
       notifyHistoryChanged();
-    } catch (e) { toast('删除失败：' + errText(e), true); }
+    } catch (e) { toast('删除失败：' + errText(e) + '。请稍后重试。', true); }
   }
 
   // ---------- 导出弹层 ----------
@@ -2045,44 +2254,44 @@
     var e = CS.exportUi;
     if (!e) return '';
     var isSpec = CS.mode === 'spec';
-    var title = '重新导出', body = '';
+    var title = L('重新导出', 'Export again'), body = '';
     if (e.busy) {
       var labels = ['HTML']; if (e.formats.docx) labels.push('Word'); if (e.formats.pdf) labels.push('PDF');
-      body = '<div class="ck-modal-p">正在生成所选格式（' + esc(labels.join(' / ')) + (isSpec && e.specDoc ? '，并重新生成规范文档 Word / PDF' : '') + '）…'
-        + '<br><span class="ck-muted">PDF 可能需要十几秒；生成过程中请保持应用运行。</span></div>'
-        + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export" disabled>关闭</button></div>';
+      body = '<div class="ck-modal-p">' + L('正在生成所选格式（', 'Generating the selected formats (') + esc(labels.join(' / ')) + ((isSpec && e.specDoc) ? L('，并重新生成规范文档 Word / PDF', ', and regenerating the spec document in Word / PDF') : '') + L('）…', ')…')
+        + '<br><span class="ck-muted">' + L('PDF 可能需要十几秒；生成过程中请保持应用运行。', 'PDF may take a dozen seconds; keep the app running while generating.') + '</span></div>'
+        + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export" disabled>' + L('关闭', 'Close') + '</button></div>';
     } else if (e.result) {
       var r = e.result, files = r.files || {};
-      var names = { html: 'HTML 报告', docx: 'Word 报告', pdf: 'PDF 报告', specHtml: '规范文档 HTML', specDocx: '规范文档 Word', specPdf: '规范文档 PDF' };
+      var names = { html: L('HTML 报告', 'HTML report'), docx: L('Word 报告', 'Word report'), pdf: L('PDF 报告', 'PDF report'), specHtml: L('规范文档 HTML', 'Spec document HTML'), specDocx: L('规范文档 Word', 'Spec document Word'), specPdf: L('规范文档 PDF', 'Spec document PDF') };
       var done = Object.keys(files).filter(function (k) { return files[k]; });
-      body = '<div class="ck-alert ok"><div>导出完成' + (r.durationMs != null ? '（用时 ' + esc(fmtElapsed(r.durationMs)) + '）' : '') + '</div></div>';
+      body = '<div class="ck-alert ok"><div>' + L('导出完成', 'Export complete') + (r.durationMs != null ? L('（用时 ', ' (took ') + esc(fmtElapsed(r.durationMs)) + L('）', ')') : '') + '</div></div>';
       if (done.length) body += '<div class="ck-kv2">' + done.map(function (k) { return '<div class="k">' + esc(names[k] || k) + '</div><div class="v ck-mono">' + esc(files[k]) + '</div>'; }).join('') + '</div>';
-      if (arr(r.warnings).length) body += '<div class="ck-alert warn"><div><b>部分格式未生成：</b><ul>' + arr(r.warnings).map(function (w) { return '<li>' + esc(exportWarnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
-      body += '<div class="ck-modal-ft"><button class="ck-btn" data-act="open-external" data-target="dir">打开目录</button>'
-        + '<button class="ck-btn" data-act="open-external" data-target="' + (isSpec ? 'spec' : 'report') + '">打开' + (isSpec ? '规范文档' : '报告') + '</button>'
-        + '<button class="ck-btn pri" data-act="close-export">完成</button></div>';
+      if (arr(r.warnings).length) body += '<div class="ck-alert warn"><div><b>' + L('部分格式未生成：', 'Some formats were not generated:') + '</b><ul>' + arr(r.warnings).map(function (w) { return '<li>' + esc(exportWarnText(w)) + '</li>'; }).join('') + '</ul></div></div>';
+      body += '<div class="ck-modal-ft"><button class="ck-btn" data-act="open-external" data-target="dir">' + L('打开目录', 'Open folder') + '</button>'
+        + '<button class="ck-btn" data-act="open-external" data-target="' + (isSpec ? 'spec' : 'report') + '">' + L('打开', 'Open ') + L(isSpec ? '规范文档' : '报告', isSpec ? 'spec document' : 'report') + '</button>'
+        + '<button class="ck-btn pri" data-act="close-export">' + L('完成', 'Done') + '</button></div>';
     } else if (e.error) {
-      body = errorAlertHtml(e.error) + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export">关闭</button><button class="ck-btn pri" data-act="do-export">重试</button></div>';
+      body = errorAlertHtml(e.error) + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export">' + L('关闭', 'Close') + '</button><button class="ck-btn pri" data-act="do-export">' + L('重试', 'Retry') + '</button></div>';
     } else {
-      var outLabel = isSpec ? '文档' : '报告';
-      body = '<div class="ck-modal-p">不重跑检查，按当前标注状态重新生成' + (isSpec ? '产物' : '报告') + '。HTML ' + outLabel + '始终生成。</div>'
+      var outLabel = L(isSpec ? '文档' : '报告', isSpec ? 'document' : 'report');
+      body = '<div class="ck-modal-p">' + L('不重跑检查，按当前标注状态重新生成' + (isSpec ? '产物' : '报告') + '。HTML ' + outLabel + '始终生成。', 'Does not re-run the check; regenerates the ' + outLabel + ' using the current annotation status. The HTML ' + outLabel + ' is always generated.') + '</div>'
         + '<div class="ck-checks">'
-        + '<label class="ck-check disabled" title="固定生成"><input type="checkbox" checked disabled>HTML ' + outLabel + '（固定）</label>'
-        + '<label class="ck-check"><input type="checkbox" id="ckExDocx"' + (e.formats.docx ? ' checked' : '') + '>Word ' + outLabel + '</label>'
+        + '<label class="ck-check disabled" title="' + L('固定生成', 'Always generated') + '"><input type="checkbox" checked disabled>' + L('HTML ' + outLabel + '（固定）', 'HTML ' + outLabel + ' (always generated)') + '</label>'
+        + '<label class="ck-check"><input type="checkbox" id="ckExDocx"' + (e.formats.docx ? ' checked' : '') + '>' + L('Word ' + outLabel, 'Word ' + outLabel) + '</label>'
         + '<label class="ck-check"><input type="checkbox" id="ckExPdf"' + (e.formats.pdf ? ' checked' : '') + '>PDF ' + outLabel + '</label></div>'
-        + (isSpec ? '<label class="ck-check" style="align-self:flex-start"><input type="checkbox" id="ckExSpecDoc"' + (e.specDoc ? ' checked' : '') + '>同时重新生成规范文档 Word / PDF</label>' : '')
-        + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export">取消</button><button class="ck-btn pri" data-act="do-export">开始导出</button></div>';
+        + (isSpec ? '<label class="ck-check" style="align-self:flex-start"><input type="checkbox" id="ckExSpecDoc"' + (e.specDoc ? ' checked' : '') + '>' + L('同时重新生成规范文档 Word / PDF', 'Also regenerate the spec document in Word / PDF') + '</label>' : '')
+        + '<div class="ck-modal-ft"><button class="ck-btn" data-act="close-export">' + L('取消', 'Cancel') + '</button><button class="ck-btn pri" data-act="do-export">' + L('开始导出', 'Start export') + '</button></div>';
     }
-    return '<div class="ck-modal-mask" data-act="export-mask"><div class="ck-modal" role="dialog" aria-label="重新导出"><h3>' + esc(title) + '</h3>' + body + '</div></div>';
+    return '<div class="ck-modal-mask" data-act="export-mask"><div class="ck-modal" role="dialog" aria-label="' + esc(title) + '" data-no-i18n><h3>' + esc(title) + '</h3>' + body + '</div></div>';
   }
   function exportDoneText(r) {
     var files = (r && r.files) || {}, out = [];
     if (files.html) out.push('HTML');
     if (files.docx) out.push('Word');
     if (files.pdf) out.push('PDF');
-    if (files.specHtml || files.specDocx || files.specPdf) out.push('规范文档');
-    var s = '已生成 ' + (out.join('、') || '文件');
-    if (arr(r && r.warnings).length) s += '；部分格式未完成';
+    if (files.specHtml || files.specDocx || files.specPdf) out.push(L('规范文档', 'spec document'));
+    var s = L('已生成 ', 'Generated ') + (out.join(L('、', ', ')) || L('文件', 'files')) + L('。可点「打开目录」查看或发送。', '. Click “Open folder” to view or share them.');
+    if (arr(r && r.warnings).length) s += L('部分格式未完成，原因见弹窗说明。', ' Some formats were not generated; see the dialog for details.');
     return s;
   }
   async function doExport() {
@@ -2119,7 +2328,7 @@
     if (!act) {
       var row = ev.target.closest ? ev.target.closest('.ck-issue[data-issue]') : null;
       if (row && CS.step === 'result' && CS.mode === 'checkup') { selectIssue(row.dataset.issue); return; }
-      var z = ev.target.closest ? ev.target.closest('.ck-drop') : null;
+      var z = ev.target.closest ? ev.target.closest('.ck-drop, .ck-file[data-drop]') : null;
       if (z && CS.step === 'prepare' && !CS.busy) pickForZone(z.dataset.drop);
       return;
     }
@@ -2140,6 +2349,7 @@
       case 'pick-spec-file': openPicker('#ckSpecFile'); break;
       case 'retry-proto': retryProto(); break;
       case 'retry-spec': retrySpec(); break;
+      case 'retry-spec-parse': retrySpecParse(); break;
       case 'remove-proto': clearProto(); break;
       case 'remove-spec': clearSpec(); break;
       case 'start-check': validateAndPreview(); break;
@@ -2154,6 +2364,7 @@
       case 'do-export': doExport(); break;
       case 'open-external': openExternal(actEl.dataset.target, actEl.dataset.file || null, actEl.dataset.id || null); break;
       case 'tab': setTab(actEl.dataset.tab); break;
+      case 'tab-spec': if (CS.mode === 'checkup' && hasSpecCompare()) setTab('spec'); else if (hasSpecCompare()) { CS.mode = 'checkup'; render(); setTab('spec'); } else toast('本次未上传规范，没有规范比对结果。', false); break;
       case 'toggle-group': CS.collapsedGroups[actEl.dataset.key] = !CS.collapsedGroups[actEl.dataset.key]; var gl = document.getElementById('ckList'); if (gl) gl.innerHTML = listHtml(); break;
       case 'filter-cat': var cat = actEl.dataset.cat || ''; CS.filters.category = CS.filters.category === cat ? '' : cat; var fc = document.getElementById('ckFilterCat'); if (fc) fc.value = CS.filters.category; refreshListRight(); break;
       case 'clear-filters':
@@ -2164,6 +2375,13 @@
       case 'copy-manual-all': var msAll = arr(CS.view && CS.view.specCompare && CS.view.specCompare.items).filter(specItemIsManual); copyText(manualListText(msAll), '已复制人工核对清单'); break;
       case 'copy-manual': var mi = null; arr(CS.view && CS.view.specCompare && CS.view.specCompare.items).forEach(function (x) { if (x && x.id === actEl.dataset.id) mi = x; }); if (mi) copyText(manualListText([mi]), '已复制该条款'); break;
       case 'tokens-reload': CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false; loadTokens(); break;
+      case 'open-sysset':
+        if (typeof window.openSystemSettings === 'function') { window.openSystemSettings(); break; }
+        fetch('/api/open-system-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { toast((j && j.ok === false) ? ((j.error || '打不开系统设置') + '，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」') : '已打开系统设置。', !!(j && j.ok === false)); })
+          .catch(function () { toast('打不开系统设置，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」', true); });
+        break;
       case 'copy-tokens': copyTokens(); break;
     }
   }
@@ -2230,7 +2448,39 @@
     closePanel: closePanel,
     openItem: openHistoryItem,
     isRunning: isRunning,
+    pollOnce: function () { if (CS.step === 'running') { try { if (!CS.pollStopped) return; startPolling(); } catch (e) {} } },
+    forget: function (id) {
+      if (!id) return;
+      try {
+        var h = CS.history;
+        if (h && Array.isArray(h.items)) {
+          h.items = h.items.filter(function (it) { return String(it.id) !== String(id); });
+          if (h.total > 0) h.total = Math.max(0, h.total - 1);
+        }
+        if (CS.jobId === id) { CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; }
+      } catch (e) {}
+    },
     getMode: function () { return CS.mode; }
+    ,
+    getRunning: function () {
+      try {
+        if (!isRunning()) return null;
+        var r = CS.running || {};
+        var list = arr(r.stages);
+        var cur = list.filter(function (s) { return s.status === 'current'; })[0];
+        var done = list.filter(function (s) { return s.status === 'done'; }).length;
+        var title = (CS.mode === 'spec'
+          ? ((CS.spec && CS.spec.fileName) || (CS.proto && CS.proto.fileName))
+          : ((CS.proto && CS.proto.fileName) || (CS.spec && CS.spec.fileName))) || '';
+        return {
+          id: CS.jobId, mode: CS.mode,
+          title: title || (CS.mode === 'spec' ? T('提炼设计规范') : T('原型文件')),
+          stage: cur ? T(cur.label || cur.key || '') : '',
+          detail: r.canceling ? T('正在取消…') : '',
+          elapsedMs: r.elapsedMs || 0, done: done, total: list.length
+        };
+      } catch (e) { return null; }
+    }
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

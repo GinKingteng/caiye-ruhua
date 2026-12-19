@@ -567,6 +567,29 @@ async function extractInBrowserDom() {
     // 同一行（y 中心差 <= 0.55 倍字号，且各自 x 相邻）用空格连接，真的换行才保留 \n。
     // 这样 flex 容器不会再因为 innerText 插入的假换行把图标和文字拆成两行。
     // 返回 { text, rows, iconOnly }：rows = 视觉行数；iconOnly = 整块只有一个图标（该转图片）
+    // 有序列表序号：<ol><li> 的 CSS 列表序号不在 textContent / innerText 里，导入后会整个丢掉。
+    // 每个 OL 的 LI 首次生成文字时补上「N. 」前缀（支持 start / value 属性），同一 LI 只补一次。
+    const liNumbered = new WeakSet();
+    const listPrefixOf = el => {
+      let li = el && el.tagName === 'LI' ? el : (el && el.closest ? el.closest('li') : null);
+      if (!li) return '';
+      const parent = li.parentElement;
+      if (!parent || parent.tagName !== 'OL') return '';
+      if (liNumbered.has(li)) return '';
+      liNumbered.add(li);
+      let n = 1;
+      const start = parseInt(parent.getAttribute('start'), 10);
+      if (Number.isFinite(start)) n = start;
+      const ownValue = parseInt(li.getAttribute('value'), 10);
+      if (Number.isFinite(ownValue)) n = ownValue;
+      else {
+        for (const sib of parent.children) {
+          if (sib === li) break;
+          if (sib.tagName === 'LI') n += 1;
+        }
+      }
+      return `${n}. `;
+    };
     const labelText = (el, fontSize, cs) => {
       const fallback = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
       const pieces = textPieces(el);
@@ -1724,7 +1747,8 @@ async function extractInBrowserDom() {
       }
       if (onlyInlineChildren(el)) {
         const lt = labelText(el, fontSize, cs);
-        const txt = lt.text;
+        const _prefix = lt.text ? listPrefixOf(el) : '';
+        const txt = _prefix ? _prefix + lt.text : lt.text;
         if (txt && !el.closest('label[for]')) {
           // 「☑ 站内消息」这类用字符画出来的复选框：不转成文字，转成原生复选框，
           // 否则文字按宽度重排会错位（系统设置页踩过）

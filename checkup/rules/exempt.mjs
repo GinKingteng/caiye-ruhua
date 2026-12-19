@@ -98,7 +98,9 @@ export function isIconSemantic(node) {
 export function isInputScrollable(node) {
   if (!node) return false;
   if (['textarea', 'input', 'input-text', 'input-password', 'richText'].includes(node.type)) return true;
-  return node.meta?.scrollable === true || node.style?.overflow === 'auto' || node.style?.overflow === 'scroll';
+  if (node.meta?.scrollable === true) return true;
+  const st = node.style || {};
+  return [st.overflow, st.overflowX, st.overflowY].some(v => /auto|scroll/i.test(String(v || '')));
 }
 
 /** 单元格：WD-02 / WD-01 对表格内 cell 豁免 */

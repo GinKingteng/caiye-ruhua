@@ -35,6 +35,19 @@ const LOW_SAMPLE_NOTES = {
   accessibility: '样本不足，请人工确认：文本节点少于 5 个，字号与对比度基线无法代表全站',
 };
 
+// 英文界面用：结构化给每条待人工确认项，避免前端对中文前缀做字符串替换导致中英混排
+const LOW_SAMPLE_NOTES_EN = {
+  color: 'Low sample: some colors appear fewer than 2 times (primary/surface/semantic) and cannot be classified reliably — please confirm manually',
+  typography: 'Low sample: some font-size buckets appear fewer than 2 times',
+  spacing: 'Low sample: fewer than 5 spacing values',
+  radius: 'Low sample: fewer than 2 radius values',
+  shadow: 'Low sample: fewer than 2 shadow values',
+  components: 'Low sample: some component types appear fewer than 2 times',
+  layout: 'Low sample: not enough layout samples (sidebar/top bar/controls/cards) to decide',
+  patterns: 'Low sample: no modal/tab/collapse interaction patterns found',
+  accessibility: 'Low sample: fewer than 5 text nodes; type and contrast baselines cannot represent the whole site',
+};
+
 const byValueAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const round2 = n => Math.round(n * 100) / 100;
 
@@ -381,6 +394,9 @@ export function extractDesignTokens(ir, opts = {}) {
     accessibility,
     confidence: { overall, lowSampleSections },
     manualReview: lowSampleSections.map(s => LOW_SAMPLE_NOTES[s]),
+    // 英文界面可直接取这两个字段，避免前端对中文前缀做替换（SP-036）
+    manualReviewEn: lowSampleSections.map(s => LOW_SAMPLE_NOTES_EN[s] || LOW_SAMPLE_NOTES[s]),
+    manualReviewItems: lowSampleSections.map(s => ({ section: s, text: LOW_SAMPLE_NOTES[s], textEn: LOW_SAMPLE_NOTES_EN[s] || LOW_SAMPLE_NOTES[s] })),
   };
   return tokens;
 }

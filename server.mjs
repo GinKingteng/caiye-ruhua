@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '0.9.0-beta.26';
+const APP_VERSION = '0.9.0-beta.27';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -470,7 +470,9 @@ function send(res, code, body, type = 'application/json; charset=utf-8') {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let buf = '';
-    req.on('data', c => { buf += c; if (buf.length > 8 * 1024 * 1024) { const e = new Error('请求太大（上限 8 MB）'); e.status = 413; reject(e); } });
+    // 字符长度上限放宽到 16M：8MB HTML 以 base64 放进 JSON（约 10.7M 字符）也要能进来，
+    // 真正的 8MB 上限由各入口按原始字节单独校验（见 /api/import-html），保证「8MB 文件能传、超 8MB 才拒」。
+    req.on('data', c => { buf += c; if (buf.length > 16 * 1024 * 1024) { const e = new Error('请求太大（上限 8 MB）'); e.status = 413; reject(e); } });
     req.on('end', () => { try { resolve(buf ? JSON.parse(buf) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -824,6 +826,166 @@ function flattenRootGroups(outDir) {
   }
 }
 
+/* ---------- 后端通用：错误人话化 / 输入探测 ---------- */
+// 把 Node/系统/Python 的原始英文错误转成用户能照做的中文提示；不要把路径/堆栈抛给用户。
+function humanizeError(e, fallback) {
+  const code = e && e.code ? String(e.code) : '';
+  const raw = String((e && e.message) || e || '');
+  const mk = (c, error, hint) => ({ code: c, error, hint: hint || '' });
+  // AI 接口错误：先按语义归类，避免「原始响应」里的英文 error 字段让下面的通用回退吞掉人话。
+  if (code === 'E_AI_NO_KEY' || /还没(?:配置|填) ?API Key|没有配置 ?API Key/.test(raw)) {
+    return mk('E_AI_NO_KEY', '还没配置 AI 密钥。请到右上角「设置」里填写 API Key 后再点一次。', '也可以先在设置里关闭 AI，用离线规则模式转换。');
+  }
+  if (code === 'E_AI_AUTH' || /\b401\b|\b403\b|拒绝了这把 Key|密钥不对|没有权限/.test(raw)) {
+    return mk('E_AI_AUTH', 'AI 服务连上了，但密钥不对或没有权限。请到右上角「设置」里重新填写 API Key（或换一个模型）后再试。', '原始响应已省略；如果密钥刚更新，请确认没有多复制空格。');
+  }
+  if (code === 'E_AI_QUOTA' || /\b402\b|余额不足|额度用完|quota|insufficient/i.test(raw)) {
+    return mk('E_AI_QUOTA', 'AI 账户余额不足或额度已用完。请到 AI 服务商后台充值或换一个可用的 API Key。', '');
+  }
+  if (code === 'E_AI_CONN' || /连接 ?AI ?服务失败|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|socket hang up/i.test(raw)) {
+    return mk('E_AI_CONN', '连接 AI 服务失败。请检查网络，或到「设置」里确认 AI 服务地址与密钥是否填写正确。', '');
+  }
+  if (code === 'E_HTML_EXTRACT_EMPTY') {
+    return mk('E_NO_CONTENT', '页面没有可提取内容：页面可能是空的，或内容全在脚本里动态生成、整页套在 iframe 里。换一个已经渲染出内容的页面再试。', '');
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || /\b(EACCES|EPERM|EROFS)\b|permission denied/i.test(raw)) {
+    return mk('E_OUT_READONLY', '产物目录没有写入权限，写不了文件。请到「设置 → 产物」换一个有写入权限的目录，或在系统设置里给本应用开启「文件与文件夹」访问权限后重试。', '也可点「打开系统设置」直接跳到权限页。');
+  }
+  if (code === 'ENOSPC' || /\bENOSPC\b|no space left/i.test(raw)) {
+    return mk('E_DISK_FULL', '磁盘空间不足，产物写不进去。请清理磁盘空间，或到「设置 → 产物」换一个磁盘后重试。', '清理磁盘后点「重转一次」即可。');
+  }
+  if (code === 'E_SOURCE_IO' || /\bE_SOURCE_IO\b/i.test(raw)) {
+    return mk('E_SOURCE_IO', '读源文件时出错了（文件可能被占用、已删除或没有读权限）。确认文件还能正常打开后重新拖一次。', '可先把文件复制到本地磁盘再试。');
+  }
+  if (code === 'ENOENT' || /\bENOENT\b|no such file/i.test(raw)) {
+    return mk('E_NOT_FOUND', '需要的文件不在了（可能被移动或删除）。重新拖一次文件，或点「重转一次」重试。', '');
+  }
+  if (code === 'EISDIR') return mk('E_IS_DIR', '给的是个文件夹，不是网页文件。请拖单个 HTML 文件，或把整个文件夹打包成 zip 上来。', '');
+  if (code === 'EMFILE' || code === 'ENFILE') return mk('E_TOO_MANY_FILES', '系统同时打开的文件太多，稍等几秒再点「重转一次」。', '');
+  // 已经是中文人话（且没有英文技术痕迹）就原样保留
+  // 中文人话保留：技术痕迹只匹配首字母大写的错误类名与明确错误码，避免 JSON 里的 "error" 字段误判。
+  if (/[\u4e00-\u9fff]/.test(raw) && !/(?:\b(?:TypeError|SyntaxError|ReferenceError|RangeError|Error:|Traceback|EACCES|ENOSPC|ENOENT|E_SOURCE_IO|E_ZIP)\b|at\s+\S+\s*\(|\/Users\/|\/tmp\/)/.test(raw)) {
+    // 去掉附带的原始响应（可能含英文 JSON），保留人话主体
+    const clean = raw.replace(/\s*原始响应：[\s\S]*$/, '');
+    return mk(code || 'E_FAILED', clean.replace(/^HTML 转换失败：/, ''), (e && e.hint) || '');
+  }
+  return mk(code || 'E_FAILED', fallback || '转换没成功。点「重转一次」再试一次；还不行就换一个网页，或重启应用后再试。', '');
+}
+function errorPayload(e, fallback) {
+  const h = humanizeError(e, fallback);
+  return { ok: false, code: h.code, error: h.error, ...(h.hint ? { hint: h.hint } : {}) };
+}
+
+// 原生表单控件（input/combobox/checkbox/radio）在 Axure 11 格式里不支持，必须走 9。
+const NATIVE_FORM_NODE_TYPES = new Set(['input', 'combobox', 'checkbox', 'radio']);
+function specHasNativeFormControls(specPath) {
+  try {
+    const raw = readFileSync(specPath, 'utf8');
+    let found = false;
+    const walk = (o) => {
+      if (found || !o || typeof o !== 'object') return;
+      if (Array.isArray(o)) { for (const x of o) walk(x); return; }
+      // proto spec 里的节点字段是 kind（不同版本也有 type），两处都要认，否则表单页永远检测不到降级
+      if ((typeof o.type === 'string' && NATIVE_FORM_NODE_TYPES.has(o.type)) ||
+          (typeof o.kind === 'string' && NATIVE_FORM_NODE_TYPES.has(o.kind))) { found = true; return; }
+      for (const v of Object.values(o)) walk(v);
+    };
+    try {
+      // .rp1 是行式 DSL：节点类型在行首（可带缩进），不是 JSON。
+      if (/^\s*(?:input|combobox|checkbox|radio)\b/m.test(raw)) return true;
+      walk(JSON.parse(raw));
+    } catch { found = /"(?:type|kind)"\s*:\s*"(?:input|combobox|checkbox|radio)"|^\s*(?:input|combobox|checkbox|radio)\b/m.test(raw); }
+    return found;
+  } catch { return false; }
+}
+
+// 页面标题是否有意义：纯标点/符号/空白/纯数字不算，回退到 h1 或默认名。
+function isMeaningfulTitle(t) {
+  const s = String(t || '').trim();
+  if (!s || s.length > 80) return false;
+  const core = s.replace(/[\s!-\/:-@\[-`{-~！-～、。，；：？…—·「」『』（）【】《》〈〉“”‘’]/g, '');
+  return /\p{L}/u.test(core);
+}
+function sanitizeTitle(title, html) {
+  if (isMeaningfulTitle(title)) return String(title).trim();
+  const h1 = String(html || '').match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  if (h1) {
+    const txt = h1[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+    if (isMeaningfulTitle(txt)) return txt.slice(0, 40);
+  }
+  return '导入的页面';
+}
+
+// 移动端页面探测：meta viewport 设备宽 / 页面主体固定窄宽（≤480px，如 375×812 手机稿）。
+function detectMobileViewport(html) {
+  const s = String(html || '');
+  const meta = s.match(/<meta[^>]+name\s*=\s*["']?viewport["']?[^>]*>/i);
+  if (meta) {
+    const wm = meta[0].match(/width\s*=\s*(\d+)/i);
+    if (wm && Number(wm[1]) >= 240 && Number(wm[1]) <= 600) return { width: Number(wm[1]), height: 812, dpr: 2, mobile: true };
+    if (/width\s*=\s*device-width/i.test(meta[0])) {
+      const narrow = s.match(/(?:^|[;{}]\s*)(?:body|html|\.page|\.app|\.container|#app)\s*\{[^}]*(?<!max-)width\s*:\s*(\d{2,3})px/i);
+      if (narrow && Number(narrow[1]) <= 480) return { width: Number(narrow[1]), height: 812, dpr: 2, mobile: true };
+    }
+  }
+  const m = s.match(/(?:^|[;{}]\s*)(?:body|html|\.page|\.app|\.mobile|\.container)\s*\{[^}]*(?<!max-)width\s*:\s*(\d{2,3})px/i);
+  if (m && Number(m[1]) <= 480) return { width: Number(m[1]), height: 812, dpr: 2, mobile: true };
+  const inline = s.match(/<body[^>]*style\s*=\s*["'][^"']*(?<!max-)width\s*:\s*(\d{2,3})px/i);
+  if (inline && Number(inline[1]) <= 480) return { width: Number(inline[1]), height: 812, dpr: 2, mobile: true };
+  return { width: 1440, height: 900, dpr: 1, mobile: false };
+}
+
+// 结构残缺的 HTML（标签大量没闭合、明显是半截/坏文件）：在入口拒绝，别产出空原型。
+// 只数常见结构标签，且要求「未闭合占比很高 + 数量够多」，避免误伤合法省略 </p>/</li> 的页面。
+function looksLikeBrokenSkeleton(html) {
+  const s = String(html || '');
+  const tags = ['html', 'head', 'body', 'div', 'table', 'tr', 'td', 'span', 'section', 'main', 'article', 'p'];
+  let opens = 0, closes = 0;
+  for (const t of tags) {
+    const re = new RegExp(`<${t}(?=[\\s>/])`, 'gi');
+    const reClose = new RegExp(`</${t}\\s*>`, 'gi');
+    opens += (s.match(re) || []).length;
+    closes += (s.match(reClose) || []).length;
+  }
+  if (opens < 5) return false;
+  const unclosed = Math.max(0, opens - closes);
+  return unclosed >= 4 && unclosed / opens >= 0.75;
+}
+
+// 把 <iframe srcdoc="..."> 的内容内联进 DOM，让内容提取能拿到；返回 {html, count}
+function inlineSrcdocIframes(html) {
+  let count = 0;
+  const out = String(html || '').replace(/<iframe\b[^>]*?\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>[\s\S]*?<\/iframe\s*>/gi, (m, d, s) => {
+    const raw = d !== undefined ? d : s;
+    const decoded = String(raw || '')
+      .replace(/&quot;/g, '"').replace(/&#34;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&');
+    if (!decoded.trim()) return m;
+    count += 1;
+    return `<div data-caiye-srcdoc="1" style="display:block">${decoded}</div>`;
+  });
+  return { html: out, count };
+}
+
+// 按原始字节解码 HTML（BOM → meta charset → 严格 UTF-8 → GB18030），避免 GBK 页面乱码。
+function decodeHtmlBytes(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) return { html: b.slice(3).toString('utf8'), encoding: 'utf-8' };
+  if (b[0] === 0xFF && b[1] === 0xFE) { try { return { html: new TextDecoder('utf-16le').decode(b), encoding: 'utf-16le' }; } catch {} }
+  if (b[0] === 0xFE && b[1] === 0xFF) { try { return { html: new TextDecoder('utf-16be').decode(b), encoding: 'utf-16be' }; } catch {} }
+  const head = b.slice(0, 4096).toString('latin1');
+  const m = head.match(/<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_-]+)/i);
+  const declared = m ? m[1].toLowerCase() : '';
+  if (declared && !/^utf-?8$/.test(declared)) {
+    try { return { html: new TextDecoder(declared).decode(b), encoding: declared }; } catch {}
+  }
+  try { return { html: new TextDecoder('utf-8', { fatal: true }).decode(b), encoding: 'utf-8' }; } catch {}
+  try { return { html: new TextDecoder('gb18030', { fatal: true }).decode(b), encoding: 'gb18030' }; } catch {}
+  try { return { html: new TextDecoder('gb18030').decode(b), encoding: 'gb18030' }; } catch {}
+  return { html: b.toString('utf8'), encoding: 'utf-8' };
+}
+
 async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride, nativeModels = null) {
   const tCompile0 = Date.now();
   const outDir = join(OUT, jobId);
@@ -836,7 +998,9 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
   // proto.py 在「结构性审计不过」时也会返回非 0，但 plan 已经产出了。
   // 这种情况要继续，把审计结论如实告诉用户，不要当成编译失败。
   if (comp.code !== 0 && !existsSync(planPath)) {
-    throw new Error('编译失败：' + (comp.err || comp.out).slice(-800));
+    console.error('[compile] failed:', (comp.err || comp.out || '').slice(-1200));
+    const he = humanizeError(new Error((comp.err || '') + '\n' + (comp.out || '')));
+    throw Object.assign(new Error(he.code === 'E_FAILED' ? '页面结构生成出错了。点「重转一次」再试一次；还不行就换一个网页。' : he.error), { code: he.code, status: 500, hint: he.hint });
   }
   if (!existsSync(planPath)) throw new Error('编译没有产出 compile-plan.json');
   flattenRootGroups(outDir);
@@ -849,7 +1013,14 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
   // 重新转换（再转一次 / 重新选文件 / 重试）会落到同一任务目录：先清掉旧 .rp，
   // 否则 proto.mjs 会以 "Output .rp already exists" 拒绝覆盖（用户 2026-12-09 实测发现）
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
-  const rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 9 ? 9 : 11);
+  let rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 9 ? 9 : 11);
+  let rpWarning = '';
+  // AGENTS.md #6：用户选 11 且页面含原生表单控件时，后端必须按 9 出稿，并明确告知原因，不能静默降级。
+  if (rpVersion === 11 && specHasNativeFormControls(specPath)) {
+    console.log('[build] page has native form controls, 11 not supported -> fallback 9');
+    rpVersion = 9;
+    rpWarning = '已按 Axure 9 生成（11 不支持表单控件）';
+  }
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
   // 原生高级元件模型（仅 11 且该页面有模型时才有文件）：表格等元件的克隆/替换交给 proto.mjs
   let nativeWidgetsPath = null;
@@ -858,7 +1029,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
     writeFileSync(nativeWidgetsPath, JSON.stringify(nativeModels), 'utf8');
   }
   const _nwBuild = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
-  let r, rpVersionUsed = rpVersion, rpWarning = '';
+  let r, rpVersionUsed = rpVersion;
   try {
     r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion, nativeWidgetsPath: rpVersion === 11 ? nativeWidgetsPath : null, nativeRepeaters: rpVersion === 11 && !!_nwBuild.repeaters, nativeTables: rpVersion === 11 && !!_nwBuild.tables });
   } catch (e) {
@@ -868,7 +1039,7 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
       console.log('[build] native form controls need RP9, fallback 9');
       r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion: 9 });
       rpVersionUsed = 9;
-      rpWarning = '这个页面含原生表单控件（输入框/下拉/多行文本），Axure 11 格式不支持，已自动按 Axure 9 格式生成。';
+      rpWarning = '已按 Axure 9 生成（11 不支持表单控件）';
     } else throw e;
   }
 
@@ -895,9 +1066,53 @@ function loadHistory() {
 }
 function pushHistory(rec) {
   let list = loadHistory();
-  list.unshift({ id: rec.id || rec.jobId || randomUUID().slice(0, 8), ...rec });
+  const rid = rec.id || rec.jobId || randomUUID().slice(0, 8);
+  // 同一任务的「运行中」记录只保留一条：新记录写入前清掉同 jobId 的旧 running/queued；
+  // 已完成/失败的历史版本必须保留（同一 jobId 重转会追加版本记录，历史总数要增长）。
+  const keys = new Set([rid, rec.jobId].filter(Boolean));
+  list = list.filter(x => {
+    if (!x) return false;
+    const sameJob = keys.has(x.id) || keys.has(x.jobId);
+    if (!sameJob) return true;
+    const st = String(x.status || x.state || '').toLowerCase();
+    return !(st === 'running' || st === 'queued' || st === 'pending');
+  });
+  list.unshift({ id: rid, ...rec });
   list = list.slice(0, 500);
   try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); try { chmodSync(HISTORY, 0o600); } catch {} } catch {}
+}
+function removeHistoryById(rid) {
+  try {
+    // 只删除该任务的运行中/排队记录；同 jobId 的历史已完成版本保留
+    const list = loadHistory().filter(x => {
+      if (!x) return false;
+      const sameJob = x.id === rid || x.jobId === rid;
+      if (!sameJob) return true;
+      const st = String(x.status || x.state || '').toLowerCase();
+      return !(st === 'running' || st === 'queued' || st === 'pending');
+    });
+    writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8');
+    try { chmodSync(HISTORY, 0o600); } catch {}
+  } catch {}
+}
+// 服务重启后，把上次残留的 running/queued 任务统一标为失败，避免任务列表/历史一直显示「在跑」。
+const INTERRUPTED_TASK_MSG = '上次没跑完（窗口被关了）。重新拖一次文件就行。';
+function recoverInterruptedHistory() {
+  let changed = 0;
+  let list;
+  try { list = JSON.parse(readFileSync(HISTORY, 'utf8')); } catch { return 0; }
+  if (!Array.isArray(list)) return 0;
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const st = String(it.status || it.state || '').toLowerCase();
+    if (st === 'running' || st === 'queued' || st === 'pending') {
+      it.status = 'failed'; it.state = 'failed';
+      it.err = INTERRUPTED_TASK_MSG; it.error = INTERRUPTED_TASK_MSG;
+      changed++;
+    }
+  }
+  if (changed) { try { writeFileSync(HISTORY, JSON.stringify(list, null, 2), 'utf8'); } catch {} }
+  return changed;
 }
 function queryHistory({ page = 1, size = 20, kind = '', q = '', id = '' } = {}) {
   if (id) {
@@ -3980,7 +4195,7 @@ async function buildRpFromHtmlPage(html, titleHint, jobId, rpVersion) {
     body: JSON.stringify({ html, name: titleHint || 'page.html', jobId: jobId || undefined, rpVersion: rpVersion || undefined }),
   });
   const data = await r.json().catch(() => ({ ok: false, error: '转换服务返回了无法解析的内容' }));
-  if (!r.ok || !data.ok) throw new Error(data.error || ('转换失败 HTTP ' + r.status));
+  if (!r.ok || !data.ok) throw Object.assign(new Error(data.error || ('转换失败 HTTP ' + r.status)), { status: r.status || 500, code: data.code, hint: data.hint });
   return data;
 }
 
@@ -4008,6 +4223,7 @@ const checkup = mountCheckup({
 });
 
 /* ---------- 路由 ---------- */
+try { const n = recoverInterruptedHistory(); if (n) console.log('[history] 恢复了', n, '条中断任务记录'); } catch {}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
@@ -4025,6 +4241,12 @@ const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin ? String(req.headers.origin).toLowerCase() : '';
     const okOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`, `http://[::1]:${PORT}`]);
     if (origin && !okOrigins.has(origin)) return send(res, 403, { ok: false, error: '请求来源不被允许（Origin）' });
+    // 浏览器默认会请求 favicon.ico：返回 204，避免控制台一直报 404
+    if (req.method === 'GET' && (path === '/favicon.ico' || path === '/apple-touch-icon.png')) {
+      res.writeHead(204, { 'Cache-Control': 'public, max-age=86400' });
+      res.end();
+      return;
+    }
     const isPublicApi = path === '/api/health' || (req.method === 'POST' && path === '/api/usage-exit');
     if ((path.startsWith('/api/') && !isPublicApi) || path.startsWith('/download/')) {
       const hdr = String(req.headers['x-caiye-token'] || '');
@@ -4254,15 +4476,37 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/reveal') {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
-      if (!existsSync(f)) return send(res, 404, { error: '文件不存在' });
-      revealPath(f);
+      if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个文件已经不在了，可能被移动或删除' });
+      if (!revealPath(f)) return send(res, 500, { ok: false, error: '没能在访达/资源管理器里显示这个文件。请手动打开输出文件夹查看。' });
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/open-rp') {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个文件已经不在了，可能被移动或删除' });
-      openPath(f);
+      if (!openPath(f)) return send(res, 500, { ok: false, error: '没能用 Axure 打开这个文件。请确认电脑上已安装 Axure RP，或手动从输出文件夹打开。' });
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/open-system-settings') {
+      // 权限类错误（EACCES / 只读目录）时给用户一个「打开系统设置」的落点
+      let ok = false;
+      try {
+        if (IS_MAC) {
+          ok = openUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
+          if (!ok) {
+            const { execFileSync } = await import('node:child_process');
+            execFileSync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'], { stdio: 'ignore', timeout: 5000 });
+            ok = true;
+          }
+        } else if (IS_WIN) {
+          const { execFileSync } = await import('node:child_process');
+          execFileSync('cmd', ['/c', 'start', '', 'ms-settings:privacy'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+          ok = true;
+        } else {
+          ok = openUrl('https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mh11844/mac');
+        }
+      } catch { ok = false; }
+      if (!ok) return send(res, 500, { ok: false, error: '没能打开系统设置。请手动打开系统设置 → 隐私与安全性 → 文件与文件夹，给裁页入画授予权限。' });
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/open-url') {
@@ -4277,7 +4521,7 @@ const server = http.createServer(async (req, res) => {
       target.protocol = 'https:';
       const isQTF = host === 'jianqingteng.com' || host === 'www.jianqingteng.com';
       if (isQTF) {
-        const ch = IS_WIN ? 'caiye-win' : IS_MAC ? 'caiye-mac' : 'caiye-linux';
+        const ch = 'caiye';
         // 渠道参数：统一写 c=；兼容旧页面/旧契约里的 ch=，一并移除避免歧义
         const isCaiye = target.pathname.includes('/app/caiye') || target.pathname.includes('/download/caiye')
           || /^caiye/.test(target.searchParams.get('c') || '') || /^caiye/.test(target.searchParams.get('ch') || '');
@@ -4286,7 +4530,7 @@ const server = http.createServer(async (req, res) => {
         else if (target.searchParams.has('c')) target.searchParams.set('c', ch);
       }
       const ok = openUrl(target.href);
-      return send(res, ok ? 200 : 400, { ok, url: target.href });
+      return send(res, ok ? 200 : 400, ok ? { ok: true, url: target.href } : { ok: false, url: target.href, error: '没能用默认浏览器打开这个链接。请检查系统默认浏览器设置，或复制链接手动打开。' });
     }
     if (req.method === 'GET' && path === '/api/health') {
       const body = JSON.stringify({ ok: true, app: '裁页入画', pid: process.pid, uptime: Math.round(process.uptime()) });
@@ -4300,7 +4544,7 @@ const server = http.createServer(async (req, res) => {
       const platform = IS_WIN ? 'windows' : 'macos';
       const current = String(appVersion() || APP_VERSION || '').trim();
       const base = 'https://www.jianqingteng.com/qingtengfang';
-      const ch = IS_WIN ? 'caiye-win' : 'caiye-mac';
+      const ch = 'caiye';
       const uiLang = res.caiyeLang === 'en-US' ? 'en-US' : 'zh-CN';
       const changelog = `${base}/${uiLang === 'en-US' ? 'en/changelog' : 'changelog'}?c=${ch}`;
       const page = `${base}/app/caiye?c=${ch}`;
@@ -4364,7 +4608,7 @@ const server = http.createServer(async (req, res) => {
         const newer = compareSemver(latest, current) > 0;
         let url = String(cand.url || '');
         if (url[0] === '/') url = 'https://www.jianqingteng.com' + url;
-        if (!url) url = `${base}/app/caiye?c=${platform === 'windows' ? 'caiye-win' : 'caiye-mac'}`;
+        if (!url) url = `${base}/app/caiye?c=caiye`;
         // 兼容旧版清单（url 不带平台参数）：下载路由要求 platform，缺省时按当前平台补上；
         // 青藤坊域名下的链接统一带上渠道 c=caiye-mac|win（覆盖旧 c/ch）。
         try {
@@ -4505,9 +4749,14 @@ const server = http.createServer(async (req, res) => {
         const n = Number(body.aiBlockMaxLines);
         if (Number.isFinite(n)) merge.aiBlockMaxLines = Math.max(120, Math.min(2000, Math.round(n)));
       }
+      let concWarning = '';
       if (body.aiChunkConcurrency !== undefined) {
         const n = Number(body.aiChunkConcurrency);
-        if (Number.isFinite(n)) merge.aiChunkConcurrency = Math.max(1, Math.min(4, Math.round(n)));
+        if (!Number.isFinite(n) || n < 1) {
+          return send(res, 400, { ok: false, code: 'E_BAD_VALUE', error: '并发数必须是 1 到 4 之间的整数（例如 2）。请改成合理的数字再保存。' });
+        }
+        merge.aiChunkConcurrency = Math.max(1, Math.min(4, Math.round(n)));
+        if (n > 4) concWarning = '并发数最多 4，已按 4 保存。';
       }
       if (body.nativeWidgets && typeof body.nativeWidgets === 'object') {
         const cur = cfg.nativeWidgets || DEFAULT_CONFIG.nativeWidgets;
@@ -4526,6 +4775,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9,
         language: c.language || 'auto', usageStats: true,
+        aiChunkConcurrency: c.aiChunkConcurrency,
+        warning: concWarning || undefined,
         uiLang: resolveUiLang(c.language || 'auto'),
       });
     }
@@ -4549,16 +4800,24 @@ const server = http.createServer(async (req, res) => {
       if (!one.key) return send(res, 400, { ok: false, error: '这套还没填 Key' });
       const t0 = Date.now();
       try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
         const r = await fetch(String(one.base || '').replace(/\/+$/, '') + '/chat/completions', {
           method: 'POST',
+          signal: ctrl.signal,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + one.key },
           body: JSON.stringify({ model: one.model, messages: [{ role: 'user', content: '只说两个字：通了' }], max_tokens: 8, stream: false }),
-        });
+        }).finally(() => clearTimeout(timer));
         const txt = await r.text();
         if (!r.ok) return send(res, 200, { ok: false, status: r.status, error: '服务商返回 ' + r.status + '：' + txt.slice(0, 160) });
         return send(res, 200, { ok: true, model: one.model, ms: Date.now() - t0 });
       } catch (e) {
-        return send(res, 200, { ok: false, error: '连不上：' + (e && e.message ? e.message : e) });
+        const code = e && (e.code || (e.cause && e.cause.code));
+        const msg = e && e.name === 'AbortError' ? '连接超过 15 秒没响应，请检查网络或服务地址'
+          : (code === 'ENOTFOUND' || code === 'EAI_AGAIN') ? '找不到这个 AI 服务地址，请检查地址是否填写正确'
+          : (code === 'ECONNREFUSED' || code === 'ECONNRESET') ? '连不上 AI 服务（连接被拒绝），请确认服务已启动、地址端口正确'
+          : '连不上 AI 服务，请检查网络或到设置里确认地址与密钥';
+        return send(res, 200, { ok: false, error: msg });
       }
     }
     if (req.method === 'GET' && path === '/api/progress') {
@@ -4569,6 +4828,9 @@ const server = http.createServer(async (req, res) => {
         ok: true, step: j.step, label: j.label, total: j.total,
         elapsedMs: Date.now() - j.startedAt, canceled: j.canceled,
         detail: j.detail || '', pipe: j.pipe || null,
+        status: j.status || (j.done ? 'done' : 'running'), done: !!j.done,
+        error: j.error || '', rpName: j.rpName || null,
+        rpVersionUsed: j.rpVersionUsed ?? null, rpWarning: j.rpWarning || '',
       });
     }
     if (req.method === 'POST' && path === '/api/cancel') {
@@ -4586,8 +4848,33 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/import-html') {
       const body = await readBody(req);
-      const html = (body.html || '').trim();
-      if (!html || !String(html).trim()) return send(res, 400, { ok: false, error: '没有收到网页内容' });
+      let html = '';
+      let sourceEncoding = 'utf-8';
+      if (typeof body.htmlBase64 === 'string' && body.htmlBase64) {
+        // 前端按原始字节上传：服务端按 BOM / meta charset / UTF-8 / GB18030 兜底解码，
+        // 避免 GBK 页面在浏览器 File.text() 阶段就被当成 UTF-8 解成乱码。
+        try {
+          const rawBytes = Buffer.from(body.htmlBase64, 'base64');
+          if (rawBytes.length > 8 * 1024 * 1024) {
+            return send(res, 413, { ok: false, code: 'E_TOO_LARGE', error: '文件超过 8 MB，先精简一下。把网页里的大图片/内联脚本删掉，或拆成几个页面再上传。', hint: '上限 8 MB。' });
+          }
+          const decoded = decodeHtmlBytes(rawBytes);
+          html = String(decoded.html || '').trim();
+          sourceEncoding = decoded.encoding || 'utf-8';
+        } catch {
+          return send(res, 400, { ok: false, error: '网页内容解码失败。请确认上传的是完整的 HTML 文件（不是图片或压缩包改后缀）。' });
+        }
+      } else {
+        html = String(body.html || '').trim();
+        if (Buffer.byteLength(html, 'utf8') > 8 * 1024 * 1024) {
+          return send(res, 413, { ok: false, code: 'E_TOO_LARGE', error: '文件超过 8 MB，先精简一下。把网页里的大图片/内联脚本删掉，或拆成几个页面再上传。', hint: '上限 8 MB。' });
+        }
+      }
+      if (!html) return send(res, 400, { ok: false, error: '文件是空的（0 字节），没有可以转换的网页内容。请确认导出的是完整 HTML 文件后再上传。' });
+      // 前端若仍按 UTF-8 读 GBK 文件，会在这里出现替换符；明确拒绝并给可操作的编码提示，不让乱码静默成稿。
+      if ((html.match(/\uFFFD/g) || []).length >= 6) {
+        return send(res, 400, { ok: false, error: '页面文字编码识别不了（可能是 GBK/GB18030 编码的网页）。请把 HTML 另存为 UTF-8 后再上传，或升级到最新客户端/按原始字节上传。' });
+      }
       // 纯文本/日志/代码片段不是网页：浏览器会把它渲染成一段文字，转出来就是 1 个元件的空白原型。
       // 在入口拒绝，给出能照做的提示，而不是产出一个假成功。
       if (!/<(?:!doctype|html|head|body|div|section|article|main|header|footer|nav|table|h[1-6]|p|span|a|ul|ol|li|button|form|input|select|img|svg)\b/i.test(String(html))) {
@@ -4595,7 +4882,29 @@ const server = http.createServer(async (req, res) => {
       }
       // 前端把自己的任务 id 传上来，就能在 /api/progress 里查到真进度、也能被取消
       const jobId = String(body.jobId || url.searchParams.get('id') || '').slice(0, 64);
+      if (looksLikeBrokenSkeleton(html)) {
+        const msg = '页面没有可提取内容：网页标签大部分没有闭合、结构残缺，转不出可用的原型。请重新导出完整的 HTML 页面后再试。';
+        const hint = '如果页面内容是由脚本运行时生成的，请先在浏览器里打开并保存成完整网页再上传。';
+        if (jobId) {
+          try {
+            const j = beginJob(jobId);
+            j.status = 'failed'; j.done = true; j.error = msg;
+            pushHistory({
+              id: jobId, kind: 'html', status: 'failed', state: 'failed', error: msg,
+              title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
+              source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
+            });
+          } catch {}
+        }
+        return send(res, 400, { ok: false, code: 'E_NO_CONTENT', error: msg, hint });
+      }
       const job = jobId ? beginJob(jobId) : null;
+      if (job) { job.status = 'running'; job.done = false; }
+      if (jobId) pushHistory({
+        id: jobId, kind: 'html', status: 'running', state: 'running',
+        title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
+        source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
+      });
       const stage = k => { if (jobId) stageOf(jobId, k); };
       const guard = () => { if (jobId) throwIfCanceled(jobId); };
       const t0 = Date.now();
@@ -4606,8 +4915,15 @@ const server = http.createServer(async (req, res) => {
       try {
         const { writeFileSync, mkdirSync } = await import('node:fs');
         // 有 jobId 就用它做目录名：任务 id 与产物目录一致，前端才能按 html-<id> 找回来
-        const stamp = body.jobId && /^[a-z0-9]{4,}$/i.test(String(body.jobId)) ? String(body.jobId) : Date.now().toString(36);
+        const stamp = body.jobId && /^[a-z0-9]{4,}$/i.test(String(body.jobId)) ? String(body.jobId) : (() => {
+          const m = String(body.name || '').match(/^import-([a-z0-9]+)\.html?$/i);
+          return m ? m[1] : Date.now().toString(36);
+        })();
         const htmlPath = join(OUT, `import-${stamp}.html`);
+        // srcdoc iframe 内容内联进 DOM，否则采集器拿不到 iframe 内部文字
+        const srcdoc = inlineSrcdocIframes(html);
+        if (srcdoc.count) html = srcdoc.html;
+        const mobileVp = detectMobileViewport(html);
         writeFileSync(htmlPath, html, 'utf8');
         stage('read');
         timings.read = Date.now() - t0;
@@ -4631,7 +4947,7 @@ const server = http.createServer(async (req, res) => {
           ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals }
           : null;
         const baseOpts = {
-          viewport: { width: 1440, height: 900, dpr: 1 },
+          viewport: { width: mobileVp.width, height: mobileVp.height, dpr: mobileVp.dpr },
           nativeWidgets: nativeWidgetsOpt,
           runScript: true,
           // 1200ms 对多数页面是白等：首屏 DOM 就绪后 900ms 已足够，复杂页仍由 beforeExtract 的 900ms 兜底。
@@ -4650,10 +4966,18 @@ const server = http.createServer(async (req, res) => {
           // 用转换器自己数的元件数，别去猜 spec 的形状（spec.frames 不是稳定契约）
           const n0 = Number(first.summary?.nodeCount || 0);
           if (!n0) {
-            return send(res, 400, {
-              ok: false,
-              error: '这个页面里没有可以转换的内容（body 是空的，或者内容全在脚本里动态生成）。换一个已经渲染出内容的页面再试。',
-            });
+            const msg = '页面没有可提取内容（body 是空的，或者内容全在脚本里动态生成）。换一个已经渲染出内容的页面再试。';
+            if (jobId) {
+              try {
+                if (job) { job.status = 'failed'; job.done = true; job.error = msg; }
+                pushHistory({
+                  id: jobId, kind: 'html', status: 'failed', state: 'failed', error: msg,
+                  title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
+                  source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
+                });
+              } catch {}
+            }
+            return send(res, 400, { ok: false, code: 'E_NO_CONTENT', error: msg });
           }
         }
         stage('extract');
@@ -4664,7 +4988,7 @@ const server = http.createServer(async (req, res) => {
 
         const pages = [];
         if (views.length <= 1) {
-          pages.push({ name: safePageName(first.summary?.title || '页面'), rp1: first.rp1Text, spec: first.spec, nativeModels: first.nativeModels && nativeWidgetsOpt ? first.nativeModels : null });
+          pages.push({ name: safePageName(sanitizeTitle(first.summary?.title, html) || '页面'), rp1: first.rp1Text, spec: first.spec, nativeModels: first.nativeModels && nativeWidgetsOpt ? first.nativeModels : null });
         } else {
           const _viewResults = [];
           let _viewNext = 0;
@@ -4729,6 +5053,11 @@ const server = http.createServer(async (req, res) => {
         guard();
         if (!rp1) return send(res, 422, { ok: false, error: '这个 HTML 里没提取到可见内容' });
         rp1 = sanitizeRp1(rp1).text;
+        // 移动端 375 页面：画板按视口 375×812 出稿，而不是被内容边界裁成 343×228
+        if (mobileVp.mobile) {
+          rp1 = rp1.replace(/^page (#page_1) \[(\d+)x(\d+)\]/m, `page $1 [${mobileVp.width}x${mobileVp.height}]`);
+          rp1 = rp1.replace(/^(\s*)box #root \[(\d+)x(\d+)\]/m, `$1box #root [${mobileVp.width}x${mobileVp.height}]`);
+        }
         timings.merge = Date.now() - t0 - timings.read - timings.first - timings.detectViews - timings.views;
 
         const specPath = join(OUT, `import-${stamp}.rp1`);
@@ -4740,8 +5069,14 @@ const server = http.createServer(async (req, res) => {
         timings.pack = built.timings?.pack || 0;
         // 可读名只发布一次：以前这里算了两遍，同一次转换会落「名字.rp」和「名字-2.rp」两份
         const sm = first.summary || {};
+        const pageTitle = sanitizeTitle(sm.title, html);
+        if (sm.pageW && mobileVp.mobile) { sm.pageW = mobileVp.width; sm.pageH = mobileVp.height; }
+        const srcWarnings = [];
+        if (sourceEncoding !== 'utf-8') srcWarnings.push(`页面是 ${sourceEncoding} 编码，已自动识别并转换，中文不会乱码。`);
+        if (srcdoc.count) srcWarnings.push(`页面里的 ${srcdoc.count} 个内嵌 iframe（srcdoc）内容已一起提取。`);
+        if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const readableName = built.rpPath
-          ? (publishReadable(built.rpPath, sm.title || 'HTML 导入') || basename(built.rpPath))
+          ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))
           : null;
         const previewB64 = built.previewPath && existsSync(built.previewPath)
           ? 'data:image/png;base64,' + readFileSync(built.previewPath).toString('base64')
@@ -4757,17 +5092,21 @@ const server = http.createServer(async (req, res) => {
             fullPageName = 'fullpage.png';
           }
         } catch { /* 基准截图不是转换必需，失败不阻断 */ }
+        if (job) { job.status = 'done'; job.done = true; job.rpName = readableName; job.rpVersionUsed = built.rpVersionUsed ?? null; job.rpWarning = built.rpWarning || ''; }
         pushHistory({
-          id: stamp,
+          id: jobId || stamp,
           kind: 'html',
-          title: sm.title || 'HTML 导入',
-          source: sm.title || 'HTML 导入',
+          status: 'done', state: 'done',
+          title: pageTitle || 'HTML 导入',
+          source: pageTitle || 'HTML 导入',
           rpName: readableName,
           htmlName: basename(htmlPath),
           preview: built.rpPath
-            ? ('/api/preview?name=' + encodeURIComponent(String(sm.title || 'HTML 导入').slice(0, 16)))
+            ? ('/api/preview?name=' + encodeURIComponent(String(pageTitle || 'HTML 导入').slice(0, 16)))
             : null,
           rpBytes: built.rpBytes || 0,
+          rpVersionUsed: built.rpVersionUsed,
+          rpWarning: built.rpWarning || '',
           pages: pages.length,
           nodes: sm.nodeCount || 0,
           images: sm.imageCount || 0,
@@ -4785,10 +5124,14 @@ const server = http.createServer(async (req, res) => {
           auditOk: built.ok,
           ...built,
           rpName: readableName,
+          title: pageTitle,
           htmlName: basename(htmlPath),
           preview: previewB64,
+          warnings: srcWarnings,
+          encoding: sourceEncoding,
           source: {
-            name: sm.title || 'HTML 导入',
+            name: pageTitle || 'HTML 导入',
+            encoding: sourceEncoding,
             nodes: sm.nodeCount || 0,
             forms: sm.formControlCount || 0,
             w: sm.pageW, h: sm.pageH,
@@ -4806,15 +5149,24 @@ const server = http.createServer(async (req, res) => {
           fullPageShot: first.summary?.fullPageShot || null,
         });
         // 留几秒让前端把「已完成」读走，再清掉这条进度记录
-        if (jobId) setTimeout(() => JOBS.delete(jobId), 5000);
+        if (jobId) setTimeout(() => JOBS.delete(jobId), 120000);
       } catch (e) {
         if ((e && e.canceled) || (job && job.canceled)) {
           // 用户主动取消：不是错误，也不要写进历史
           try { if (job) killJobChildren(job); } catch { /* 已经清干净了 */ }
-          if (jobId) JOBS.delete(jobId);
+          if (jobId) { JOBS.delete(jobId); removeHistoryById(jobId); }
           return send(res, 200, { ok: false, canceled: true, error: '已取消' });
         }
-        send(res, e && e.status || 500, { ok: false, error: 'HTML 转换失败：' + (e && e.message || String(e)) });
+        console.error('[import-html] failed:', (e && e.stack) || e);
+        const ep = errorPayload(e, '网页转换没成功。点「重转一次」再试一次；还不行就换一个网页。');
+        if (job) { job.status = 'failed'; job.done = true; job.error = ep.error || '网页转换没成功'; }
+        if (jobId) pushHistory({
+          id: jobId, kind: 'html', status: 'failed', state: 'failed',
+          title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
+          source: String(body.name || 'HTML 导入'), err: ep.error || '网页转换没成功',
+          error: ep.error || '网页转换没成功', time: new Date().toISOString(),
+        });
+        send(res, (e && e.status) || (ep.code === 'E_NO_CONTENT' ? 400 : 500), ep);
       }
       return;
     }
@@ -4828,10 +5180,23 @@ const server = http.createServer(async (req, res) => {
       const t0 = Date.now();
       try {
         const html = readFileSync(f, 'utf8');
-        const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), String(body.jobId || ''), body.rpVersion);
+        // 没传 jobId 时按 import-<stamp>.html 推出同一个产物目录 html-<stamp>，重转才能重建 page_1.spec.json
+        const derived = (nm.match(/^import-([a-z0-9]+)\.html?$/i) || [])[1] || '';
+        const jobId = String(body.jobId || derived || '');
+        const data = await buildRpFromHtmlPage(html, nm.replace(/\.html?$/i, ''), jobId, body.rpVersion);
+        // 重转成功后刷新历史（同 id 覆盖），确保 rpVersionUsed/rpWarning 与任务一致
+        if (jobId) pushHistory({
+          id: jobId, kind: 'html', title: data.title || data.source?.name || nm.replace(/\.html?$/i, ''),
+          source: data.title || data.source?.name || nm.replace(/\.html?$/i, ''),
+          rpName: data.rpName || null, htmlName: nm, rpBytes: data.rpBytes || 0,
+          preview: data.rpName ? '/api/preview?name=' + encodeURIComponent(String(data.rpName).replace(/\.rp$/i, '')) : null,
+          pages: data.source?.pages || 1, nodes: data.source?.nodes || 0,
+          rpVersionUsed: data.rpVersionUsed, rpWarning: data.rpWarning || '',
+          seconds: Math.round((Date.now() - t0) / 100) / 10, time: new Date().toISOString(),
+        });
         return send(res, 200, { ...data, fromHtml: nm, elapsedMs: Date.now() - t0 });
       } catch (e) {
-        return send(res, e.status || 500, { ok: false, error: e.message });
+        return send(res, e.status || 500, errorPayload(e, '重新生成原型没成功。点「重转一次」再试一次；还不行就换一个网页。'));
       }
     }
     if (req.method === 'GET' && path === '/api/html') {
@@ -4863,7 +5228,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { error: '文件不在了' });
-      openPath(f);
+      const ok = openPath(f);
+      if (!ok) return send(res, 500, { ok: false, error: '没能打开系统默认浏览器。请手动打开这个文件，或在系统设置里检查默认浏览器。' });
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/generate') {
@@ -4912,7 +5278,19 @@ const server = http.createServer(async (req, res) => {
         /* 从已有 HTML 继续转 */
         const f = join(OUT, String(body.useHtml).replace(/[\/\\]/g, ''));
         if (!existsSync(f)) return send(res, 404, { ok: false, error: '这个 HTML 已经不在了' });
-        const data = await buildRpFromHtmlPage(readFileSync(f, 'utf8'), String(body.useHtml).replace(/\.html?$/i, ''), String(body.jobId || ''), body.rpVersion);
+        const useName = String(body.useHtml).replace(/[\/\\]/g, '');
+        const derived = (useName.match(/^import-([a-z0-9]+)\.html?$/i) || [])[1] || '';
+        const jobId = String(body.jobId || derived || '');
+        const data = await buildRpFromHtmlPage(readFileSync(f, 'utf8'), useName.replace(/\.html?$/i, ''), jobId, body.rpVersion);
+        if (jobId) pushHistory({
+          id: jobId, kind: 'html', title: data.title || data.source?.name || useName.replace(/\.html?$/i, ''),
+          source: data.title || data.source?.name || useName.replace(/\.html?$/i, ''),
+          rpName: data.rpName || null, htmlName: useName, rpBytes: data.rpBytes || 0,
+          preview: data.rpName ? '/api/preview?name=' + encodeURIComponent(String(data.rpName).replace(/\.rp$/i, '')) : null,
+          pages: data.source?.pages || 1, nodes: data.source?.nodes || 0,
+          rpVersionUsed: data.rpVersionUsed, rpWarning: data.rpWarning || '',
+          seconds: Math.round((Date.now() - t0) / 100) / 10, time: new Date().toISOString(),
+        });
         return send(res, 200, data);
       }
 
@@ -4945,6 +5323,7 @@ const server = http.createServer(async (req, res) => {
         preview: pretty ? '/api/preview?name=' + encodeURIComponent(pretty.replace(/\.rp$/i, '')) : null,
         rpBytes: built.rpBytes || 0, pages: (built.source && built.source.pages) || 1,
         nodes: (built.source && built.source.nodes) || 0,
+        rpVersionUsed: built.rpVersionUsed, rpWarning: built.rpWarning || '',
         time: new Date().toISOString(),
       });
       return send(res, 200, {
@@ -5108,7 +5487,7 @@ const server = http.createServer(async (req, res) => {
         seen.add(k); rows.push(x);
       }
       const failed = rows.filter(r => r.state === 'fail').length;
-      const ch = IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux');
+      const ch = 'caiye';
       const site = `https://www.jianqingteng.com/qingtengfang/app/caiye?c=${ch}`;
       const uiLang = res.caiyeLang === 'en-US' ? 'en-US' : 'zh-CN';
       const changelog = `https://www.jianqingteng.com/qingtengfang/${uiLang === 'en-US' ? 'en/changelog' : 'changelog'}?c=${ch}`;
@@ -5154,11 +5533,47 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/api/doctor') {
       const cfg = loadConfig();
       const r = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'doctor'], { env: pythonEnv(cfg) });
-      return send(res, 200, { ok: r.code === 0, out: (r.out + r.err).slice(0, 4000) });
+      const out = (r.out + r.err).slice(0, 4000);
+      // 真正探一次 AI 接口是否可达：不可达时测试连接必须给出 ok:false + 人话原因
+      let aiOk = false, aiError = '', model = '';
+      try {
+        const ai = activeModel(cfg) || {};
+        const base = String(ai.base || cfg.apiBase || 'https://api.deepseek.com').trim();
+        const key = String(ai.key || cfg.apiKey || '').trim();
+        model = String(ai.model || cfg.model || '').trim();
+        if (!key) throw Object.assign(new Error('no key'), { code: 'NO_KEY' });
+        const u = new URL(base || 'https://api.deepseek.com');
+        const probeUrl = u.pathname && u.pathname !== '/' ? base.replace(/\/+$/, '') + '/models' : base.replace(/\/+$/, '') + '/v1/models';
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const resp = await fetch(probeUrl, {
+            method: 'GET', signal: ctrl.signal,
+            headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+          });
+          // 401/403 说明网络通了但 key 不对；其余非 2xx 视为不可达
+          if (resp.status === 401 || resp.status === 403) { aiOk = false; aiError = 'AI 服务连上了，但密钥不对或没有权限。请到设置里重新填写 API Key。'; }
+          else if (resp.ok) aiOk = true;
+          else { aiOk = false; aiError = `AI 服务返回异常（HTTP ${resp.status}）。请稍后再试，或到设置里检查服务地址。`; }
+        } finally { clearTimeout(timer); }
+      } catch (e) {
+        aiOk = false;
+        const code = e && (e.code || e.cause && e.cause.code);
+        if (code === 'NO_KEY') aiError = '还没填 AI 密钥。请到设置里填写 API Key 后再测试连接。';
+        else if (e && e.name === 'AbortError') aiError = '连接 AI 服务超时（5 秒没响应）。请检查网络或到设置里确认服务地址。';
+        else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') aiError = '找不到 AI 服务地址。请检查网络，或到设置里确认服务地址是否填写正确。';
+        else if (code === 'ECONNREFUSED' || code === 'ECONNRESET') aiError = '连不上 AI 服务（连接被拒绝）。请确认服务已启动、地址端口正确。';
+        else aiError = '连接 AI 服务失败。请检查网络或到设置里确认 AI 服务地址与密钥。';
+      }
+      const baseOk = r.code === 0;
+      const ok = baseOk && aiOk;
+      const error = !baseOk ? '本地体检没通过：转换环境缺少组件，请查看下方输出或重新安装。' : (aiOk ? '' : aiError);
+      return send(res, 200, { ok, baseOk, aiOk, aiError: aiError || '', model, error, out });
     }
     return send(res, 404, { error: 'not found' });
   } catch (e) {
-    return send(res, e && e.status || 500, { error: String(e.message || e) });
+    console.error('[route] unhandled:', (e && e.stack) || e);
+    return send(res, (e && e.status) || 500, errorPayload(e, '操作没成功，请稍后再试一次。'));
   }
 });
 

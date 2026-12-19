@@ -29,7 +29,7 @@ const base = (http, error, hint, friendly) => ({
 const zipUnsafeText = detail => {
   const reason = detail && detail.reason;
   switch (reason) {
-    case 'zip-slip': return '压缩包包含越界路径（zip-slip），已拒绝';
+    case 'zip-slip': return '压缩包包含不安全的路径（zip-slip），已拒绝';
     case 'abs-path': return '压缩包包含绝对路径，已拒绝';
     case 'traversal': return '压缩包包含 ../ 路径回溯段，已拒绝';
     case 'bad-name': return '压缩包包含控制字符或非法文件名，已拒绝';
@@ -41,11 +41,15 @@ const zipUnsafeText = detail => {
 
 export const CODES = Object.freeze({
   // ---- 上传 / 参数 ----
-  E_BAD_KIND: base(400, '参数不合法', 'kind 只能是 prototype 或 spec'),
+  // hint 由调用方按具体场景传入：同一个码既表示 kind 参数错，也表示文件类型/内容不符，
+  // 固定写「kind 只能是…」会让「不是 HTML 文件」的第二行提示错配（CK-018）。
+  E_BAD_KIND: base(400, '参数不合法', '请检查上传的文件类型与参数后重试',
+    d => (d && d.message ? d.message : '参数不合法')),
   E_BAD_NAME: base(400, '文件名不合法', '文件名不能包含路径分隔符（/、\\）、..、盘符或控制字符'),
   E_NAME_INVALID: base(400, '文件名不合法', '文件名包含非法字符（\\ / : * ? " < > |）或 Windows 保留名'),
   E_NAME_EMPTY: base(400, '文件名为空', '清洗后的文件名为空，请重命名后再试'),
-  E_BAD_TYPE: base(400, '文件类型不合法', '支持 .rp / .zip / .html / .htm / .docx / .pdf / .md / .txt / .json'),
+  E_BAD_TYPE: base(400, '文件类型不合法', '支持 .rp / .zip / .html / .htm / .docx / .pdf / .md / .txt / .json',
+    d => (d && d.message ? `文件类型不合法：${d.message}` : '文件类型不合法')),
   E_TOO_LARGE: base(413, '文件超出大小上限', '请减小文件体积或拆分后重试',
     d => (d.size !== undefined && d.max !== undefined
       ? `文件 ${d.size}，超过 ${d.max} 上限`
@@ -65,8 +69,11 @@ export const CODES = Object.freeze({
     d => (d.maxBytes !== undefined ? `单个文件解压后超过 ${d.maxBytes} 字节上限` : '单个文件解压后超过上限')),
 
   // ---- 原型解析 ----
-  E_NOT_AXURE: base(400, '压缩包不是 Axure HTML 包', '请导出 Axure HTML 包（含 data/document.js），或用 .rp 检查'),
-  E_BAD_RP: base(400, '不是有效的 Axure .rp 文件', '文件不是 ZIP 容器或已损坏，请确认后重试，或导出 HTML 包再试'),
+  E_NOT_AXURE: base(400, '压缩包不是 Axure HTML 包', '请在 Axure 里「发布 → 生成 HTML」后重新打包上传，或用 .rp 检查',
+    d => (d && d.message ? d.message : '压缩包不是 Axure HTML 包（缺少 data/document.js）')),
+  E_NO_CONTENT: base(400, '页面没有可提取内容', '请确认 HTML 里有可见文字或元件，或换一个网页'),
+  E_BAD_RP: base(400, '不是有效的 Axure .rp 文件', '请确认选择的是 Axure 导出的 .rp 文件，重新导出后再上传；或改用 Axure 导出的 HTML 包',
+    d => (d && d.message ? d.message : '不是有效的 Axure .rp 文件（文件头应为 ac ef）')),
   E_RP_PARSE: base(400, '原型文件解析失败', '你可以导出 HTML 包再试',
     d => `这个文件解析失败：${d.message || d.reason || '结构无法识别'} 你可以导出 HTML 包再试`),
   E_NO_PAGES: base(400, '原型里没有可检查的页面', '请确认原型包含页面后重试'),
@@ -74,8 +81,9 @@ export const CODES = Object.freeze({
     d => `页数${d.count !== undefined ? ` ${d.count} 页` : ''}超过上限，请拆分后再检查`),
 
   // ---- 规范解析 ----
-  E_SPEC_EMPTY: base(400, '规范文件没有可提取的文本', 'PDF 没有可提取文本（可能是扫描件），请转 docx/md/txt'),
-  E_SPEC_SCAN: base(400, '规范文件疑似扫描件', 'PDF 没有可提取文本（可能是扫描件），请转 docx/md/txt'),
+  E_SPEC_EMPTY: base(400, '规范文件没有可提取的文本', '请确认文件里有文字内容，或改用 .docx / .md / .txt 规范'),
+  E_SPEC_SCAN: base(400, '规范文件疑似扫描件', 'PDF 没有可提取文本（可能是扫描件），请转 docx/md/txt',
+    d => ((d && d.message) ? d.message : '未能从 PDF 提取到文本（可能是扫描件），请改用 Word / Markdown / HTML 规范')),
   E_SPEC_ENCRYPTED: base(400, '规范文件已加密', '请先解除加密再上传'),
   E_SPEC_PARSE: base(400, '规范文件解析失败', '请检查文件格式后重试',
     d => (d && d.message ? `规范解析失败：${d.message}` : '规范文件解析失败')),
@@ -98,7 +106,8 @@ export const CODES = Object.freeze({
   E_PATH: base(400, '文件路径不合法', '只允许访问白名单内的产物'),
   E_CANCELED: base(200, '任务已取消', ''),
   E_AI_FAILED: base(200, '模型调用失败', '语义检查未执行，其余检查结果仍然有效'),
-  E_INTERNAL: base(500, '内部错误', '出了点问题，重试一次；仍失败请看日志'),
+  E_INTERNAL: base(500, '内部错误', '出了点问题，重试一次；仍失败请看日志',
+    d => (d && d.message ? d.message : '出了点问题，重试一次；仍失败请看日志')),
   E_IR_INVALID: base(500, 'IR 结构校验失败', '原型解析结果不合法，请重试或反馈问题'),
   E_SCHEMA: base(400, '报告版本不受支持', '请重新体检生成新报告'),
 });

@@ -390,18 +390,27 @@ function renderSpecCompare(model) {
   }
   const s = model.summary || {};
   const stats = [
-    ['条款总数', sc.clauses], ['自动可判定', sc.auto], ['通过', sc.pass], ['不通过', sc.fail],
-    ['人工待确认', sc.manual], ['自动判定率', pct(sc.pass + sc.fail, sc.clauses)],
+    ['条款总数', sc.total], ['可判定条款', sc.clauses], ['冲突单列', sc.conflictCount || 0],
+    ['自动可判定', sc.auto], ['通过', sc.pass], ['不通过', sc.fail],
+    ['人工待确认', sc.manual], ['自动判定率', pct(sc.auto, sc.clauses)],
   ];
   const statsHtml = `<div class="stats">${stats.map(([l, v]) => `<div class="stat"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('')}</div>`;
-  const bar = `<div class="bar"><i style="width:${esc(pct(sc.pass, Math.max(1, sc.pass + sc.fail + sc.manual)))}"></i></div><p class="muted small">绿条 = 通过占比（通过 / 条款总数）；自动判定率 = 自动可判定 / 条款总数（分母含人工待确认项，因此自动判定率可低于 100%）。</p>`;
+  const judgeable = sc.pass + sc.fail + sc.manual;
+  const bar = `<div class="bar"><i style="width:${esc(pct(sc.pass, Math.max(1, judgeable)))}"></i></div><p class="muted small">绿条 = 通过占比（通过 / 可判定条款数）；自动判定率 = 自动可判定 / 可判定条款数；条款总数 = 可判定条款数 + 冲突单列数；可判定条款数 = 符合 + 不符合 + 人工核对。存在冲突时冲突条款单列、不计入三态。</p>`;
   const tri = tableHtml(['状态', '含义', '数量', '计入问题数', '计入符合率'], [
-    [badge('符合', 'pass'), '原型符合规范条款（自动判定通过）', esc(sc.pass), '否', '是（分母为条款总数）'],
-    [badge('不符合', 'fail'), '原型不符合规范条款（VS-12/VS-13 命中，写入 specCompare.items，不写入通用问题 issues）', esc(sc.fail), '否（规范不符合单列）', '是（分母为条款总数）'],
-    [badge('需人工确认', 'manualstate'), '无法自动判定，进入人工清单，由人工复核', esc(sc.manual), '否（人工核对单列）', '否（分母为条款总数）'],
+    [badge('符合', 'pass'), '原型符合规范条款（自动判定通过）', esc(sc.pass), '否', '是（分母为可判定条款数）'],
+    [badge('不符合', 'fail'), '原型不符合规范条款（VS-12/VS-13 命中，写入 specCompare.items，不写入通用问题 issues）', esc(sc.fail), '否（规范不符合单列）', '是（分母为可判定条款数）'],
+    [badge('需人工确认', 'manualstate'), '无法自动判定，进入人工清单，由人工复核', esc(sc.manual), '否（人工核对单列）', '否（分母为可判定条款数）'],
   ]);
+  const conflictClauseText = c => (Array.isArray(c?.clauses) && c.clauses.length
+    ? c.clauses.map(x => `${x.id ? `[${x.id}] ` : ''}${x.statement || x.quote || ''}${x.value ? `（${x.value}）` : ''}`).join('；')
+    : '');
   const conflicts = Array.isArray(sc.conflicts) && sc.conflicts.length
-    ? `<h3>冲突项</h3><ul>${sc.conflicts.map(c => `<li>${esc(typeof c === 'string' ? c : (c.text || c.message || JSON.stringify(c)))}</li>`).join('')}</ul>`
+    ? `<h3>冲突项</h3><ul>${sc.conflicts.map(c => {
+      if (typeof c === 'string') return `<li>${esc(c)}（相关条款已合并并转入人工复核）</li>`;
+      const cl = conflictClauseText(c);
+      return `<li><strong>冲突</strong>：${esc(c.note || c.text || c.message || JSON.stringify(c))}${cl ? `<br><span>冲突条款：${esc(cl)}</span>` : ''}<br><span>相关条款已合并并转入人工复核（不计入三态）</span></li>`;
+    }).join('')}</ul>`
     : `<p class="muted">无规范条款之间的冲突记录。</p>`;
   const clauseLabel = (it) => {
     const id = specItemField(it, 'clauseId') || '—';
@@ -457,7 +466,7 @@ ${tableHtml(['原因', '条款', '规范要求', '页面', '说明'], rows)}`;
     manualHtml = `<h3>人工清单</h3><p class="muted">无需要人工确认的条款。</p>`;
   }
 
-  const inner = `<p>规范比对共 ${esc(sc.clauses)} 条条款：自动可判定 ${esc(sc.auto)} 条（通过 ${esc(sc.pass)}，不通过 ${esc(sc.fail)}），需人工确认 ${esc(sc.manual)} 条；自动判定率 ${esc(pct(sc.auto, sc.clauses))}（自动可判定 / 条款总数）。</p>`
+  const inner = `<p>规范比对共 ${esc(sc.total)} 条条款：可判定 ${esc(sc.clauses)} 条（自动可判定 ${esc(sc.auto)} 条：通过 ${esc(sc.pass)}，不通过 ${esc(sc.fail)}；需人工确认 ${esc(sc.manual)} 条），冲突单列 ${esc(sc.conflictCount || 0)} 条（不计入三态）；自动判定率 ${esc(pct(sc.auto, sc.clauses))}（自动可判定 / 可判定条款数）。</p>`
     + statsHtml + bar + tri + conflicts
     + `<h3>不符合条款（${(sc.failItems || []).length}）</h3>` + failHtml + failDetails
     + manualHtml
@@ -570,7 +579,7 @@ function renderAppendix(model) {
   }
   const notes = [
     `统计口径：问题总数 = issues 数组长度（含待确认/已确认/误报/已忽略）；按严重度、类别、状态、判定方式（自动/模型/人工）分别计数，各类别之和等于总数。`,
-    `超过 0 条问题即按问题数展示，百分比口径为 数量 ÷ 问题总数；规范比对自动判定率 = 自动可判定条款数 ÷ 条款总数。`,
+    `超过 0 条问题即按问题数展示，百分比口径为 数量 ÷ 问题总数；规范比对自动判定率 = 自动可判定条款数 ÷ 可判定条款数（可判定条款数 = 符合 + 不符合 + 人工核对）；条款总数 = 可判定条款数 + 冲突单列条款数。`,
     `风险 Top 仅取「待确认/已确认」且严重度为「高」的问题，最多 10 条；误报与已忽略不参与风险排序，但保留在附录。`,
     `未执行规则与解析限制不计入问题数，也不计入符合率，仅在对应章节列出。`,
     `规范比对三态：符合（pass）/不符合（fail）/需人工确认（manual）；人工确认清单按主观判断、缺少数据、解析受限分组。`,

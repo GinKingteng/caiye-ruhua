@@ -331,15 +331,25 @@ function normalizeSpecCompare(input, warnings, opts) {
 
   const items = Array.isArray(raw.items) ? raw.items.map(x => ({ ...x })) : [];
   const failItems = items.filter(i => i && i.status === 'fail');
-  const manualItems = items.filter(i => i && i.status === 'manual');
+  // 冲突条款单列（不计入三态）：status manual + manualReason 'conflict' 的项归入冲突清单
+  const isConflictItem = i => i && (i.conflict === true || i.manualReason === 'conflict');
+  const manualItems = items.filter(i => i && i.status === 'manual' && !isConflictItem(i));
+  const conflictItems = items.filter(isConflictItem);
   const passItems = items.filter(i => i && i.status === 'pass');
   const pass = Number.isFinite(Number(raw.pass)) ? Number(raw.pass) : passItems.length;
-  const fail = Number.isFinite(Number(raw.fail)) ? Number(raw.fail) : failItems.length;
-  const manual = Number.isFinite(Number(raw.manual)) ? Number(raw.manual) : manualItems.length;
-  const clauses = Number.isFinite(Number(raw.clauses)) && Number(raw.clauses) > 0 ? Number(raw.clauses) : pass + fail + manual;
-  const auto = Number.isFinite(Number(raw.auto)) ? Number(raw.auto) : pass + fail;
-  const autoRateRaw = Number(raw.autoRate);
-  const autoRate = Number.isFinite(autoRateRaw) ? autoRateRaw : (clauses > 0 ? auto / clauses : 0);
+  // 以实际明细为准：不通过/人工确认条数必须与 failItems/manualItems 一致，条款总数 = 通过 + 不通过 + 人工（A+B=N）
+  const fail = failItems.length;
+  const manual = manualItems.length;
+  const clauses = pass + fail + manual;
+  const auto = pass + fail;
+  const autoRate = clauses > 0 ? Number(Math.min(1, auto / clauses).toFixed(4)) : 0;
+  const conflictCount = conflictItems.length;
+  const total = clauses + conflictCount;
+  if (Number.isFinite(Number(raw.total)) && Number(raw.total) !== total) {
+    warnings.push(`规范比对记录的条款总数（${raw.total}）与明细（可判定 ${clauses} + 冲突 ${conflictCount}）不一致，已按明细数显示`);
+  }
+  if (Number.isFinite(Number(raw.fail)) && Number(raw.fail) !== fail) warnings.push(`规范比对记录的不通过数（${raw.fail}）与明细条数（${fail}）不一致，已按明细条数显示`);
+  if (Number.isFinite(Number(raw.manual)) && Number(raw.manual) !== manual) warnings.push(`规范比对记录的人工确认数（${raw.manual}）与明细条数（${manual}）不一致，已按明细条数显示`);
   const reasonCount = { subjective: 0, missingData: 0, parseLimited: 0 };
   for (const it of manualItems) {
     const r = MANUAL_REASON_ALIAS[it.manualReason] || it.manualReason;
@@ -378,6 +388,10 @@ function normalizeSpecCompare(input, warnings, opts) {
     autoRate,
     manualByReason,
     conflicts,
+    conflictItems,
+    conflictCount,
+    total,
+    counts: { total, judgeable: clauses, pass, fail, manual, conflict: conflictCount, auto, autoRate },
     items,
     passItems,
     failItems,
@@ -471,7 +485,7 @@ export function buildReportModel(checkup, opts = {}) {
 
   const parseReport = {
     warnings: normalizeWarnings(c.irSummary?.parseWarnings ?? c.parseReport?.warnings ?? c.parseWarnings ?? []),
-    limits: normalizeWarnings(c.parseReport?.limits ?? c.irSummary?.limits ?? []),
+    limits: normalizeWarnings([...(Array.isArray(c.irSummary?.limits) ? c.irSummary.limits : []), ...(Array.isArray(c.spec?.limits) ? c.spec.limits : []), ...(Array.isArray(c.parseReport?.limits) ? c.parseReport.limits : []), ...(Array.isArray(c.specLimits) ? c.specLimits : [])]),
   };
   const aiStatus = normalizeAiStatus(c.aiStatus ?? c.ai, c.aiMeta);
   const unexecutedRules = normalizeUnexecuted(c.unexecutedRules ?? c.unexecuted);

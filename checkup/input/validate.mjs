@@ -92,11 +92,11 @@ export function validateUploadMeta({ fileName, fileSize, limits } = {}) {
   const ext = extensionOf(safeName);
   const kind = EXT_KIND[ext] || null;
   if (!kind) {
-    throw fail('E_BAD_KIND', { message: `不支持的文件类型：${ext || '无扩展名'}（支持 .rp / .zip / .html / .htm）`, ext });
+    throw fail('E_BAD_KIND', { message: `不支持的文件类型：${ext || '无扩展名'}（支持 .rp / .zip / .html / .htm）`, ext, hint: '请上传 Axure 导出的 .rp / .zip，或网页 .html / .htm 文件' });
   }
   const size = Number(fileSize ?? 0);
-  if (!Number.isFinite(size) || size < 0) throw fail('E_BAD_KIND', { message: '文件大小非法' });
-  if (size === 0) throw fail('E_BAD_KIND', { message: '文件为空', reason: 'empty' });
+  if (!Number.isFinite(size) || size < 0) throw fail('E_BAD_KIND', { message: '文件大小非法', hint: '请重新选择要检查的原型文件' });
+  if (size === 0) throw fail('E_BAD_KIND', { message: '文件为空', reason: 'empty', hint: '请重新选择非空的原型文件' });
   const max = kind === 'rp' ? lim.rpMaxBytes : kind === 'html-zip' ? lim.zipMaxBytes : lim.singleFileMaxBytes;
   if (size > max) {
     throw fail('E_TOO_LARGE', {
@@ -122,9 +122,11 @@ export function validateInput({ fileName, fileSize, buffer, limits } = {}) {
     if (buf.length === 0) throw fail('E_BAD_KIND', { message: '文件为空', reason: 'empty' });
     if (meta.size && buf.length !== meta.size) warnings.push(`声明大小 ${meta.size} 与实际 ${buf.length} 不一致，以实际为准`);
     if (meta.kind === 'rp') {
-      if (!(buf[0] === 0x55 && buf[1] === 0x78)) {
-        // rp 文件头通常以 "Ux" 开头（如 UxE 39 或压缩包）；不是硬拒绝，只记 warning，交给 rp-read 判定
-        warnings.push('rp 文件头不是常见的 Axure 标记，仍尝试解析');
+      // Axure .rp 二进制容器文件头：magic 0xAC 0xEF（见 vendor/zee-rp/scripts/version.mjs）
+      if (buf.length < 8 || buf[0] !== 0xac || buf[1] !== 0xef) {
+        throw fail('E_BAD_RP', {
+          message: '不是有效的 Axure 原型文件（.rp 文件头应为 ac ef）。请确认选择的是 Axure 导出的 .rp 文件，或改为从 Axure 重新导出后再上传',
+        });
       }
     } else if (meta.kind === 'html-zip') {
       if (!isZipBuffer(buf)) {
@@ -136,10 +138,16 @@ export function validateInput({ fileName, fileSize, buffer, limits } = {}) {
         }
         throw fail('E_ZIP_BAD', { message: '文件不是有效的 zip 压缩包' });
       }
+      // Axure 导出的 HTML 原型包内必含 data/document.js；其他 zip 不是可转换的原型包
+      if (!buf.includes(Buffer.from('data/document.js'))) {
+        throw fail('E_NOT_AXURE', {
+          message: '压缩包不是 Axure 导出的 HTML 原型包（缺少 data/document.js）。请在 Axure 里「发布 → 生成 HTML」后重新打包上传；若是设计规范文档压缩包，请切到「设计规范」模式上传',
+        });
+      }
     } else if (meta.kind === 'html-single') {
       const head = buf.subarray(0, 1024).toString('utf8').toLowerCase();
       if (!head.includes('<html') && !head.includes('<!doctype') && !head.includes('<body') && !head.includes('$axure')) {
-        throw fail('E_BAD_KIND', { message: '文件内容不是 HTML（未找到 <html>/<!doctype>/<body>）' });
+        throw fail('E_BAD_KIND', { message: '文件内容不是 HTML（未找到 <html>/<!doctype>/<body>）', hint: '请确认选择的是网页文件（.html / .htm）' });
       }
     }
     return { ok: true, kind: meta.kind, fileName: meta.fileName, ext: meta.ext, size: buf.length, sourceHash: sha16(buf), warnings, limits: meta.limits };
