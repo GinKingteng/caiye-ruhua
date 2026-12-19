@@ -488,7 +488,10 @@
   }
 
   // ---------- 选择 / 上传 ----------
-  function openPicker(sel) { var inp = $(sel); if (inp) inp.click(); }
+  function openPicker(sel) {
+    window.__pickKind = sel === '#ckProtoDir' ? 'proto-dir' : (sel === '#ckSpecFile' ? 'spec' : 'proto');
+    var inp = $(sel); if (inp) inp.click();
+  }
   function pickProtoFile(f) {
     if (!f || CS.busy) return;
     var ext = extOf(f.name);

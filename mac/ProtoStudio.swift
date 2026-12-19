@@ -469,21 +469,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                  runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.canChooseDirectories = parameters.allowsDirectories
-        panel.canChooseFiles = true
-        panel.title = T("选一个网页文件", "Choose a webpage file")
-        panel.message = T("选 .html 或 .htm，转成能改的 Axure 原型", "Pick an .html or .htm file to turn into an editable Axure prototype")
-        panel.prompt = T("转换这个文件", "Convert This File")
-        panel.nameFieldLabel = T("文件名：", "File name:")
-        if #available(macOS 11.0, *) {
-            panel.allowedContentTypes = [.html]
-        } else {
-            panel.allowedFileTypes = ["html", "htm"]
-        }
-        panel.begin { resp in
-            completionHandler(resp == .OK ? panel.urls : nil)
+        webView.evaluateJavaScript("window.__pickKind || ''") { result, _ in
+            let kind = (result as? String) ?? ""
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = parameters.allowsDirectories
+            panel.canChooseFiles = true
+            panel.nameFieldLabel = T("文件名：", "File name:")
+            if kind == "proto-dir" {
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.title = T("选一个原型文件夹", "Choose a prototype folder")
+                panel.message = T("选择包含 .rp / .zip 或 HTML 文件的文件夹，会先打包再上传", "Choose a folder containing .rp / .zip or HTML files; it will be zipped and uploaded")
+                panel.prompt = T("选择这个文件夹", "Choose This Folder")
+            } else if kind == "proto" {
+                panel.title = T("选一个原型文件", "Choose a prototype file")
+                panel.message = T("选 .rp / .zip / .html / .htm，检查原型问题并对规范做比对", "Pick an .rp / .zip / .html / .htm file to check prototype issues and spec compliance")
+                panel.prompt = T("选择这个文件", "Choose This File")
+                if #available(macOS 11.0, *) {
+                    var types: [UTType] = [.html, .zip]
+                    if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
+                    panel.allowedContentTypes = types
+                } else {
+                    panel.allowedFileTypes = ["rp", "zip", "html", "htm"]
+                }
+            } else if kind == "spec" {
+                panel.title = T("选一个规范文件", "Choose a spec file")
+                panel.message = T("选 .docx / .pdf / .md / .txt / .json 规范文档，用于提炼或对比设计规范", "Pick a .docx / .pdf / .md / .txt / .json document to extract or compare a design spec")
+                panel.prompt = T("选择这个文件", "Choose This File")
+                if #available(macOS 11.0, *) {
+                    var types: [UTType] = [.pdf, .json, .plainText]
+                    if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
+                    if let md = UTType(filenameExtension: "md") { types.append(md) }
+                    panel.allowedContentTypes = types
+                } else {
+                    panel.allowedFileTypes = ["docx", "pdf", "md", "txt", "json"]
+                }
+            } else {
+                panel.title = T("选一个网页文件", "Choose a webpage file")
+                panel.message = T("选 .html 或 .htm，转成能改的 Axure 原型", "Pick an .html or .htm file to turn into an editable Axure prototype")
+                panel.prompt = T("转换这个文件", "Convert This File")
+                if #available(macOS 11.0, *) {
+                    panel.allowedContentTypes = [.html]
+                } else {
+                    panel.allowedFileTypes = ["html", "htm"]
+                }
+            }
+            panel.begin { resp in
+                completionHandler(resp == .OK ? panel.urls : nil)
+            }
         }
     }
 

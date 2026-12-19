@@ -1898,7 +1898,9 @@ function openAiPanel() {
   }).catch(() => {}); }
   setTimeout(() => { const t = $('#ta'); if (t) t.focus(); }, 60);
 }
+function setPickHint(kind) { window.__pickKind = kind || ''; }
 function openFilePicker() {
+  setPickHint('html');
   $('#fileIn').click();
 }
 function updateAiNote() {
@@ -2591,7 +2593,7 @@ function bind() {
       console.warn('[bind] #newTabs missing');
     }
   }
-  $s('#btnPick').onclick = () => $('#fileIn').click();
+  $s('#btnPick').onclick = () => openFilePicker();
   $s('#fileIn').onchange = e => {
     const f = e.target.files?.[0];
     if (f) submitFile(f);
@@ -2599,7 +2601,7 @@ function bind() {
   };
 
   $s('#btnNewGo').onclick = () => {
-    if (NEWHT === 'file') { $('#fileIn').click(); return; }
+    if (NEWHT === 'file') { openFilePicker(); return; }
     submitPrompt();
   };
   // 生成按钮常亮可点：空输入时点它给提示，不再把按钮置灰（置灰后浅色背景上几乎看不见）
