@@ -329,3 +329,33 @@
   .ck-tabs{margin:0 -14px 14px;padding:0 10px}
   .ck-stats{grid-template-columns:repeat(2,1fr)}
 }
+
+/* 简约准备页：一张卡片、三段、轻量提示 */
+.ck-wrap.ck-prep{max-width:760px;gap:14px}
+#checkupView .ck-wrap.ck-prep{max-width:760px}
+.ck-prep .ck-card-prem{padding:2px 22px;border-radius:18px;box-shadow:0 14px 44px rgba(30,50,90,.07);border-color:var(--line)}
+.ck-prep .ck-section{padding:18px 0;border-bottom:1px solid var(--line)}
+.ck-prep .ck-section:last-child{border-bottom:0}
+.ck-prep .ck-sec-label{font-size:12px;font-weight:650;color:var(--ink2);margin-bottom:9px;display:flex;align-items:center;gap:7px}
+.ck-prep .ck-sec-label > span{font-size:10.5px;font-weight:500;color:var(--muted);background:var(--sunken);padding:2px 7px;border-radius:999px}
+.ck-prep .ck-drop-min{padding:14px 16px;background:var(--card2);border:1px dashed var(--line-in);border-radius:12px;gap:12px}
+.ck-prep .ck-drop-min:hover{border-color:var(--brand-b);background:var(--brand-w)}
+.ck-prep .ck-drop-min .ck-drop-ico{width:34px;height:34px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
+.ck-prep .ck-drop-min .ck-drop-main b{font-size:13px;margin-bottom:2px}
+.ck-prep .ck-drop-min .ck-drop-main span{font-size:11px;line-height:1.45}
+.ck-prep .ck-drop-min .ck-btn{height:28px;padding:0 11px;font-size:12px;border-radius:7px}
+.ck-prep .ck-sec-opts{padding:14px 0 16px}
+.ck-opts-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ck-opts-inline .ck-check{padding:5px 10px;font-size:11.5px;border-radius:7px;background:var(--card);white-space:nowrap}
+.ck-opts-inline .ck-check.disabled{opacity:.55}
+.ck-opts-inline .ck-checks{gap:6px}
+.ck-opts-sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+.ck-fmt-label{font-size:11.5px;color:var(--muted);margin-right:2px}
+.ck-prep .ck-start{height:36px;padding:0 24px;border-radius:10px;font-size:13px;font-weight:600;box-shadow:0 6px 18px rgba(37,99,235,.18)}
+.ck-prep .ck-row.end{margin-top:2px}
+.ck-prep .ck-file{padding:10px 12px;border-radius:10px}
+@media (max-width:820px){.ck-wrap.ck-prep{max-width:100%}.ck-prep .ck-card-prem{padding:2px 14px}.ck-prep .ck-drop-min{flex-wrap:wrap}.ck-prep .ck-drop-side{width:100%;justify-content:flex-start}}
+
+/* 准备页整体去掉多余圆框和说明密度 */
+#checkupView[data-step="prepare"] .ck-body{padding-top:8px}
+#checkupView[data-step="prepare"] .ck-card{padding:0}

@@ -333,8 +333,7 @@
   }
   function topHtml() {
     var running = CS.step === 'running';
-    return '<span class="ck-hint">' + esc(T(CS.mode === 'spec' ? '从设计规范 / HTML / Axure 原型提炼可复用的设计规范；AI 开启时只发送解析后的条款。' : '检查原型文件的结构、可编辑性与规范符合性；默认只在本机处理。')) + '</span>'
-      + '<span class="ck-grow"></span>'
+    return '<span class="ck-grow"></span>'
       + '<button class="ck-btn sm" data-act="open-history">历史记录</button>';
   }
   function bodyHtml() {
@@ -355,34 +354,36 @@
   // ---------- 准备步骤 ----------
   function prepareHtml() {
     var isSpec = CS.mode === 'spec';
-    var html = '<div class="ck-wrap">';
+    var html = '<div class="ck-wrap ck-prep">';
+    html += '<div class="ck-card ck-card-prem">';
     if (!isSpec) {
-      html += '<div class="ck-card"><div class="ck-title">原型文件 <span class="ck-sub">Axure .rp · Axure HTML 包 .zip · 单页 .html / .htm；可点击选择文件夹或整文件夹拖入（自动打包 zip 上传）</span></div>' + protoSectionHtml() + '</div>';
-      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">可选 · HTML / Axure / Word / PDF 等，上传后追加「规范符合性」比对</span></div>' + specSectionHtml(false) + '</div>';
+      html += '<div class="ck-section"><div class="ck-sec-label">' + L('原型', 'Prototype') + ' <span>' + L('必选', 'Required') + '</span></div>' + protoSectionHtml() + '</div>';
+      html += '<div class="ck-section"><div class="ck-sec-label">' + L('规范', 'Spec') + ' <span>' + L('可选', 'Optional') + '</span></div>' + specSectionHtml(false) + '</div>';
     } else {
-      html += '<div class="ck-card"><div class="ck-title">规范文件 <span class="ck-sub">支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json</span></div>' + specSectionHtml(true) + '</div>';
+      html += '<div class="ck-section"><div class="ck-sec-label">' + L('规范文件', 'Spec file') + '</div>' + specSectionHtml(true) + '</div>';
     }
-    html += '<div class="ck-card"><div class="ck-title">选项</div>' + optionsHtml() + '</div>';
+    html += '<div class="ck-section ck-sec-opts">' + optionsHtml() + '</div>';
+    html += '</div>';
     html += errorAlertHtml();
     var disabled = !canStart();
     var startWhy = startDisabledTitle();
     html += '<div class="ck-row end">' + (CS.busy ? '<span class="ck-muted">正在校验…</span>' : '')
-      + '<button class="ck-btn pri" data-act="start-check" ' + (disabled ? 'disabled aria-disabled="true"' : '')
+      + '<button class="ck-btn pri ck-start" data-act="start-check" ' + (disabled ? 'disabled aria-disabled="true"' : '')
       + ' title="' + esc(startWhy || '') + '" aria-label="' + esc(startWhy || (isSpec ? '开始提炼' : '开始检查')) + '">' + (isSpec ? '开始提炼' : '开始检查') + '</button></div>';
     html += '</div>';
     return html;
   }
-  function dropHtml(zone, title, sub) {
-    var ico = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15v3.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V15" stroke-linecap="round"/></svg>';
+  function dropHtml(zone, title, sub, tip) {
+    var ico = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15v3.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V15" stroke-linecap="round"/></svg>';
     var acts;
-    if (zone === 'spec') acts = '<button class="ck-btn sm" data-act="pick-spec-file" type="button">' + L('选择规范文件', 'Choose spec file') + '</button>';
+    if (zone === 'spec') acts = '<button class="ck-btn sm" data-act="pick-spec-file" type="button">' + L('选择文件', 'Choose file') + '</button>';
     else acts = '<button class="ck-btn sm pri" data-act="pick-proto-file" type="button">' + L('选择文件', 'Choose file') + '</button><button class="ck-btn sm" data-act="pick-proto-folder" type="button">' + L('选择文件夹', 'Choose folder') + '</button>';
-    return '<div class="ck-drop" data-drop="' + zone + '" data-no-i18n><div class="ck-drop-ico">' + ico + '</div><div class="ck-drop-main"><b>' + esc(title) + '</b><span>' + esc(sub) + '</span></div><div class="ck-drop-side">' + acts + '</div></div>';
+    return '<div class="ck-drop ck-drop-min" data-drop="' + zone + '" data-no-i18n' + (tip ? ' title="' + esc(tip) + '"' : '') + '><div class="ck-drop-ico">' + ico + '</div><div class="ck-drop-main"><b>' + esc(title) + '</b><span>' + esc(sub) + '</span></div><div class="ck-drop-side">' + acts + '</div></div>';
   }
   function protoSectionHtml() {
     var p = CS.proto, html = '';
     if (!p) {
-      html += dropHtml('proto', L('拖入原型文件或文件夹', 'Drop a prototype file or folder here'), L('单文件上限：.rp 100MB · .zip 200MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000', 'Per-file limits: .rp 100MB · .zip 200MB · .html/.htm 50MB; folder total ≤ 500MB, files ≤ 20000'));
+      html += dropHtml('proto', L('拖入原型文件或文件夹', 'Drop a prototype file or folder here'), L('Axure .rp · HTML · .zip', 'Axure .rp · HTML · .zip'), '单文件上限：.rp 100MB · .zip 200MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000；文件夹在本机按原目录打包 zip 后上传');
       html += '<input type="file" id="ckProtoFile" accept=".rp,.zip,.html,.htm" hidden><input type="file" id="ckProtoDir" webkitdirectory hidden>';
       return html;
     }
@@ -393,16 +394,13 @@
       + '<button class="ck-btn xs" data-act="pick-proto-file">换文件</button><button class="ck-btn xs" data-act="pick-proto-folder">换文件夹</button><button class="ck-btn xs ghost" data-act="remove-proto">移除</button>'
       + '</div></div>';
     if (p.error) html += '<div class="ck-mt8">' + errorAlertHtml(p.error) + '</div>';
-    html += '<div class="ck-folder-hint">' + T("支持单文件与整文件夹拖入（已上传后也可以直接拖新文件替换）；文件夹会先在本机按原目录结构打包为 zip（不压缩）再上传，.DS_Store / __MACOSX 等系统文件自动忽略。") + '</div>';
     html += '<input type="file" id="ckProtoFile" accept=".rp,.zip,.html,.htm" hidden><input type="file" id="ckProtoDir" webkitdirectory hidden>';
     return html;
   }
   function specSectionHtml(main) {
     var s = CS.spec, html = '';
     if (!s) {
-      html += dropHtml('spec', L('拖入规范文件', 'Drop a spec document here'), main ? L('支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于提炼颜色 / 字体 / 间距 / 组件 / 布局约定', 'Supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json; used to extract colors / fonts / spacing / components / layout conventions') : L('可选：支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', 'Optional: supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json'));
-      html += main ? '<div class="ck-folder-hint">' + T("提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。") + '</div>'
-        : '<div class="ck-folder-hint">' + T("规范条款按规则抽取（可量化条款自动判定，主观条款进入人工核对清单）；开启「AI 规范增强」可额外归纳条款。") + '</div>';
+      html += dropHtml('spec', L('拖入规范文件', 'Drop a spec document here'), L('HTML / Axure / Word / PDF / 文本', 'HTML / Axure / Word / PDF / text'), main ? '用于提炼颜色、字体、间距、组件、布局约定；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json' : '可选；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于规范符合性比对');
       html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
       return html;
     }
@@ -427,8 +425,6 @@
       if (!_cnt) _pw.push('没有从这份规范里解析出任何条款（可能是扫描件/加密 PDF 或文档里没有规范内容）；仍可开始，但规范比对会缺少依据。建议换一份可复制文字的文件重试。');
       if (_pw.length) html += '<div class="ck-alert warn" style="margin-top:8px"><div>' + _pw.map(function (x) { return '· ' + esc(warnText(x)); }).join('<br>') + '</div></div>';
     }
-    html += main ? '<div class="ck-folder-hint">' + T("提炼内容：设计 Token（颜色、字体、间距、组件、布局）、可读性约定，生成 design-spec.md / .html（可加 Word / PDF）与 design-tokens.json。") + '</div>'
-      : '<div class="ck-folder-hint">' + T("规范条款按规则抽取；上传成功后可在结果页查看「规范符合性」比对。") + '</div>';
     html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
     return html;
   }
@@ -457,31 +453,24 @@
     return '开启后将发送：页面名、元件名 / 候选命名、文案片段与动作摘要' + (parts.length ? '（约 ' + parts.join(' / ') + '）' : '') + '；不发送原文件、截图与图片。';
   }
   function optionsHtml() {
-    var html = '', anyAi = false;
+    var html = '<div class="ck-opts-inline">';
     if (CS.mode === 'checkup') {
       var b = aiBlocked('semantic'), on = CS.opts.aiSemantic && !b;
-      if (on) anyAi = true;
-      html += optHtml('ckAiSemantic', 'AI 语义检查', '用模型发现规则查不出的体验与语义问题（对齐、溢出、可读性、文案等），会消耗一次模型请求。', on, b,
-        b ? '未配置模型：请先在「设置」里配置模型，或保持关闭使用离线规则模式。' : '');
-      html += '<div class="ck-muted ck-mt6" style="padding-left:2px">' + esc(aiScopeText()) + '</div>';
+      html += '<label class="ck-check' + (b ? ' disabled' : '') + '"' + (b ? ' title="' + esc('未配置模型：请先在「设置」里配置模型，或保持关闭使用离线规则模式。') + '"' : '') + '><input type="checkbox" id="ckAiSemantic"' + (on ? ' checked' : '') + (b ? ' disabled' : '') + '>' + L('AI 语义检查', 'AI semantic check') + '</label>';
     }
     if (aiApplies('specEnhance')) {
       var b2 = aiBlocked('specEnhance'), on2 = CS.opts.aiSpecEnhance && !b2;
-      if (on2) anyAi = true;
-      html += '<div class="ck-mt8">' + optHtml('ckAiSpec', 'AI 规范增强', CS.mode === 'spec' ? '用模型归纳设计规范章节与说明（Token 统计仍按规则进行）。' : '用模型归纳规范条款，并让报告中的规范比对更完整。', on2, b2,
-        b2 ? '未配置模型：请先在「设置」里配置模型，或保持关闭使用离线模式。' : '') + '</div>';
-    }
-    if (!anyAi) {
-      html += '<div class="ck-muted ck-mt8">' + (CS.mode === 'checkup' && !(CS.spec && CS.spec.uploadId) ? '离线规则模式：仅执行离线规则，不调用模型。' : '离线规则模式：规范条款按规则抽取，规范正文按模板生成；不调用模型。') + '</div>';
+      html += '<label class="ck-check' + (b2 ? ' disabled' : '') + '"' + (b2 ? ' title="' + esc('未配置模型：请先在「设置」里配置模型，或保持关闭使用离线模式。') + '"' : '') + '><input type="checkbox" id="ckAiSpec"' + (on2 ? ' checked' : '') + (b2 ? ' disabled' : '') + '>' + L('AI 规范增强', 'AI spec enhance') + '</label>';
     }
     var hasDocx = CS.opts.formats.indexOf('docx') >= 0, hasPdf = CS.opts.formats.indexOf('pdf') >= 0;
-    var outLabel = CS.mode === 'spec' ? '文档' : '报告';
-    html += '<div class="ck-subtitle">导出格式</div><div class="ck-checks">'
-      + '<label class="ck-check disabled" title="HTML ' + outLabel + '固定生成"><input type="checkbox" checked disabled>HTML ' + outLabel + '（固定）</label>'
-      + '<label class="ck-check"><input type="checkbox" id="ckFmtDocx"' + (hasDocx ? ' checked' : '') + '>Word ' + outLabel + '</label>'
-      + '<label class="ck-check"><input type="checkbox" id="ckFmtPdf"' + (hasPdf ? ' checked' : '') + '>PDF ' + outLabel + '</label>'
+    html += '<span class="ck-opts-sep"></span>';
+    html += '<span class="ck-fmt-label">' + L('导出', 'Export') + '</span>';
+    html += '<div class="ck-checks">'
+      + '<label class="ck-check disabled" title="' + esc(L('HTML 固定生成', 'HTML always included')) + '"><input type="checkbox" checked disabled>HTML</label>'
+      + '<label class="ck-check"><input type="checkbox" id="ckFmtDocx"' + (hasDocx ? ' checked' : '') + '>Word</label>'
+      + '<label class="ck-check"><input type="checkbox" id="ckFmtPdf"' + (hasPdf ? ' checked' : '') + '>PDF</label>'
       + '</div>';
-    if (CS.mode === 'spec') html += '<div class="ck-muted ck-mt6">规范文档另固定生成 design-spec.md。</div>';
+    html += '</div>';
     if (CS.aiNotice) html += '<div class="ck-alert warn ck-mt8"><div>' + esc(CS.aiNotice) + '</div></div>';
     return html;
   }
