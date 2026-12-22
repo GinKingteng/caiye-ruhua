@@ -3770,9 +3770,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
     } else if (ix.kind === 'probe-toggle') {
       const ev = ix.event || 'click';
+      // 目标已折进动态面板状态（tab/浮层）时显隐由 setPanelState 负责；再补 toggle 会生成
+      // 页面作用域指向面板内部元件的无效引用（E_REFERENCE，如 aria-expanded 的 tab 按钮）。
+      const hasPanelSwitch = Array.isArray(trigger.on?.[ev]) && trigger.on[ev].some(a => a && a.type === 'set-panel-state');
       for (const id of ix.targetIds || []) {
         const n = nodeOf(id); if (!n) continue;
-        for (const t of subtreeOf([n])) push(trigger, ev, { type: 'toggle', target: t.id, duration: 0 });
+        if (hasPanelSwitch || panelByTarget.has(n.id) || foldedNodePanel.has(n.id)) continue;
+        for (const t of subtreeOf([n])) {
+          if (panelByTarget.has(t.id) || foldedNodePanel.has(t.id)) continue;
+          push(trigger, ev, { type: 'toggle', target: t.id, duration: 0 });
+        }
       }
     }
     report.converted++;
