@@ -2777,6 +2777,13 @@ async function extractInBrowserDom() {
     try {
       const _skipTags = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
       const _knownOverlay = /(^|\s|[-_])(modal|dialog|drawer|popup|overlay|menu|dropdown|toast|tooltip)(\s|$|[-_])/i;
+      // 已被采集为交互目标（hover 菜单/点击展开/探针浮层）的隐藏块不是“丢失内容”。
+      const _keptHidden = new Set();
+      try {
+        for (const ix of (ixInteractions || [])) {
+          for (const id of [...((ix && ix.targetIds) || []), ...((ix && ix.hideTargetIds) || [])]) _keptHidden.add(String(id));
+        }
+      } catch (e) {}
       const scanHidden = (el) => {
         if (!el || el.nodeType !== 1 || hiddenBlocks.length >= 30) return;
         if (_skipTags.test(el.tagName)) return;
@@ -2784,6 +2791,7 @@ async function extractInBrowserDom() {
         const hidden = !!el.hidden || cs.display === 'none' || cs.visibility === 'hidden';
         if (hidden) {
           const cls = String(el.className || '');
+          if (el.id && _keptHidden.has(String(el.id))) return;
           if (el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true') return;
           if (_knownOverlay.test(cls)) return;
           const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();

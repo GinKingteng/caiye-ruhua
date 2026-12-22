@@ -155,6 +155,7 @@ async function main() {
     const rp1 = dir ? newestRp1(dir) : '';
     check(rp1.includes('on.mouseover:') && rp1.includes('on.mouseout:') && rp1.includes('show target='), 'hover 菜单生成显式显示/隐藏交互', rp1.slice(0, 120));
     check(rp1.includes('全部项目') && rp1.includes('已归档'), 'hover 菜单内容进入产物', '');
+    check(!(Array.isArray(d.warnings) ? d.warnings : []).some(w => w.includes('初始隐藏的内容未纳入原生稿')), '已生成 hover 交互的隐藏菜单不误报为丢失', (d.warnings || []).join(' | ').slice(0, 160));
   } catch (e) { check(false, 'hover-menu 导入', e.message); }
 
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
