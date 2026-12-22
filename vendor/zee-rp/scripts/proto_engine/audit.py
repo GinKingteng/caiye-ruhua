@@ -893,7 +893,9 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
             bx, by, bw, bh = other_ink
             ix1, iy1 = max(ix, bx), max(iy, by)
             ix2, iy2 = min(ix + iw, bx + bw), min(iy + ih, by + bh)
-            if ix2 > ix1 and iy2 > iy1:
+            # 1–2px 的墨迹相接通常来自字体抗锯齿/亚像素取整（表格线、相邻文本块），不是真正的文字压叠；
+            # 只在横向与纵向重叠都达到 3px 才计为文字重叠。
+            if ix2 > ix1 and iy2 > iy1 and (ix2 - ix1) >= 3 and (iy2 - iy1) >= 3:
                 text_overlap_count += 1
                 failures.append({"gate": "no_text_overlap", "severity": "structural",
                                  "widget": a.get("name", ""), "widget2": b.get("name", ""),
