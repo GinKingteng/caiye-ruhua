@@ -1101,7 +1101,18 @@ async function extractInBrowserDom() {
       if (cached) return cached;
       const rows = [...(tableEl.rows || [])];
       if (!rows.length) return null;
-      const rowRects = rows.map(r => r.getBoundingClientRect());
+      // 某些浏览器布局下（如带 hidden 明细行的表格）tbody 后的 tr 矩形会塌成 2px，
+      // 但 td 仍有正常高度；逐行取 tr 矩形与单元格并集里更高的那个，避免整行元件压成 2px。
+      const rowRects = rows.map(r => {
+        const rr = r.getBoundingClientRect();
+        if (rr.height >= 4) return rr;
+        const cbs = [...r.cells].map(c => c.getBoundingClientRect()).filter(b => b.height > 0 && b.width > 0);
+        if (!cbs.length) return rr;
+        const top = Math.min(...cbs.map(b => b.top)), bottom = Math.max(...cbs.map(b => b.bottom));
+        const left = Math.min(...cbs.map(b => b.left)), right = Math.max(...cbs.map(b => b.right));
+        if (bottom - top <= rr.height) return rr;
+        return { top, bottom, left, right, width: right - left, height: bottom - top };
+      });
       const trRect = tableEl.getBoundingClientRect();
       const byCell = new Map();
       const occ = rows.map(() => []);
@@ -1139,11 +1150,18 @@ async function extractInBrowserDom() {
       }
       for (let c = 1; c <= cols; c++) if (colEdge[c] === null) colEdge[c] = colEdge[c - 1];
       for (let c = cols - 1; c >= 0; c--) if (colEdge[c] === null) colEdge[c] = colEdge[c + 1];
-      const rowEdge = rowRects.map(r => Math.round(r.top + sy));
-      for (let r = 1; r < rowEdge.length; r++) if (rowEdge[r] < rowEdge[r - 1]) rowEdge[r] = rowEdge[r - 1];
-      rowEdge.push(Math.round(rowRects[rowRects.length - 1].bottom + sy));
-      if (rowEdge[rowEdge.length - 1] < rowEdge[rowEdge.length - 2]) {
-        rowEdge[rowEdge.length - 1] = rowEdge[rowEdge.length - 2];
+      // 行边界必须按顺序累计高度，不能用每行 top：display:none 的明细行 top=0，会把后续可见行的
+      // 上边界压成上一行 top，导致整行高度塌成 0/2px（样本 05 的 78 条 no_text_clip 根因）。
+      const visibleRows = rowRects.filter(r => r.height > 0);
+      const firstTop = visibleRows.length ? visibleRows[0].top : trRect.top;
+      const rowEdge = [Math.round(firstTop + sy)];
+      for (const rr of rowRects) {
+        rowEdge.push(rowEdge[rowEdge.length - 1] + Math.max(0, Math.round(rr.height)));
+      }
+      if (visibleRows.length) {
+        // 末尾以最后一个可见行 bottom 对齐，消除逐行 round 的 1px 累积差
+        const lastBottom = Math.round(Math.max(...visibleRows.map(r => r.bottom)) + sy);
+        if (lastBottom >= rowEdge[rowEdge.length - 2]) rowEdge[rowEdge.length - 1] = lastBottom;
       }
       const geom = {
         byCell, colEdge, rowEdge, cols, rowCount: rows.length,
