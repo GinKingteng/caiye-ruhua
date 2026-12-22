@@ -112,6 +112,7 @@ async function main() {
     check(r.status === 200 && d.ok === true, 'fixed-sticky 导入成功', JSON.stringify(d).slice(0, 160));
     const ws = Array.isArray(d.warnings) ? d.warnings : [];
     check(ws.some(w => w.includes('滚动时不会固定在视口')), 'fixed/sticky 定位给出明确告警', ws.join(' | ').slice(0, 160));
+    check(!ws.some(w => w.includes('弹窗内固定布局')), '弹窗自身 fixed 不按滚动固定条误报', ws.join(' | ').slice(0, 160));
   } catch (e) { check(false, 'fixed-sticky 导入', e.message); }
 
   // 1e. 滚动/裁剪容器：超出可视区的内容在原生稿不可滚动，必须如实告警

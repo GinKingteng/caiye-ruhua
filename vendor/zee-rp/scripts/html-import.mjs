@@ -2809,6 +2809,10 @@ async function extractInBrowserDom() {
         const cs = getComputedStyle(el);
         const pos = cs.position;
         if (pos !== 'fixed' && pos !== 'sticky') continue;
+        // 弹窗/抽屉自身常为 position:fixed，它们会被折进动态面板或由「可交互原页」承载，不按滚动固定条告警。
+        try {
+          if (el.closest('.modal,.dialog,.drawer,.popup,.overlay,.lightbox,[role="dialog"],[aria-modal="true"]')) continue;
+        } catch (e) {}
         const r = el.getBoundingClientRect();
         if (r.width * r.height < 400) continue;
         const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
