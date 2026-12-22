@@ -212,6 +212,23 @@ async function main() {
     check(!!audit && (audit.failures || []).length === 0, 'emoji-mixed 审计无缺字/重叠误报', JSON.stringify((audit && audit.failures) || []).slice(0, 160));
   } catch (e) { check(false, 'emoji-mixed 导入', e.message); }
 
+  // 1h. 行内底色徽标 / 纯勾号图标 / 带 spans 的换行段落：
+  //    - 有底色的 inline 子元素保留独立形状（铜色徽标不能丢底色只剩深色字）
+  //    - 单独的 ✓ 是图标不是复选框（不能变成「☑ 选项」溢出）
+  //    - 多行 spans 第二行要回到段首 x，不能接在第一行右侧压到邻列
+  try {
+    const r = await postImport('inline-styled-text.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'inline-styled-text 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(!/checkbox[^\n]*选项/.test(rp1), '单独的勾号/数字图标不被误转复选框', rp1.match(/checkbox[^\n]*/)?.[0] || '');
+    check(rp1.includes('HL') && rp1.includes('设计装机容量'), '徽标文字与换行段落文字保留');
+    let audit = null;
+    try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    check(!!audit && (audit.failures || []).length === 0, 'inline-styled-text 审计无重叠/裁切/不可见误报', JSON.stringify((audit && audit.failures) || []).slice(0, 200));
+  } catch (e) { check(false, 'inline-styled-text 导入', e.message); }
+
   // 2b. 真实拓扑样例（含弹窗/右键）：设置环境变量 CAIYE_REAL_SAMPLE 指向原始 HTML 时运行
   if (process.env.CAIYE_REAL_SAMPLE && fs.existsSync(process.env.CAIYE_REAL_SAMPLE)) {
     try {

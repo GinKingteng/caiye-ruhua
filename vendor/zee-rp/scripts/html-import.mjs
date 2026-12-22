@@ -887,7 +887,19 @@ async function extractInBrowserDom() {
 
     const onlyInlineChildren = el => {
       if (el.children.length === 0) return true;
-      return Array.from(el.children).every(ch => INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0 && !ch.hasAttribute('data-zi-ixshow'));
+      return Array.from(el.children).every(ch => {
+        if (!(INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0 && !ch.hasAttribute('data-zi-ixshow'))) return false;
+        // 行内元素自带底色/边框/背景图（如 .brand-mark 的橙色徽标）不能并进纯文本 spans，
+        // 否则底色和圆角会丢，文字只剩一个颜色（深色字落在深色底上会像消失）。
+        const cs = getComputedStyle(ch);
+        // 绝对定位的小角标（红点数字等）仍按行内片段处理，避免父级裸文字（如 emoji）掉出栅格化路径
+        if (cs.position === 'absolute' || cs.position === 'fixed') return true;
+        const bg = cs.backgroundColor || '';
+        const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
+        return !(hasBg || hasImg || hasBorder);
+      });
     };
 
     // 容器里同时有图标和裸文字（如 <a><svg/>工作台</a>）时，把裸文字提成一个 label 子节点
@@ -2217,7 +2229,8 @@ async function extractInBrowserDom() {
           // 否则文字按宽度重排会错位（系统设置页踩过）
           {
             const _m = txt.match(/^\s*([☑☐✓✔✗✕■□●○])\s*(.*)$/);
-            if (_m) {
+            // 只有符号本身、没有标签文字的（✓ 打勾图标等）不是复选框，交给后面纯图标分支画成图
+            if (_m && _m[2].trim()) {
               return {
                 ...base,
                 kind: 'checkbox',

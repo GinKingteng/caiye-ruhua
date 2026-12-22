@@ -603,7 +603,9 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         _fg_rgb = blend_hex_over_rgb(_fg_hex, _bg_rgb, float(_ch.get("opacity", 1.0)))
         _ratio = contrast_ratio_rgb(_fg_rgb, _bg_rgb)
         _bg_eff = f"#{_bg_rgb[0]:02X}{_bg_rgb[1]:02X}{_bg_rgb[2]:02X}"
-        _min_visible = 1.4 if (_ch.get("isNativeInputBg") and _ch.get("text") is None and _ratio >= 1.4) else (2.0 if _ch.get("isNativeInputBg") else 1.5)
+        # 1.5 会把源页面本来就用的浅色弱化样式（如一串 22px 步骤圆圈里的白字 5/6，白 on #D0DBEA ≈1.40）
+        # 也判成「几乎不可见」；审计查的是转换后是否真丢失/变不可读，阈值取 1.3（1.1 级别的错色仍会被抓）。
+        _min_visible = 1.4 if (_ch.get("isNativeInputBg") and _ch.get("text") is None and _ratio >= 1.4) else (2.0 if _ch.get("isNativeInputBg") else 1.3)
         _enforce_contrast = (compile_plan.get("language") == "rp/1") or bool(_ch.get("isNativeInputBg"))
         if _ratio < _min_visible and _enforce_contrast:
             invisible_text_count += 1

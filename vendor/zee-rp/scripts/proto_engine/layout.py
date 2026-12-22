@@ -1686,37 +1686,87 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                     return [bg_shape, txt_shape]
             if not has_native_style and resolved_spans and len(resolved_spans) > 1 and not fill_h and not stroke_h:
                 max_sp_sz = max(snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS) for sp in resolved_spans)
+                # 带 spans 的段落换行：html-import 的 spans 只带样式、不带 '\n'，
+                # 换行信息在段落 text 里。按 text 的行长把 spans 切成多行，逐行流式排布，
+                # 否则第二行会被接到第一行后面（Hero 统计卡两列互相压字）。
+                plain_for_lines = "".join(str(sp.get("text", "")) for sp in resolved_spans)
+                full_for_lines = str(node.get("text", node.get("content", "")))
+                line_bounds = []
+                if "\n" in full_for_lines and plain_for_lines:
+                    _pos = 0
+                    _ok = True
+                    _bounds = []
+                    for _ln in full_for_lines.split("\n")[:-1]:
+                        _seg = _ln.strip()
+                        if _seg:
+                            _idx = plain_for_lines.find(_seg, _pos)
+                            if _idx < 0:
+                                _ok = False
+                                break
+                            _pos = _idx + len(_seg)
+                        _bounds.append(_pos)
+                    if _ok:
+                        line_bounds = _bounds
+                line_step = float(node.get("lineHeight") or 0) or max(18, int(round(max_sp_sz * 1.4)))
+                span_lines = [[]]
+                if line_bounds:
+                    _bi = 0
+                    _gpos = 0
+                    for _sp in resolved_spans:
+                        _raw = str(_sp.get("text", ""))
+                        _at = 0
+                        while _at < len(_raw):
+                            while _bi < len(line_bounds) and _gpos >= line_bounds[_bi]:
+                                _bi += 1
+                                span_lines.append([])
+                            _limit = line_bounds[_bi] if _bi < len(line_bounds) else None
+                            _take = len(_raw) - _at if _limit is None else max(1, min(len(_raw) - _at, _limit - _gpos))
+                            _piece = _raw[_at:_at + _take]
+                            if _piece.strip():
+                                span_lines[-1].append((_sp, _piece))
+                            _gpos += len(_piece)
+                            _at += _take
+                else:
+                    span_lines = [[(sp, str(sp.get("text", ""))) for sp in resolved_spans]]
                 span_layout = []
-                rel_x = 0
-                prev_trail_sp = 0
-                for sp_idx, sp in enumerate(resolved_spans, start=1):
-                    raw_stxt = str(sp.get("text", ""))
-                    stxt = raw_stxt.strip()
-                    if not stxt:
-                        if span_layout:
-                            prev_trail_sp = max(prev_trail_sp, len(raw_stxt))
+                sp_counter = 0
+                for line_idx, line_spans in enumerate(span_lines):
+                    rel_x = 0
+                    prev_trail_sp = 0
+                    line_layout = []
+                    line_y = ny + line_idx * line_step
+                    for sp, raw_stxt in line_spans:
+                        stxt = raw_stxt.strip()
+                        if not stxt:
+                            if line_layout:
+                                prev_trail_sp = max(prev_trail_sp, len(raw_stxt))
+                            continue
+                        lead_sp = len(raw_stxt) - len(raw_stxt.lstrip(" "))
+                        trail_sp = len(raw_stxt) - len(raw_stxt.rstrip(" "))
+                        s_sz = snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS)
+                        s_wt = snap_token(sp.get("fontWeight", sp.get("weight", fwt)), FONT_WEIGHT_TOKENS)
+                        s_col = sp.get("_resolved_color") or txt_h
+                        tw_s, _ = measure_text(stxt, s_sz, s_wt)
+                        sw_box = max(12, tw_s + 2)
+                        sh_box = max(18, min(int(round(line_step)), int(round(s_sz * 1.35))))
+                        sy_box = line_y + max(0, int(round((line_step - sh_box) / 2)))
+                        sp_count = lead_sp + prev_trail_sp
+                        gap_px = 0 if not line_layout else (max(4, sp_count * max(4, int(round(s_sz * 0.3)))) if sp_count > 0 else 2)
+                        rx = rel_x + gap_px
+                        rel_x = rx + sw_box
+                        prev_trail_sp = trail_sp
+                        line_layout.append((sp, rx, sy_box, sw_box, sh_box, stxt, s_sz, s_wt, s_col))
+                    if not line_layout:
                         continue
-                    lead_sp = len(raw_stxt) - len(raw_stxt.lstrip(" "))
-                    trail_sp = len(raw_stxt) - len(raw_stxt.rstrip(" "))
-                    s_sz = snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS)
-                    s_wt = snap_token(sp.get("fontWeight", sp.get("weight", fwt)), FONT_WEIGHT_TOKENS)
-                    s_col = sp.get("_resolved_color") or txt_h
-                    tw_s, _ = measure_text(stxt, s_sz, s_wt)
-                    sw_box = max(12, tw_s + 2)
-                    sh_box = nh if s_sz >= max_sp_sz else max(18, min(nh, int(round(s_sz * 1.35))))
-                    sy_box = ny if s_sz >= max_sp_sz else (ny + nh - sh_box - max(1, int(round((nh - max_sp_sz) * 0.25))))
-                    sp_count = lead_sp + prev_trail_sp
-                    gap_px = 0 if not span_layout else (max(4, sp_count * max(4, int(round(s_sz * 0.3)))) if sp_count > 0 else 2)
-                    rx = rel_x + gap_px
-                    rel_x = rx + sw_box
-                    prev_trail_sp = trail_sp
-                    span_layout.append((sp_idx, sp, stxt, rx, sy_box, sw_box, sh_box, s_sz, s_wt, s_col))
-                if span_layout:
                     total_span_w = rel_x
                     base_x = (nx + nw - total_span_w) if aln == "right" else ((nx + int(round((nw - total_span_w) / 2))) if aln == "center" else nx)
+                    for sp, rx, sy_box, sw_box, sh_box, stxt, s_sz, s_wt, s_col in line_layout:
+                        sp_counter += 1
+                        span_layout.append((sp_counter, sp, stxt, base_x + rx, sy_box, sw_box, sh_box, s_sz, s_wt, s_col))
+                if span_layout:
                     span_shapes = []
                     for sp_idx, sp, stxt, rx, sy_box, sw_box, sh_box, s_sz, s_wt, s_col in span_layout:
-                        sx_box = base_x + rx
+                        sx_box = rx
                         s_name = unique_emit_name(f"{name}-s{sp_idx}")
                         if cur_modal:
                             modal_targets.append(s_name)

@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Inline Styled Text</title>
+<style>
+body{margin:0;padding:24px;font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;background:#f5f7fa;color:#1f2937}
+.hero{width:640px;background:#10254A;color:#fff;border-radius:10px;padding:20px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{display:inline-block;width:28px;height:28px;border-radius:6px;background:#f0a020;color:#2a1a00;font-size:13px;font-weight:800;text-align:center;line-height:28px}
+.brand-name{font-size:15px;font-weight:600;color:#fff}
+.stage-flow{display:flex;gap:8px;margin-top:16px}
+.stage-dot{width:22px;height:22px;border-radius:50%;background:#d0dbea;color:#fff;font-size:11px;line-height:22px;font-weight:600;text-align:center}
+.done .stage-dot{background:#12915e}
+.hero-rows{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px;font-size:12px;color:#B9D1EF}
+.hero-rows b{display:block;font-size:15px;font-weight:700;color:#fff;margin-bottom:2px}
+</style></head><body>
+<div class="hero">
+  <div class="brand"><span class="brand-mark">HL</span><span class="brand-name">华岭能源</span></div>
+  <div class="stage-flow"><div class="done"><div class="stage-dot">✓</div></div><div><div class="stage-dot">5</div></div></div>
+  <div class="hero-rows">
+    <div><b>160.0 MWp</b>设计装机容量</div>
+    <div><b>98.6 MWp</b>已完成安装</div>
+    <div><b>7.2 亿元</b>累计完成投资</div>
+    <div><b>2027-03</b>计划全容量并网</div>
+  </div>
+</div>
+</body></html>
