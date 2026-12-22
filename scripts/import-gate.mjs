@@ -123,6 +123,18 @@ async function main() {
     check(ws.some(w => w.includes('不保留滚动裁剪')), '溢出滚动容器给出明确告警', ws.join(' | ').slice(0, 160));
   } catch (e) { check(false, 'overflow-scroll 导入', e.message); }
 
+  // 1f. 长页画布：不再压缩到 900 高或强制拆页，底部内容保留
+  try {
+    const r = await postImport('long-page.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'long-page 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    const m = rp1.match(/^page \S+ \[(\d+)x(\d+)\]/m);
+    check(m && Number(m[2]) >= 1400, '长页画布高度随内容延伸', m ? m[1] + 'x' + m[2] : 'no page line');
+    check(rp1.includes('长页页脚版权信息') && rp1.includes('底部文档'), '长页底部文档与页脚保留', '');
+  } catch (e) { check(false, 'long-page 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });
