@@ -3311,6 +3311,9 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (cur.fontSize) out.fontSize = cur.fontSize;
   } else if (cur.kind === 'button') {
     state.formControlCount++;
+    // Axure 按钮默认样式自带白色填充；CSS 里没有底色的透明按钮（悬停/幽灵按钮、链接按钮）必须显式透明，
+    // 否则会在深色渐变背景上变成白底白字。
+    if (!cur.fill && !cur.gradient) out.fill = '#FFFFFF00';
     out.text = cur.text || '按钮';
     if (cur.color) out.color = cur.color;
     if (cur.fontSize) out.fontSize = cur.fontSize;
