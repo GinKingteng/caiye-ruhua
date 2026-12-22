@@ -136,6 +136,16 @@ async function main() {
     check(rp1.includes('长页页脚版权信息') && rp1.includes('底部文档'), '长页底部文档与页脚保留', '');
   } catch (e) { check(false, 'long-page 导入', e.message); }
 
+  // 1g. 无 modal 类名、仅 role=dialog 的隐藏弹窗也应被探针识别
+  try {
+    const r = await postImport('role-dialog.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'role-dialog 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('dynamic-panel #panel_sheet') && rp1.includes('角色弹窗标题'), 'role=dialog 弹窗进入原生面板', rp1.slice(0, 120));
+  } catch (e) { check(false, 'role-dialog 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });

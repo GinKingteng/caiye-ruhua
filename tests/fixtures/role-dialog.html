@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Role 弹窗</title>
+<style>
+body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;background:#f5f7fb;padding:24px}
+#sheet{display:none;position:fixed;left:120px;top:80px;width:360px;background:#fff;border:1px solid #d7dee8;border-radius:12px;padding:16px;box-shadow:0 12px 32px rgba(0,0,0,.15)}
+#sheet.show{display:block}
+</style></head>
+<body>
+<h1>角色弹窗页</h1>
+<button id="openSheet" onclick="document.getElementById('sheet').classList.add('show')">打开弹窗</button>
+<div id="sheet" role="dialog" aria-modal="true" aria-label="角色弹窗">
+  <h2>角色弹窗标题</h2>
+  <p>没有 modal 类名，仅靠 role=dialog 标识。</p>
+  <button id="closeSheet" onclick="document.getElementById('sheet').classList.remove('show')">关闭</button>
+</div>
+</body></html>

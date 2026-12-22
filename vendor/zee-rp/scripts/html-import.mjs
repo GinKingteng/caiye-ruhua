@@ -190,7 +190,9 @@ async function probeDynamicOverlays() {
     const hasHiddenOverlay = elems().some(el => {
       if (vis(el)) return false;
       const name = `${el.id || ''} ${clsOf(el)}`.toLowerCase();
-      if (!/modal|dialog|overlay|drawer|popup|lightbox/.test(name)) return false;
+      const roleHint = String((el.getAttribute && el.getAttribute('role')) || '').toLowerCase() === 'dialog'
+        || String((el.getAttribute && el.getAttribute('aria-modal')) || '').toLowerCase() === 'true';
+      if (!roleHint && !/modal|dialog|overlay|drawer|popup|lightbox/.test(name)) return false;
       return !!(el.querySelector && el.querySelector('button,input,select,textarea,canvas,table'));
     });
     if (!hasHiddenOverlay) { out.notes.push('no-hidden-overlay-candidate'); return out; }
