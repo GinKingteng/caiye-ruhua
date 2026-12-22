@@ -2653,17 +2653,25 @@ async function extractInBrowserDom() {
           try { inst = (window.echarts && window.echarts.getInstanceByDom(node)) || null; } catch (e) {}
           node = node.parentElement;
         }
+        let preferCanvasImage = false;
         try {
           if (inst) {
             readEcharts(inst, rc, res);
           } else if (window.Chart && typeof window.Chart.getChart === 'function') {
             const ch = window.Chart.getChart(cv);
-            if (ch) readChartJs(ch, rc, res);
+            if (ch) {
+              // Chart.js 折线/曲线/面积图按数据重建时只能拆成数百个旋转小方块，呈虚线且失真；
+              // 直接保留 canvas 位图，视觉与原页一致（柱状/饼图仍可重建为可编辑块）。
+              const ct = String((ch.config && ch.config.type) || '').toLowerCase();
+              preferCanvasImage = ct === 'line' || ct === 'radar' || ct === 'scatter' || ct === 'bubble';
+              if (!preferCanvasImage) readChartJs(ch, rc, res);
+            }
           } else if (window.Highcharts && Array.isArray(window.Highcharts.charts)) {
             const hc = window.Highcharts.charts.find(c => c && c.container && c.container.contains(cv));
             if (hc) readHighcharts(hc, rc, res);
           }
         } catch (e) {}
+        if (preferCanvasImage) return;
         if (!res.segs.length && !res.bars.length && !res.axisLabels.length) {
           try { readPixels(cv, rc, res); } catch (e) {}
         }
