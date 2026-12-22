@@ -49,7 +49,7 @@ async function ensureToken() {
 }
 async function postImport(name, opts = {}) {
   await ensureToken();
-  const html = fs.readFileSync(path.join(ROOT, 'tests/fixtures', name), 'utf8');
+  const html = fs.readFileSync(path.isAbsolute(name) ? name : path.join(ROOT, 'tests/fixtures', name), 'utf8');
   const headers = { 'Content-Type': 'application/json' };
   if (__token) headers['X-Caiye-Token'] = __token;
   const r = await fetch(BASE + '/api/import-html', {
@@ -115,6 +115,21 @@ async function main() {
     const rp1 = dir ? newestRp1(dir) : '';
     check(rp1.includes('button #') && /label #/.test(rp1), '夹具内按钮与文本保留');
   } catch (e) { check(false, 'overlay-form-matrix 导入', e.message); }
+
+  // 2b. 真实拓扑样例（含弹窗/右键）：设置环境变量 CAIYE_REAL_SAMPLE 指向原始 HTML 时运行
+  if (process.env.CAIYE_REAL_SAMPLE && fs.existsSync(process.env.CAIYE_REAL_SAMPLE)) {
+    try {
+      const r = await postImport(process.env.CAIYE_REAL_SAMPLE, { rpVersion: '11' });
+      const d = r.data || {};
+      check(r.status === 200 && d.ok === true && Number(d.rpVersionUsed) === 11, '真实拓扑样例导入成功且走 Axure 11', JSON.stringify(d).slice(0, 160));
+      const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+      const rp1 = dir ? newestRp1(dir) : '';
+      check(rp1.includes('节点运行指标对比'), '真实样例的节点对比弹窗内容进入产物');
+      check((rp1.match(/contextmenu/g) || []).length > 0 && /panel\s+#|dynamicPanel/.test(rp1), '真实样例的右键交互/动态面板进入产物');
+    } catch (e) { check(false, '真实拓扑样例导入', e.message); }
+  } else {
+    console.log('  SKIP 真实拓扑样例（设置 CAIYE_REAL_SAMPLE=/path/to/稳定分析系统拓扑图节点对比功能.html 运行）');
+  }
 
   // 3. 既有交互与表格回归
   for (const [file, ver] of [['interact-tabs.html', '9'], ['table-merge.html', '9']]) {
