@@ -2815,6 +2815,31 @@ async function extractInBrowserDom() {
         fixedBlocks.push({ type: pos, id: el.id || null, cls: String(el.className || '').slice(0, 80), text: txt.slice(0, 40), w: Math.round(r.width), h: Math.round(r.height) });
       }
     } catch (e) {}
+    // 记录滚/裁剪容器（overflow hidden/auto/scroll 且内容超出可视区）：Axure 原生稿不保留滚动裁剪。
+    const clippedBlocks = [];
+    try {
+      for (const el of document.querySelectorAll('body *')) {
+        if (clippedBlocks.length >= 20) break;
+        const tag = el.tagName;
+        if (/^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE|OPTION|OPTGROUP|BODY|HTML)$/.test(tag)) continue;
+        const cs = getComputedStyle(el);
+        const ox = cs.overflowX, oy = cs.overflowY;
+        const clipX = ox === 'hidden' || ox === 'auto' || ox === 'scroll';
+        const clipY = oy === 'hidden' || oy === 'auto' || oy === 'scroll';
+        if (!clipX && !clipY) continue;
+        const ch = el.clientHeight, cw = el.clientWidth;
+        const scrollable = oy === 'auto' || oy === 'scroll' || ox === 'auto' || ox === 'scroll';
+        const overY = clipY && el.scrollHeight > ch + 8;
+        const overX = clipX && el.scrollWidth > cw + 8;
+        if (!overY && !overX) continue;
+        if (cw < 24 || ch < 24) continue;
+        // 只报真正可滚动容器或大面积裁剪；单行省略号（几像素溢出）不告警。
+        const bigClip = (clipY && el.scrollHeight > ch + 60) || (clipX && el.scrollWidth > cw + 60);
+        if (!scrollable && !bigClip) continue;
+        const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        clippedBlocks.push({ id: el.id || null, cls: String(el.className || '').slice(0, 80), text: txt.slice(0, 40), overX, overY, scrollH: el.scrollHeight, clientH: ch, scrollW: el.scrollWidth, clientW: cw });
+      }
+    } catch (e) {}
     return {
       title: document.title || 'HTML 导入页',
       url: location.href,
@@ -2832,6 +2857,7 @@ async function extractInBrowserDom() {
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
       hiddenBlocks,
       fixedBlocks,
+      clippedBlocks,
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
@@ -4182,6 +4208,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         nodeCount: state.nodeCount,
         hiddenBlocks: Array.isArray(extracted.hiddenBlocks) ? extracted.hiddenBlocks : [],
         fixedBlocks: Array.isArray(extracted.fixedBlocks) ? extracted.fixedBlocks : [],
+        clippedBlocks: Array.isArray(extracted.clippedBlocks) ? extracted.clippedBlocks : [],
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,

@@ -5267,6 +5267,11 @@ const server = http.createServer(async (req, res) => {
           const kinds = [...new Set(fixedBlocks.map(h => h.type))].map(t => t === 'fixed' ? 'fixed' : 'sticky').join('/');
           srcWarnings.push(`页面有 ${fixedBlocks.length} 处 ${kinds} 定位元素（${names}${fixedBlocks.length > 3 ? ' 等' : ''}）：原生稿按初始位置静态还原，滚动时不会固定在视口；需要完整滚动行为请用「可交互原页」。`);
         }
+        const clippedBlocks = Array.isArray(sm.clippedBlocks) ? sm.clippedBlocks : [];
+        if (clippedBlocks.length) {
+          const names = clippedBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || '').slice(0, 12) + '」').join('、');
+          srcWarnings.push(`页面有 ${clippedBlocks.length} 处滚动/裁剪容器含超出可视区的内容（${names}${clippedBlocks.length > 3 ? ' 等' : ''}）：Axure 原生稿不保留滚动裁剪，内容可能外溢；滚动区域请用「可交互原页」查看。`);
+        }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))
