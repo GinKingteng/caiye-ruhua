@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>合并单元格样本</title>
+<style>
+  body { font:14px "Microsoft YaHei","PingFang SC",sans-serif; background:#f7f8fa; margin:0; padding:32px; }
+  .card { background:#fff; border-radius:12px; padding:24px; width:880px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  h1 { font-size:20px; margin:0 0 6px; color:#1f2a37; }
+  .sub { color:#6b7280; font-size:13px; margin-bottom:16px; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; }
+  th { text-align:left; font-size:12px; color:#6b7280; padding:10px; background:#f9fafb; border:1px solid #e5e7eb; }
+  td { padding:12px 10px; border:1px solid #eef0f3; font-size:13px; color:#1f2a37; }
+  tfoot td { font-weight:600; background:#f9fafb; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>合并单元格样本</h1>
+    <div class="sub">thead 两行表头（colspan/rowspan）+ 分组数据行（rowspan）+ 合计行（colspan）</div>
+    <table>
+      <thead>
+        <tr><th rowspan="2">部门</th><th colspan="2">Q1</th><th colspan="2">Q2</th><th rowspan="2">合计</th></tr>
+        <tr><th>收入</th><th>成本</th><th>收入</th><th>成本</th></tr>
+      </thead>
+      <tbody>
+        <tr><td rowspan="2">研发部</td><td>128</td><td>76</td><td>141</td><td>83</td><td>428</td></tr>
+        <tr><td>152</td><td>88</td><td>166</td><td>91</td><td>497</td></tr>
+        <tr><td rowspan="2">市场部</td><td>96</td><td>61</td><td>104</td><td>66</td><td>327</td></tr>
+        <tr><td>108</td><td>70</td><td>117</td><td>74</td><td>369</td></tr>
+        <tr><td rowspan="2">财务部</td><td>54</td><td>33</td><td>58</td><td>35</td><td>180</td></tr>
+        <tr><td>57</td><td>34</td><td>61</td><td>36</td><td>188</td></tr>
+      </tbody>
+      <tfoot>
+        <tr><td colspan="5">合计</td><td>1989</td></tr>
+      </tfoot>
+    </table>
+  </div>
+</body>
+</html>

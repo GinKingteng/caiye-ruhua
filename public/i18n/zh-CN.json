@@ -1,0 +1,7 @@
+{
+ "lang": "zh-CN",
+ "name": "简体中文",
+ "note": "中文文案直接写在页面/脚本里（源语言）；英文词典见 en-US.json。增删文案时请同步更新 en-US.json（strings 精确匹配，patterns 为带变量的整句正则）。",
+ "strings": {},
+ "patterns": []
+}

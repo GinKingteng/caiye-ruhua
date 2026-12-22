@@ -1,0 +1,27 @@
+# 打包产物（含 220MB 运行时，不进仓库）
+build/
+build-win/
+out/
+runtime/
+dist/
+*.dmg
+*.app
+
+# 依赖与缓存
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 本地配置与凭据
+config.json
+.secrets/
+*.log
+
+# macOS
+.DS_Store
+
+# 运行时数据（每次转换都会变，不进仓库）
+history.json
+tests/baseline/*.json

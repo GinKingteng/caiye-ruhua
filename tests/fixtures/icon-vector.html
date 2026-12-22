@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>图标与语义样本</title>
+<style>
+  body { margin: 0; font: 14px/1.5 "PingFang SC", "Helvetica Neue", Arial, sans-serif; background: #F8FAFC; color: #0F172A; }
+  .shell { width: 960px; margin: 0 auto; background: #fff; min-height: 700px; box-shadow: 0 0 0 1px #E2E8F0; }
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: #0F172A; color: #fff; }
+  .brand { font-weight: 600; letter-spacing: .5px; }
+  .menu { display: flex; gap: 18px; margin-left: auto; }
+  .menu a { color: #CBD5E1; text-decoration: none; font-size: 13px; }
+  .tbody { display: flex; }
+  .sidebar { width: 200px; padding: 18px 20px; background: #F1F5F9; min-height: 520px; }
+  .sidebar h4 { margin: 0 0 8px; font-size: 13px; color: #475569; }
+  .sidebar ul { margin: 0; padding-left: 18px; }
+  .sidebar li { margin: 10px 0; color: #334155; font-size: 13px; }
+  .content { flex: 1; padding: 20px 24px; }
+  .content h2 { margin: 0 0 4px; font-size: 18px; }
+  .hint { color: #64748B; font-size: 12px; margin: 0 0 14px; }
+  .grid { display: flex; gap: 12px; margin: 14px 0; }
+  .card { border: 1px solid #E2E8F0; border-radius: 10px; padding: 12px 12px 10px; width: 200px; }
+  .card h3 { margin: 8px 0 4px; font-size: 13px; }
+  .card p { margin: 0; color: #64748B; font-size: 12px; }
+  .banner { border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px; margin: 14px 0; }
+  .field { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+  .field label { width: 64px; color: #334155; font-size: 13px; }
+  .field input { flex: 1; padding: 6px 8px; border: 1px solid #CBD5E1; border-radius: 6px; font-size: 13px; }
+  .submit { background: #2563EB; color: #fff; border: 0; border-radius: 6px; padding: 8px 18px; font-size: 13px; margin-top: 4px; }
+  .footer { padding: 12px 20px; border-top: 1px solid #E2E8F0; color: #94A3B8; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#93C5FD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l9-9 9 9"/><path d="M5 10v10h14V10"/></svg>
+    <span class="brand">Acme 控制台</span>
+    <nav class="menu">
+      <a href="#overview">概览</a>
+      <a href="#report">报表</a>
+      <a href="#settings">设置</a>
+    </nav>
+  </header>
+  <div class="tbody">
+    <aside class="sidebar">
+      <h4>菜单</h4>
+      <ul>
+        <li>仪表盘</li>
+        <li>订单管理</li>
+        <li>客户档案</li>
+        <li>系统日志</li>
+      </ul>
+    </aside>
+    <main class="content">
+      <h2>图标样例</h2>
+      <p class="hint">单色填充 / 单色描边 / 双色 / 多色复杂 / 大图背景 —— 只有前两类与双色会尝试矢量化</p>
+      <div class="grid">
+        <div class="card">
+          <svg class="icon" width="32" height="32" viewBox="0 0 24 24" fill="#2563EB"><path d="M12 2l3 6.9 7.5.8-5.6 4.9 1.6 7.4L12 18.3 5.5 22l1.6-7.4L1.5 9.7l7.5-.8z"/></svg>
+          <h3>单色填充</h3>
+          <p>fill 型单色图标</p>
+        </div>
+        <div class="card">
+          <svg class="icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#0F766E" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+          <h3>单色描边</h3>
+          <p>stroke 型单色图标</p>
+        </div>
+        <div class="card">
+          <svg class="icon" width="32" height="32" viewBox="0 0 24 24"><path d="M12 2l3 6.9 7.5.8-5.6 4.9 1.6 7.4L12 18.3 5.5 22l1.6-7.4L1.5 9.7l7.5-.8z" fill="#2563EB"/><circle cx="12" cy="12" r="3" fill="#F59E0B"/></svg>
+          <h3>双色</h3>
+          <p>两种填充色（拆两个形状）</p>
+        </div>
+        <div class="card">
+          <svg class="icon" width="32" height="32" viewBox="0 0 24 24"><path d="M4 20L12 3l8 17z" fill="#2563EB"/><path d="M8 20L12 11l4 9z" fill="#F59E0B"/><circle cx="12" cy="15" r="1.6" fill="#EF4444"/></svg>
+          <h3>多色复杂</h3>
+          <p>三种以上颜色，保持贴图</p>
+        </div>
+      </div>
+      <div class="banner">
+        <svg class="wide" width="480" height="150" viewBox="0 0 480 150">
+          <rect x="0" y="0" width="480" height="150" fill="#EEF2FF"/>
+          <rect x="24" y="90" width="44" height="40" fill="#6366F1"/>
+          <rect x="84" y="62" width="44" height="68" fill="#8B5CF6"/>
+          <rect x="144" y="34" width="44" height="96" fill="#EC4899"/>
+          <rect x="204" y="76" width="44" height="54" fill="#F59E0B"/>
+          <path d="M24 80 L66 55 L108 66 L150 38 L192 48 L234 24 L276 36 L318 18 L360 28 L402 12 L456 20" fill="none" stroke="#0EA5E9" stroke-width="3"/>
+          <rect x="300" y="96" width="150" height="22" rx="11" fill="#1E293B"/>
+          <text x="316" y="112" font-size="12" fill="#E2E8F0" font-family="Arial">季度趋势</text>
+        </svg>
+        <p class="hint">大尺寸多色 SVG：优先级低于贴图（图标模式尺寸超限，图表模式多色退回贴图）</p>
+      </div>
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="#94A3B8"><path d="M12 2l3 6.9 7.5.8-5.6 4.9 1.6 7.4L12 18.3 5.5 22l1.6-7.4L1.5 9.7l7.5-.8z"/></svg>
+      <span class="hint">16px 极小单色图标（路径短，验证短路径门槛）</span>
+      <form class="form" onsubmit="return false">
+        <div class="field"><label>账号</label><input value="alice"></div>
+        <div class="field"><label>口令</label><input type="password" value="secret"></div>
+        <button class="submit" type="submit">登录</button>
+      </form>
+    </main>
+  </div>
+  <footer class="footer">© 2026 Acme · 内部系统</footer>
+</div>
+</body>
+</html>

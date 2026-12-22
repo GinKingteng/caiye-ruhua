@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>青藤运维 · 长页面（懒加载 / 滚动出现）</title>
+<style>
+  :root{--bg:#f6f8fb;--card:#fff;--ink:#0f172a;--ink2:#64748b;--line:#e2e8f0;--brand:#2f6bff;--ok:#10b981;--warn:#f59e0b;}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6}
+  .top{position:sticky;top:0;z-index:10;height:56px;display:flex;align-items:center;gap:12px;padding:0 24px;background:#0f172a;color:#e2e8f0}
+  .top b{font-size:15px;color:#fff}
+  .top .tag{margin-left:auto;font-size:12px;background:rgba(255,255,255,.12);border-radius:6px;padding:2px 8px}
+  main{max-width:960px;margin:0 auto;padding:20px 24px 60px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+  h2{font-size:16px;margin:0 0 10px}
+  p{margin:0 0 8px;color:#334155}
+  .muted{color:var(--ink2);font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:10px}
+  .stat{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f8fafc}
+  .stat .k{font-size:12px;color:var(--ink2)}
+  .stat .v{font-size:20px;font-weight:700}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
+  th{background:#f8fafc;color:var(--ink2);font-weight:600;font-size:12.5px}
+  .ok{color:var(--ok);font-weight:600}
+  .warn{color:var(--warn);font-weight:600}
+  .lazy{width:100%;height:220px;object-fit:cover;border-radius:10px;border:1px solid var(--line);background:#eef2f7;display:block;margin-top:10px}
+  .reveal{border-left:4px solid var(--brand)}
+  .pill{display:inline-block;font-size:12px;border-radius:999px;padding:2px 10px;background:#eff6ff;color:#1d4ed8;margin-right:6px}
+  .sentinel{height:1px}
+</style>
+</head>
+<body>
+<header class="top"><b>青藤运维</b><span class="muted" style="color:#94a3b8">长页面采集样本</span><span class="tag">2000px+ · 懒加载 · 滚动出现</span></header>
+<main>
+  <section>
+    <h2>一、站点概览</h2>
+    <p>这是一份用于验证「裁页入画」长页面采集的样本。首屏只能看到概览、指标与明细表；滚动到下方才会出现二期扩容方案与懒加载图表。</p>
+    <div class="grid">
+      <div class="stat"><div class="k">今日请求</div><div class="v">128.4 万</div></div>
+      <div class="stat"><div class="k">平均延迟</div><div class="v">38 ms</div></div>
+      <div class="stat"><div class="k">错误率</div><div class="v">0.12%</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>二、核心指标</h2>
+    <p>华东集群承接了大部分读流量，华北集群负责写与批处理。近七日 P99 延迟稳定在 120ms 以内，峰值出现在每天 20:00 到 22:00 的直播时段。</p>
+    <div class="grid">
+      <div class="stat"><div class="k">P99 延迟</div><div class="v">118 ms</div></div>
+      <div class="stat"><div class="k">可用性</div><div class="v">99.98%</div></div>
+      <div class="stat"><div class="k">活跃节点</div><div class="v">42 台</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>三、服务明细</h2>
+    <table>
+      <thead><tr><th>服务</th><th>实例</th><th>状态</th><th>负责人</th></tr></thead>
+      <tbody>
+        <tr><td>网关网关</td><td>8</td><td class="ok">运行中</td><td>陈知远</td></tr>
+        <tr><td>订单中心</td><td>6</td><td class="ok">运行中</td><td>林晓白</td></tr>
+        <tr><td>计费服务</td><td>4</td><td class="warn">扩容中</td><td>周立</td></tr>
+        <tr><td>消息队列</td><td>5</td><td class="ok">运行中</td><td>赵一诺</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">滚动继续查看扩容方案与监控图表。</p>
+  </section>
+
+
+
+  <section>
+    <h2>五、监控图表（懒加载）</h2>
+    <p>下方图表使用 data-src 延迟加载，进入视口后才写入 src。首屏采集时它是一块空占位，滚动预热后才会变成真实图片。</p>
+  </section>
+
+  <section>
+    <h2>六、值班与告警</h2>
+    <p>值班表按周一至周日轮转，告警按严重程度分级：P0 电话触达、P1 企业微信、P2 邮件。近一个月没有 P0 告警，P1 告警 3 次，均在 15 分钟内处理完毕。</p>
+    <table>
+      <thead><tr><th>级别</th><th>次数</th><th>平均响应</th><th>处理人</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>0</td><td>—</td><td>—</td></tr>
+        <tr><td>P1</td><td>3</td><td>6 分钟</td><td>陈知远</td></tr>
+        <tr><td>P2</td><td>11</td><td>25 分钟</td><td>林晓白</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+
+
+  <section>
+    <h2>八、容量规划</h2>
+    <p>按当前增长曲线，三个月后读流量将比现在高 42%，写流量高 26%。容量规划建议在双十一前完成华东集群第二批扩容，并预留下线回滚的实例池。</p>
+    <div class="grid">
+      <div class="stat"><div class="k">三个月后读流量</div><div class="v">+42%</div></div>
+      <div class="stat"><div class="k">三个月后写流量</div><div class="v">+26%</div></div>
+      <div class="stat"><div class="k">建议扩容批次</div><div class="v">2 批</div></div>
+    </div>
+    <p class="muted">本段是长页面样本的收尾内容，用于把页面总高度推到 2000px 以上。</p>
+  </section>
+  <section id="chart">
+    <h2>九、趋势图（懒加载）</h2>
+    <p>下方图表使用 data-src 延迟加载：进入视口后才写入 src，首屏 DOM 里它只是一块空占位。</p>
+    <img class="lazy" alt="近七日延迟趋势图" data-src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%20480%20200%27%3E%3Crect%20width%3D%27480%27%20height%3D%27200%27%20fill%3D%27%23eff6ff%27%2F%3E%3Cpolyline%20fill%3D%27none%27%20stroke%3D%27%232f6bff%27%20stroke-width%3D%273%27%20points%3D%2720%2C150%2090%2C120%20160%2C135%20230%2C90%20300%2C110%20370%2C60%20440%2C80%27%2F%3E%3Ctext%20x%3D%2720%27%20y%3D%2730%27%20font-size%3D%2716%27%20fill%3D%27%231e3a8a%27%3E%E8%BF%91%E4%B8%83%E6%97%A5%E5%BB%B6%E8%BF%9F%E8%B6%8B%E5%8A%BF%3C%2Ftext%3E%3C%2Fsvg%3E">
+  </section>
+
+  <div id="sentinel" class="sentinel"></div>
+  <section id="reveal" class="reveal" hidden>
+    <h2>四、二期扩容方案（滚动后出现）</h2>
+    <p><span class="pill">滚动触发</span><span class="pill">初始不可见</span>这一段在首屏 DOM 里是隐藏的，只有滚动到底部附近才会被 IntersectionObserver 展开。它用于验证采集是否会先滚动预热再取 DOM。</p>
+    <p>扩容方案要点：计费服务从 4 实例扩到 10 实例，网关增加灰度分流，消息队列按租户拆分消费组，预计月度成本增加 18%，但高峰期错误率可降到 0.02% 以下。</p>
+    <div class="grid">
+      <div class="stat"><div class="k">扩容后实例</div><div class="v">10</div></div>
+      <div class="stat"><div class="k">预计成本</div><div class="v">+18%</div></div>
+      <div class="stat"><div class="k">目标错误率</div><div class="v">0.02%</div></div>
+    </div>
+  </section>
+  <section id="reveal2" class="reveal" hidden>
+    <h2>七、附录（滚动后出现）</h2>
+    <p><span class="pill">滚动触发</span>附录记录了变更单编号、回滚步骤与演练结论。这一段同样在初始 DOM 里不可见，是判断「是否真的滚到底」的第二个证据。</p>
+    <p>变更单 CHG-2026-0912：分三批滚动发布，每批观察 30 分钟；回滚脚本与灰度开关已就绪；演练结论为通过，但建议补充计费服务的降级预案。</p>
+  </section>
+  <div id="sentinel2" class="sentinel"></div>
+</main>
+<script>
+  const reveal = (id) => {
+    const el = document.getElementById(id);
+    if (el && el.hidden) el.hidden = false;
+  };
+  const loadImg = (sec) => {
+    sec.querySelectorAll('img[data-src]').forEach(img => {
+      if (!img.getAttribute('src')) img.setAttribute('src', img.getAttribute('data-src'));
+    });
+  };
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      if (e.target.id === 'sentinel') { reveal('reveal'); reveal('reveal2'); }
+      const sec = e.target.closest('section');
+      if (sec) loadImg(sec);
+    }
+  }, { rootMargin: '0px' });
+  // 懒加载图片的 section 也参与观察（进入视口才写 src）
+  document.querySelectorAll('section').forEach(s => io.observe(s));
+  document.querySelectorAll('img[data-src]').forEach(img => io.observe(img));
+  io.observe(document.getElementById('sentinel'));
+  io.observe(document.getElementById('sentinel2'));
+</script>
+</body>
+</html>

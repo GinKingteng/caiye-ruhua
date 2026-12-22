@@ -1,0 +1,404 @@
+// 把 HTML 里提取的表格模型物化成 Axure 11 原生 Repeater（中继器）：克隆 rp11-controls.rp 的 Repeater 实例，
+// 用表头文本建 DataSet 列、用数据行建 DataSet 行，并按列重建行模板（每列一个 [[Item.列名]] 绑定控件）。
+// 表头原组提升为独立 Layer，原「表格 N」组其余部分删除；调用方保证只在开关打开且版本 11 时进来。
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { readRecords, encodeRecord, replaceRecord } from './rp-records.mjs';
+import { parsePayload, encodePayload, field } from './parse-payload.mjs';
+import { closureOf, cloneInto } from './clone-closure.mjs';
+import { cloneLibraryWidget } from './clone-library-widget.mjs';
+import { readRp } from './rp-read.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TEMPLATE = join(HERE, '..', 'templates', 'rp11-controls.rp');
+const REPEATER_WIDGET = '#38';
+
+const pageRecord = buf => readRecords(buf).find(r => r.className === 'Axure:Page');
+const intern = (strings, text) => {
+  let i = strings.indexOf(text);
+  if (i < 0) { i = strings.length; strings.push(text); }
+  return i + 1;
+};
+const str = (strings, text) => ({ tag: 8, value: intern(strings, text), text });
+const int = value => ({ tag: 5, value });
+const bool = value => ({ tag: 0x19, value });
+const guid = value => ({ tag: 0x11, value });
+const ref = value => ({ tag: 3, value });
+const list = items => ({ tag: 2, items });
+const id22 = value => ({ tag: 0x16, value });
+const newId = (graph) => { graph.roots.find(n => n.tag === 0x1e).values.push(randomBytes(16).toString('hex')); return graph.roots.find(n => n.tag === 0x1e).values.length; };
+const addObject = (graph, strings, className, body) => {
+  const id = newId(graph);
+  const object = { tag: 9, id, classIndex: intern(strings, className), className, body };
+  graph.objects.set(id, object);
+  graph.roots.splice(graph.roots.length - 1, 0, object);
+  return object;
+};
+const nameOf = o => { const nb = field(o.body ?? {}, 'name-block'); return nb ? (field(nb, 'text')?.text ?? '') : ''; };
+// HTML 生成的形状与库控件的几何属性代码不同，统一按低 30 位识别。
+const propValue = (graph, shape, code) => {
+  const style = graph.objects.get(field(shape.body, 'MyStyle')?.value);
+  if (!style) return null;
+  const item = field(style.body, 'PropList')?.items?.find(node => (field(node, 'DOAName').value & 0x3fffffff) === code);
+  return item ? field(item, 'Value') : null;
+};
+const shapeXY = (graph, shape) => {
+  const xy = propValue(graph, shape, 101) ?? propValue(graph, shape, 69);
+  if (!xy) return null;
+  // xy 是 {tag:1, entries:[[{text:'X'}, node], ...]}，需按 key 取；直接 xy.X 恒为 undefined，
+  // 会让中继器静默退回 DOM 坐标（带页面偏移）而不对齐表头。
+  const x = field(xy, 'X')?.value;
+  const y = field(xy, 'Y')?.value;
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+};
+// 容器子对象字段名有两种：Layer/组用 DiagramObjects，页面 Diagram 与中继器行模板用 diagram-objects。
+const childrenNode = object => (object.body && object.body.entries ? (field(object.body, 'DiagramObjects') ?? field(object.body, 'diagram-objects')) : undefined);
+const childIds = (graph, object) => (childrenNode(object)?.items ?? [])
+  .filter(item => item.tag === 3 && graph.objects.has(item.value)).map(item => item.value);
+const findLayer = (graph, name) => [...graph.objects.values()].find(o =>
+  o.className === 'Axure:DiagramObject:Layer' && nameOf(o) === name);
+const findChildLayer = (graph, parent, includes) => childIds(graph, parent)
+  .map(id => graph.objects.get(id))
+  .find(o => o?.className === 'Axure:DiagramObject:Layer' && nameOf(o).includes(includes));
+const collectRefs = (graph, id, out = new Set()) => {
+  if (out.has(id) || !graph.objects.has(id)) return out;
+  out.add(id);
+  const object = graph.objects.get(id);
+  for (const [key, value] of object.body?.entries ?? []) {
+    if (value.tag === 3 && graph.objects.has(value.value)) collectRefs(graph, value.value, out);
+    if (value.tag === 2) for (const item of value.items ?? []) if (item.tag === 3 && graph.objects.has(item.value)) collectRefs(graph, item.value, out);
+  }
+  return out;
+};
+const removeDeep = (graph, id) => {
+  const ids = collectRefs(graph, id);
+  for (const object of graph.objects.values()) {
+    const listNode = childrenNode(object);
+    if (listNode?.items) listNode.items = listNode.items.filter(item => !(item.tag === 3 && ids.has(item.value)));
+  }
+  graph.roots = graph.roots.filter(node => !(node.tag === 9 && ids.has(node.id)));
+  for (const id2 of ids) graph.objects.delete(id2);
+};
+const detachFromParent = (graph, childId) => {
+  for (const object of graph.objects.values()) {
+    const listNode = childrenNode(object);
+    if (listNode?.items) listNode.items = listNode.items.filter(item => !(item.tag === 3 && item.value === childId));
+  }
+};
+const pageDiagramId = graph => {
+  const page = [...graph.objects.values()].find(o => o.className === 'Axure:Page');
+  return field(page.body, 'diagram').value;
+};
+const setParentDiagram = (graph, object, diagramId) => {
+  const dict = field(field(object.body, 'name-block'), 'property-dictionary');
+  if (dict) field(dict, 'parent-diagram-id').value = diagramId;
+};
+
+
+// 库控件的行模板形状不带富文本；绑定列必须有 RichTextBlock，按 rp11 控件库 #297 的编码补一个。
+const makeRichText = (strings, { text, label, objectId, diagramId }) => {
+  const key = k => str(strings, k);
+  const run = { tag: 1, entries: [
+    [key('Type'), str(strings, 'Axure:AttributedString:AxRun')],
+    [key('Text'), str(strings, text)],
+    [key('Family'), str(strings, 'Arial')],
+    [key('Size'), { tag: 6, value: 9.75 }],
+    [key('Weight'), int(400)],
+    [key('Style'), int(0)],
+    [key('Stretch'), int(5)],
+    [key('Underline'), bool(false)],
+    [key('Color'), int(4287401100)],
+    [key('Baseline'), int(0)],
+    [key('CharacterSpacing'), int(0)],
+    [key('Strikethrough'), bool(false)],
+  ] };
+  const paragraph = { tag: 1, entries: [
+    [key('Wrapping'), int(0)],
+    [key('Trimming'), int(0)],
+    [key('HorizontalAlignment'), int(0)],
+    [key('LineSpacing'), int(0)],
+    [key('ListInfo'), { tag: 1, entries: [[key('IndentLevel'), int(0)], [key('ListType'), int(0)]] }],
+    [key('Inlines'), { tag: 2, items: [run] }],
+  ] };
+  const version = { tag: 1, entries: [[key('Major'), int(11)], [key('Minor'), int(0)], [key('Build'), int(0)], [key('Revision'), int(0)]] };
+  return { tag: 1, entries: [
+    [key('*type'), str(strings, 'rich-text-block')],
+    [key('attributed-string'), { tag: 1, entries: [[key('Version'), version], [key('Paragraphs'), { tag: 2, items: [paragraph] }]] }],
+    [key('property-dictionary'), { tag: 1, entries: [
+      [key('type'), str(strings, 'rich-text-object')],
+      [key('diagram-object-label'), str(strings, label)],
+      [key('text-object-id'), int(objectId)],
+      [key('parent-diagram-id'), int(diagramId)],
+      [key('parent-panel-diagram-name'), str(strings, '')],
+      [key('parent-panel-name'), str(strings, '')],
+    ] }],
+  ] };
+};
+const ensureRowText = (graph, strings, shape, label, diagramId) => {
+  if (field(shape.body, 'RichTextBlock')) return;
+  const index = shape.body.entries.findIndex(([node]) => node.text === 'AutoFitHeight');
+  const node = makeRichText(strings, { text: ' ', label, objectId: shape.id, diagramId });
+  shape.body.entries.splice(index < 0 ? shape.body.entries.length : index, 0, [str(strings, 'RichTextBlock'), node]);
+};
+
+// 删除旧列/行后，模板对象里仍可能有槽指向已删对象（带交互的页面会出现）。这些槽在
+// Axure 自身文件里是「全零 GUID 哨兵」；把指向已删对象的引用归到零哨兵，避免最终
+// three-zeros 检查报 sentinelSlotsNonZero。
+const pruneDanglingRefs = (graph) => {
+  const vals = graph.roots.find(n => n.tag === 0x1e).values;
+  let zeroIndex = vals.findIndex(v => /^0+$/.test(v));
+  if (zeroIndex < 0) { vals.push('0'.repeat(32)); zeroIndex = vals.length - 1; }
+  const zeroRef = zeroIndex + 1;
+  const walk = node => {
+    if (!node) return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.tag === 3) {
+      const value = node.value;
+      if (!graph.objects.has(value) && value >= 1 && value <= vals.length && !/^0+$/.test(vals[value - 1])) node.value = zeroRef;
+      return;
+    }
+    if (node.tag === 1 && node.entries) { node.entries.forEach(([key, value]) => { walk(key); walk(value); }); return; }
+    if (node.tag === 2 && node.items) node.items.forEach(walk);
+    if (node.body) walk(node.body);
+  };
+  graph.roots.forEach(walk);
+  return zeroRef;
+};
+
+const cellText = (cell) => {
+  if (!cell) return '';
+  if (typeof cell === 'string') return cell.trim();
+  return (cell.runs ?? []).map(run => run.text ?? '').join('').trim();
+};
+const uniqueNames = (names) => {
+  const seen = new Map();
+  return names.map((name, index) => {
+    const base = name || `列 ${index + 1}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}${count}`;
+  });
+};
+
+export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}) {
+  const reports = [];
+  if (rpVersion !== 11 || !Array.isArray(models) || !models.length) return { buffer, reports };
+  const work = mkdtempSync(join(tmpdir(), 'native-repeater-'));
+  let current = buffer;
+  try {
+    for (const [index, model] of models.entries()) {
+      const label = model?.name || `表格 ${index + 1}`;
+      try {
+        if (!model?.cells?.length) throw new Error('表格模型为空');
+        // 中继器行模板每列只有一个固定矩形几何，无法表达 colspan/rowspan 外观：
+        // 含合并单元格的表格整表跳过（不改缓冲），由调用方回退原生 Table 或原组。
+        const visualMerges = Array.isArray(model.visualMerges) ? model.visualMerges : [];
+        const mergeSpans = visualMerges.filter(m => (m.rowSpan ?? 1) > 1 || (m.columnSpan ?? 1) > 1);
+        if (model.hasMerges === true || mergeSpans.length) {
+          reports.push({
+            name: label, ok: false, skipped: true, reason: 'merged-cells',
+            merges: Number.isFinite(model.mergedCells) ? model.mergedCells : (mergeSpans.length || visualMerges.length),
+            message: '含合并单元格（colspan/rowspan>1），中继器行模板无法表达合并外观，已回退',
+          });
+          continue;
+        }
+        const headerFlags = Array.isArray(model.headerRows) && model.headerRows.length === model.cells.length
+          ? model.headerRows
+          : model.cells.map((_, r) => r === 0);
+        // 无表头表格（headerRows 全 false）不再把首行当列名：首行像其他数据行一样进 DataSet，
+        // 列名退回「列 1..n」，也不提升表头 Layer。旧模型没带 headerRows 时仍按首行表头兼容。
+        const headerCount = headerFlags.filter(Boolean).length;
+        const matrix = model.cells.map(row => row.map(cellText));
+        for (const merge of visualMerges) {
+          for (let r = merge.row; r < merge.row + merge.rowSpan; r++) {
+            for (let c = merge.column; c < merge.column + merge.columnSpan; c++) {
+              if (matrix[r]?.[c] !== undefined) matrix[r][c] = merge.text ?? matrix[r][c];
+            }
+          }
+        }
+        const headerRows = matrix.slice(0, headerCount);
+        const dataRows = matrix.slice(headerCount);
+        if (!dataRows.length) throw new Error('表格没有数据行，中继器无行可承载');
+        const rowsCount = dataRows.length;
+        const columnCount = model.columnWidths.length;
+        const rawNames = [];
+        for (let c = 0; c < columnCount; c++) {
+          let name = '';
+          for (let r = headerRows.length - 1; r >= 0 && !name; r--) name = headerRows[r][c] ?? '';
+          rawNames.push(name);
+        }
+        const columnNames = uniqueNames(rawNames);
+        const width = model.columnWidths.reduce((a, b) => a + b, 0);
+        const headerHeight = model.rowHeights.slice(0, headerCount).reduce((a, b) => a + b, 0);
+        const dataHeight = model.rowHeights.slice(headerCount).reduce((a, b) => a + b, 0);
+        const rowHeight = model.rowHeights[headerCount] ?? 43;
+        // 原组几何：数据行起点取「表体」首行里最靠左上形状的页坐标（模型 x/y 与组坐标有偏移）。
+        const baseGraph = parsePayload(pageRecord(current));
+        const pageSummary = readRp(current, { path: 'page.rp' });
+        const targetPageName = pageSummary.pages[0]?.name;
+        const group = findLayer(baseGraph, label);
+        // 表格可能被动态面板折叠进 PanelState 记录（页级图里找不到组）。这时不能照样克隆中继器，
+        // 否则页级出现一份中继器副本、面板状态里原表格组还在 → 重复且错位。跳过转换、保留原组。
+        if (!group) {
+          reports.push({ name: label, ok: false, skipped: true, reason: 'group-not-found',
+            message: '表格不在页级图（可能在动态面板状态中），跳过中继器转换，保留原组', fallback: 'group' });
+          continue;
+        }
+        const bodyLayer = findChildLayer(baseGraph, group, '表体');
+        const bodyRows = bodyLayer ? childIds(baseGraph, bodyLayer).map(id => baseGraph.objects.get(id)).filter(o => o?.className === 'Axure:DiagramObject:Layer') : [];
+        // 单行表头时「表头行 1」可能嵌在 表体 里，直接取第一个 Layer 会把表头当头行 → 中继器起点
+        // 压到表头位置并把表头盖住（弹窗样例即此现象）。优先取名字不是「表头*」的首个行层。
+        const firstRow = bodyRows.find(o => !/^表头/.test(nameOf(o))) ?? bodyRows[0] ?? null;
+        const firstShape = firstRow ? childIds(baseGraph, firstRow).map(id => baseGraph.objects.get(id)).find(o => o?.className === 'Axure:DiagramObject:VectorShape') : null;
+        const anchor = firstShape ? shapeXY(baseGraph, firstShape) : null;
+        const x = anchor?.x ?? model.x;
+        const y = anchor?.y ?? (model.y + headerHeight);
+        const repName = label.includes('中继器') ? label : `${label} 中继器`;
+
+        const input = join(work, `in-${index}.rp`);
+        const cloned = join(work, `clone-${index}.rp`);
+        writeFileSync(input, current);
+        cloneLibraryWidget(TEMPLATE, input, cloned, {
+          sourcePageName: 'Page 1', sourceWidget: REPEATER_WIDGET, targetPageName,
+          name: repName, x, y, width, height: dataHeight,
+          allowTopLevelDependencies: true,
+        });
+
+        // 在同一张页图上重建行模板与 DataSet（实验已验证：克隆体入 roots 后再改字段，官方编译器 accepted）。
+        let cloneBuf = readFileSync(cloned);
+        let rec = pageRecord(cloneBuf);
+        let graph = parsePayload(rec), strings = [...rec.strings];
+        const repeater = [...graph.objects.values()].find(o => o.className === 'Axure:DiagramObject:Repeater' && nameOf(o) === repName);
+        if (!repeater) throw new Error(`克隆后的中继器 "${repName}" 不存在`);
+        // 库模板中继器自带 OnBeforeItemLoad 交互（Item.Score/Last_Name/First_Name），克隆时必须清掉，
+        // 否则引用不存在的列与已删除模板元件，运行时会写字/报错。
+        const ixEntry = repeater.body.entries.find(([k]) => k.text === 'InteractionMap');
+        if (ixEntry) {
+          const ixId = ixEntry[1]?.value;
+          repeater.body.entries = repeater.body.entries.filter(([k]) => k.text !== 'InteractionMap');
+          try { removeDeep(graph, ixId); } catch { /* 交互树残留不影响 */ }
+        }
+        const baseId = field(repeater.body, 'BaseDiagram').value;
+        const base = graph.objects.get(baseId);
+        const dataSet = graph.objects.get(field(repeater.body, 'Data').value);
+        const templateShapes = (field(base.body, 'diagram-objects')?.items ?? [])
+          .filter(item => item.tag === 3 && graph.objects.get(item.value)?.className === 'Axure:DiagramObject:VectorShape')
+          .map(item => item.value);
+        if (!templateShapes.length) throw new Error('Repeater 行模板没有可用的 VectorShape');
+        const sourceShapeId = templateShapes[0];
+        ensureRowText(graph, strings, graph.objects.get(sourceShapeId), `单元格-${columnNames[0]}`, baseId);
+        const created = [];
+        const shapeIds = [];
+        const listNode = field(base.body, 'diagram-objects');
+        listNode.items = [];
+        for (let c = 0; c < columnCount; c++) {
+          const clone = cloneInto({ version: 11, srcGraph: graph, srcStrings: strings, dstGraph: graph, dstStrings: strings, closure: closureOf(graph, sourceShapeId), rootOldId: sourceShapeId });
+          created.push(...clone.created);
+          const shape = graph.objects.get(clone.rootNewId);
+          shapeIds.push(shape.id);
+          const style = graph.objects.get(field(shape.body, 'MyStyle').value);
+          for (const item of field(style.body, 'PropList').items) {
+            const code = field(item, 'DOAName').value & 0x3fffffff;
+            const value = field(item, 'Value');
+            if (code === 101) { field(value, 'X').value = model.columnWidths.slice(0, c).reduce((a, b) => a + b, 0); field(value, 'Y').value = 0; }
+            if (code === 105) { field(value, 'Width').value = model.columnWidths[c]; field(value, 'Height').value = rowHeight; }
+          }
+          const label2 = `单元格-${columnNames[c]}`;
+          const nameNode = field(field(shape.body, 'name-block'), 'text');
+          nameNode.value = intern(strings, label2); nameNode.text = label2;
+          field(field(field(shape.body, 'name-block'), 'property-dictionary'), 'parent-diagram-id').value = baseId;
+          const text = `[[Item.${columnNames[c]}]]`;
+          const rich = field(shape.body, 'RichTextBlock');
+          const inline = field(field(field(rich, 'attributed-string'), 'Paragraphs').items[0], 'Inlines');
+          const textNode = field(inline.items[0], 'Text');
+          textNode.value = intern(strings, text); textNode.text = text;
+          const richDict = field(rich, 'property-dictionary');
+          field(richDict, 'text-object-id').value = shape.id;
+          field(richDict, 'parent-diagram-id').value = baseId;
+          field(richDict, 'diagram-object-label').value = intern(strings, label2);
+          listNode.items.push({ tag: 3, value: shape.id });
+        }
+        graph.roots.splice(graph.roots.length - 1, 0, ...created);
+        // 旧行模板形状（克隆时的 sourceShapeId 及其兄弟）全部删除，避免与新建列重复。
+        for (const id of templateShapes) removeDeep(graph, id);
+        // 重建 DataSet：删旧列（DataSetProp + DiagramObjectPath）与旧行（Row + Element）。
+        const dataBody = dataSet.body;
+        const dataEntries = key => dataBody.entries.find(([node]) => node.text === key)[1];
+        for (const item of dataEntries('columns').items) removeDeep(graph, item.value);
+        for (const item of dataEntries('rows').items) removeDeep(graph, item.value);
+        dataEntries('columns').items = [];
+        dataEntries('rows').items = [];
+        for (let c = 0; c < columnCount; c++) {
+          const path = addObject(graph, strings, 'Axure:DiagramObjectPath', { tag: 1, entries: [
+            [str(strings, 'rdo-path'), list([])],
+            [str(strings, 'repeater-path'), list([id22(repeater.id)])],
+            [str(strings, 'object-id'), id22(shapeIds[c])],
+            [str(strings, 'is-dummy'), bool(false)],
+          ]});
+          const prop = addObject(graph, strings, 'Axure:DocumentModel:DataSetProp', { tag: 1, entries: [
+            [str(strings, 'name'), str(strings, columnNames[c])],
+            [str(strings, 'variable-id'), guid(0)],
+            [str(strings, 'linked-widget-path'), ref(path.id)],
+          ]});
+          field(prop.body, 'variable-id').value = prop.id;
+          dataEntries('columns').items.push({ tag: 3, value: prop.id });
+        }
+        for (const row of dataRows) {
+          const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
+          const elements = field(rowObject.body, 'elements');
+          for (let c = 0; c < columnCount; c++) {
+            const element = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Element', { tag: 1, entries: [
+              [str(strings, 'column-id'), guid(dataEntries('columns').items[c].value)],
+              [str(strings, 'type'), int(0)],
+              [str(strings, 'value'), str(strings, row[c] ?? '')],
+            ]});
+            elements.items.push({ tag: 3, value: element.id });
+          }
+          dataEntries('rows').items.push({ tag: 3, value: rowObject.id });
+        }
+        // 表头原组提升为页级 Layer：中继器只承载数据行，表头仍需保持原样可编辑。
+        const pageDiagram = pageDiagramId(graph);
+        const group2 = findLayer(graph, label);
+        if (group2) {
+          // 表头可能是整块「表头 / 表头 N」容器（多行 thead），也可能是「表头行 N」层，
+          // 且常嵌在「表体」层里（单行 th 的表格：表格 1 > 表体 > 表头行 1）。必须递归找：
+          // 之前只看表格组直接子级，找不到就直接删组，把表头一起丢了。
+          const isLayer = o => o?.className === 'Axure:DiagramObject:Layer';
+          const allLayers = [];
+          const kidsOf = id => { const obj = graph.objects.get(id); return obj ? childIds(graph, obj) : []; };
+          const collectLayers = id => { for (const cid of kidsOf(id)) { const o = graph.objects.get(cid); if (!o) continue; if (isLayer(o)) allLayers.push(o); collectLayers(cid); } };
+          collectLayers(group2.id);
+          const contains = (ancestorId, nodeId) => { for (const cid of kidsOf(ancestorId)) { if (cid === nodeId || contains(cid, nodeId)) return true; } return false; };
+          const containers = allLayers.filter(o => /^表头(?: \d+)?$/.test(nameOf(o)));
+          const outerContainers = containers.filter(c => !containers.some(p => p !== c && contains(p.id, c.id)));
+          const headerLayers = outerContainers.length
+            ? outerContainers
+            : allLayers.filter(o => /^表头行(?:\s|$)/.test(nameOf(o)));
+          for (const headerLayer of headerLayers) {
+            detachFromParent(graph, headerLayer.id);
+            const pageDiagramObject = graph.objects.get(pageDiagram);
+            childrenNode(pageDiagramObject).items.push({ tag: 3, value: headerLayer.id });
+            setParentDiagram(graph, headerLayer, pageDiagram);
+            const fixKids = (id) => { for (const cid of kidsOf(id)) { setParentDiagram(graph, graph.objects.get(cid), id); fixKids(cid); } };
+            fixKids(headerLayer.id);
+          }
+          removeDeep(graph, group2.id);
+        }
+        // cloneLibraryWidget 把 parent-diagram-id 当 GUID 引用重映射，克隆出的中继器会指向不存在的 diagram。
+        setParentDiagram(graph, repeater, pageDiagram);
+        pruneDanglingRefs(graph);
+        current = replaceRecord(cloneBuf, rec, encodeRecord(rec, strings, encodePayload(graph.roots)));
+        reports.push({ name: label, columns: columnCount, rows: rowsCount, headerRows: headerCount, merges: visualMerges.length, ok: true });
+      } catch (error) {
+        // 单张表失败不影响整页：保留原来的组，记录原因
+        reports.push({ name: label, ok: false, error: String(error?.message || error), stack: String(error?.stack || '').split('\n').slice(0, 6).join(' | ') });
+      }
+    }
+    return { buffer: current, reports };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}

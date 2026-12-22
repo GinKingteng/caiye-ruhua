@@ -1,0 +1,425 @@
+name: Windows
+
+# 两个 job：
+#   smoke    —— 纯服务端冒烟（用 runner 自己的 node/python），历史用途，保留
+#   package  —— 组装随包资源 → 用「包里那份」python + 外壳自带的 Chromium 真转一份 → 打 zip
+#
+# runner 上能验的：服务能起、内置 python 能 import Pillow/jsonschema、外壳能用 CDP
+# 驱动转换、转换能出 .rp、安装包结构完整。
+# 转换不再需要随包 headless chrome：外壳（Electron）自己就是那个浏览器。
+# 验不到的（必须真机）：Electron 窗口本身、SmartScreen、装到 Program Files 后的写权限。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow jsonschema
+
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Smoke test
+        shell: pwsh
+        env:
+          ZEE_PYTHON: python
+          PORT: '7788'
+          PROTO_OUT: ${{ runner.temp }}\out
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          PROTO_API_TOKEN: ci-token-smoke
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
+          $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
+            -RedirectStandardOutput server.log -RedirectStandardError server.err `
+            -NoNewWindow -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/about' -TimeoutSec 2 -UseBasicParsing `
+                  -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+                if ($r.StatusCode -eq 200) { Write-Host "about: $($r.Content)"; $ok = $true; break }
+              } catch { }
+            }
+            if (-not $ok) {
+              Write-Host '--- server.log ---'; Get-Content server.log -ErrorAction SilentlyContinue
+              Write-Host '--- server.err ---'; Get-Content server.err -ErrorAction SilentlyContinue
+              throw '服务没起来'
+            }
+
+            # --- 转换一份样本 ---
+            $html = Get-Content scripts/ci-sample.html -Raw
+            $body = @{ html = $html; name = 'ci-sample.html' } | ConvertTo-Json -Depth 4
+            $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7788/api/import-html' -Method Post `
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+            Write-Host "import: $($resp.Content)"
+            $j = $resp.Content | ConvertFrom-Json
+            if (-not $j.ok) { throw '转换失败' }
+            if (-not (Test-Path $j.rpPath)) { throw "rp 文件不存在: $($j.rpPath)" }
+            $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
+            $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
+            Write-Host "rp 文件头: $head"
+            if ($head -ne 'acef0900' -and $head -ne 'acef0b00') { throw "rp 文件头不对: $head" }
+            if ($j.source.nodes -lt 3) { throw "元件太少: $($j.source.nodes)" }
+            Write-Host "元件数 $($j.source.nodes) / 页数 $($j.source.pages) / 耗时 $($j.elapsedMs)ms"
+
+            # --- 结构重绘接口 ---
+            $tree = Invoke-WebRequest -Uri "http://127.0.0.1:7788/api/tree?name=$($j.htmlName)" -TimeoutSec 60 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+            $t = $tree.Content | ConvertFrom-Json
+            Write-Host "tree: frames=$($t.frames.Count)"
+            if (-not $t.ok) { throw '结构重绘接口失败' }
+            if ($t.frames.Count -lt 1) { throw '结构重绘没有帧' }
+
+            # --- 中文字体 ---
+            $py = python scripts/ci-font-check.py
+            Write-Host $py
+            if ($LASTEXITCODE -ne 0) { throw '字体检查失败' }
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      # 体检（T20）：单元测试 + 隔离实例 API/样本/越界路径断言；--require-browser 要求真实浏览器跑通
+      - name: Checkup tests
+        shell: pwsh
+        env:
+          ZEE_PYTHON: python
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          PORT: '24587'
+          PROTO_OUT: ${{ runner.temp }}\checkup-out
+          PROTO_DATA: ${{ runner.temp }}\checkup-data
+          PROTO_API_TOKEN: ci-checkup-token
+        run: |
+          node scripts/checkup-check.mjs --require-browser
+          if ($LASTEXITCODE -ne 0) { throw "checkup-check 失败（退出码 $LASTEXITCODE）" }
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-logs
+          path: |
+            server.log
+            server.err
+          if-no-files-found: ignore
+
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 装的包会留在该解释器目录里，随后整目录复制进安装包
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow jsonschema
+
+      - name: Locate Python prefix
+        shell: pwsh
+        run: |
+          $py = (python -c "import sys; print(sys.prefix)").Trim()
+          Write-Host "python prefix = $py"
+          if (-not (Test-Path (Join-Path $py 'python.exe'))) { throw "不是 CPython 安装目录: $py" }
+          "PY_PREFIX=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # 冒烟要用外壳里的 Chromium，所以先装 win/ 的依赖；
+      # 放在 Assemble 之前，pack-win 的 asar 白名单校验才能解析到 @electron/asar
+      - name: Install shell deps
+        working-directory: win
+        run: npm install --no-audit --no-fund
+
+      - name: Assemble runtime resources
+        shell: pwsh
+        run: node scripts/pack-win.mjs --python "$env:PY_PREFIX"
+
+      # 关键一步：用「包里那份」python + 外壳自带的 Chromium 真转一页。
+      # runner 自己的 python 能跑不代表打进去的能跑（site-packages/路径/编码都可能不一样）。
+      - name: Smoke with bundled runtime
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'build-win/stage'
+          $env:PORT = '7791'
+          $env:PROTO_OUT = Join-Path $env:RUNNER_TEMP 'out-bundled'
+          $env:PROTO_DATA = Join-Path $env:RUNNER_TEMP 'data-bundled'
+          $env:ZEE_PYTHON = Join-Path $stage 'pyenv/python/python.exe'
+          # server 除了 /api/health 外都要令牌；CI 直接设固定令牌并通过请求头带上
+          $env:PROTO_API_TOKEN = 'ci-token-package'
+
+          # 外壳替身：一个隐藏的 Electron 窗口，暴露 CDP。转换链路连它，包里就没有第二个浏览器。
+          $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'
+          if (-not (Test-Path $shell)) { throw "没装 electron: $shell" }
+          $shellLog = Join-Path $env:RUNNER_TEMP 'shell.log'
+          $shellProc = Start-Process -FilePath $shell `
+            -ArgumentList 'scripts/ci-electron-host.js', '--port', '9333' `
+            -WorkingDirectory $env:GITHUB_WORKSPACE `
+            -RedirectStandardOutput $shellLog -RedirectStandardError "$shellLog.err" `
+            -NoNewWindow -PassThru
+          $shellOk = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $v = Invoke-WebRequest -Uri 'http://127.0.0.1:9333/json/version' -TimeoutSec 2 -UseBasicParsing
+              if ($v.StatusCode -eq 200) { Write-Host "shell: $($v.Content)"; $shellOk = $true; break }
+            } catch { }
+          }
+          if (-not $shellOk) {
+            Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+            Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+            throw '外壳（Electron）没起来'
+          }
+          $env:CAIYE_CDP_ENDPOINT = 'http://127.0.0.1:9333'
+          New-Item -ItemType Directory -Force -Path $env:PROTO_OUT | Out-Null
+
+          $log = Join-Path $env:RUNNER_TEMP 'bundled-srv.log'
+          $srv = Start-Process -FilePath node -ArgumentList 'server.mjs' `
+            -WorkingDirectory (Join-Path $stage 'server') `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
+            -NoNewWindow -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $r = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/doctor' -TimeoutSec 5 -UseBasicParsing `
+                  -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+                if ($r.StatusCode -eq 200) { Write-Host "doctor: $($r.Content.Substring(0, [Math]::Min(600, $r.Content.Length)))"; $ok = $true; break }
+              } catch { }
+            }
+            if (-not $ok) {
+              Write-Host '--- log ---'; Get-Content $log -ErrorAction SilentlyContinue
+              Write-Host '--- err ---'; Get-Content "$log.err" -ErrorAction SilentlyContinue
+              throw '随包运行时没就绪'
+            }
+
+            $html = Get-Content scripts/ci-sample.html -Raw
+            $body = @{ html = $html; name = 'ci-bundled.html' } | ConvertTo-Json -Depth 4
+            $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/import-html' -Method Post `
+              -Body $body -ContentType 'application/json' -TimeoutSec 300 -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+            $j = $resp.Content | ConvertFrom-Json
+            if (-not $j.ok) { throw "随包运行时转换失败: $($resp.Content)" }
+            if (-not (Test-Path $j.rpPath)) { throw "rp 不存在: $($j.rpPath)" }
+            $bytes = [System.IO.File]::ReadAllBytes($j.rpPath)
+            $head = ($bytes[0..3] | ForEach-Object { $_.ToString('x2') }) -join ''
+            if ($head -ne 'acef0900' -and $head -ne 'acef0b00') { throw "rp 文件头不对: $head" }
+            Write-Host "随包运行时 OK：元件 $($j.source.nodes) / 页数 $($j.source.pages) / $($j.elapsedMs)ms"
+
+            $r29 = Invoke-WebRequest -Uri 'http://127.0.0.1:7791/api/about' -UseBasicParsing `
+              -Headers @{ 'X-Caiye-Token' = $env:PROTO_API_TOKEN }
+            Write-Host "about: $($r29.Content)"
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+            if ($shellProc) { Stop-Process -Id $shellProc.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process chrome-headless-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+
+      - name: Build zip
+        working-directory: win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win zip --x64
+
+      - name: Verify package layout
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
+          if (-not $zip) { throw '没产出 zip' }
+          Write-Host "zip: $($zip.Name) $([Math]::Round($zip.Length/1MB,1)) MB"
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          Expand-Archive -Path $zip.FullName -DestinationPath $dir
+          # electron-builder 的 zip 是平铺的（exe 与 resources 都在根），但保险起见兼容外层目录
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $exe = Get-ChildItem $base -Filter '*.exe' | Where-Object { $_.DirectoryName -eq $base -and $_.Name -notmatch 'chrome' } | Select-Object -First 1
+          if (-not $exe) { throw '压缩包里没有主程序 exe' }
+          foreach ($p in @(
+            'resources/server/server.mjs',
+            'resources/server/vendor/zee-rp/scripts/proto.py',
+            'resources/server/checkup/http.mjs',
+            'resources/server/checkup/run-checkup.mjs',
+            'resources/server/scripts/checkup-image.py',
+            'resources/server/scripts/checkup-pdf.py',
+            'resources/server/vendor/pypdf/pypdf/__init__.py',
+            'resources/pyenv/python/python.exe',
+            'resources/pyenv/python/Lib/site-packages/PIL'
+          )) {
+            if (-not (Test-Path (Join-Path $base $p))) { throw "包里缺 $p" }
+          }
+          # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
+          if (Test-Path (Join-Path $base 'resources/chrome')) { throw '包里还带着 chrome 目录' }
+          # 体检测试不发布（体积门禁 D21）
+          if (Test-Path (Join-Path $base 'resources/server/checkup/tests')) { throw '包里不该带 checkup/tests' }
+          Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
+
+      - name: Verify app.asar whitelist
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $asar = Join-Path $base 'resources/app.asar'
+          if (-not (Test-Path $asar)) { throw "包里没有 app.asar: $asar" }
+          node scripts/pack-win.mjs --verify-asar $asar
+          if ($LASTEXITCODE -ne 0) { throw "app.asar 白名单校验失败" }
+
+      # 解压后的真实包做一次运行级冒烟：用包里的 resources/server 起服务（Electron 外壳替身提供 Chromium），
+      # /api/health → 最小 HTML 转换（rpVersion=11，含 1 标题 + 1 输入框 + 1 表格）→ 产物 >1KB → rp-read 结构三零。
+      # 命令逻辑与本地同一入口：scripts/win-smoke.mjs（跨平台 Node 脚本，失败非零退出）。
+      - name: Smoke unpacked app server
+        shell: pwsh
+        env:
+          PROTO_API_TOKEN: ci-token-winsmoke
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          $base = $dir
+          if (-not (Test-Path (Join-Path $base 'resources'))) {
+            $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sub) { $base = $sub.FullName }
+          }
+          $serverDir = Join-Path $base 'resources/server'
+          if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) {
+            # Verify package layout 已解压到同一目录；没有就重新解一次（步骤单独跑也成立）
+            $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
+            if (-not $zip) { throw '没产出 zip' }
+            Expand-Archive -Path $zip.FullName -DestinationPath $dir -Force
+            $base = $dir
+            if (-not (Test-Path (Join-Path $base 'resources'))) {
+              $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($sub) { $base = $sub.FullName }
+            }
+            $serverDir = Join-Path $base 'resources/server'
+            if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) { throw "解压包缺 server: $serverDir" }
+          }
+
+          # 转换用的浏览器：外壳替身（隐藏 Electron 窗口 + CDP），与上面的 Smoke with bundled runtime 同一套
+          $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'
+          if (-not (Test-Path $shell)) { throw "没装 electron: $shell" }
+          $shellLog = Join-Path $env:RUNNER_TEMP 'smoke-shell.log'
+          $shellProc = Start-Process -FilePath $shell `
+            -ArgumentList 'scripts/ci-electron-host.js', '--port', '9334' `
+            -WorkingDirectory $env:GITHUB_WORKSPACE `
+            -RedirectStandardOutput $shellLog -RedirectStandardError "$shellLog.err" `
+            -NoNewWindow -PassThru
+          try {
+            $shellOk = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $v = Invoke-WebRequest -Uri 'http://127.0.0.1:9334/json/version' -TimeoutSec 2 -UseBasicParsing
+                if ($v.StatusCode -eq 200) { Write-Host "shell: $($v.Content)"; $shellOk = $true; break }
+              } catch { }
+            }
+            if (-not $shellOk) {
+              Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+              Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+              throw '外壳（Electron）没起来'
+            }
+            $env:CAIYE_CDP_ENDPOINT = 'http://127.0.0.1:9334'
+            # 解析 ci-electron-host.js stdout 的 CAIYE_SHELL_READY 行 → 控制口地址与令牌
+            $shellReady = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              $hit = Select-String -Path $shellLog -Pattern '^CAIYE_SHELL_READY (.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
+              if ($hit) {
+                try { $shellReady = $hit.Matches[0].Groups[1].Value | ConvertFrom-Json } catch { $shellReady = $null }
+                if ($shellReady -and $shellReady.controlUrl -and $shellReady.token) { break }
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $shellReady -or -not $shellReady.controlUrl -or -not $shellReady.token) {
+              Write-Host '--- shell log ---'; Get-Content $shellLog -ErrorAction SilentlyContinue
+              Write-Host '--- shell err ---'; Get-Content "$shellLog.err" -ErrorAction SilentlyContinue
+              throw '外壳没有输出 CAIYE_SHELL_READY 行'
+            }
+            $env:CAIYE_SHELL_CONTROL = $shellReady.controlUrl
+            $env:CAIYE_SHELL_TOKEN = $shellReady.token
+            Write-Host "shell control: $($env:CAIYE_SHELL_CONTROL)"
+            $outDir = Join-Path $env:RUNNER_TEMP 'winsmoke-out'
+            $dataDir = Join-Path $env:RUNNER_TEMP 'winsmoke-data'
+            if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+            if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+            node scripts/win-smoke.mjs --server-dir "$serverDir" --port 7792 --token $env:PROTO_API_TOKEN `
+              --out $outDir --data $dataDir --checkup-shell
+            if ($LASTEXITCODE -ne 0) { throw "win-smoke 失败（退出码 $LASTEXITCODE）" }
+          } finally {
+            if ($shellProc) { Stop-Process -Id $shellProc.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process electron -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: caiye-windows
+          path: win/dist/*.zip
+          if-no-files-found: error
+
+      # 发到 GitHub Release 当备用下载源：站点主机带宽只有几十 KB/s，
+      # 客户从站点下 290 MB 要两小时，从 Release 通常几分钟。
+      - name: Publish to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./win/package.json').version")
+          TAG="v${VERSION}"
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" \
+            --title "裁页入画 ${VERSION}" \
+            --notes "Windows 版 ${VERSION}。安装说明见 README.md；包未签名，首次运行 SmartScreen 会拦一次。"
+          gh release upload "$TAG" win/dist/*.zip --clobber
+          echo "已发布 $TAG"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-logs
+          path: |
+            ${{ runner.temp }}/bundled-srv.log
+            ${{ runner.temp }}/bundled-srv.log.err
+          if-no-files-found: ignore
