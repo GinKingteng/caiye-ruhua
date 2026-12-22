@@ -3990,7 +3990,10 @@ function assemblePrototype(plan, pagesData) {
       }
       return '<div id="' + b.id + '-root" class="proto-block" style="' + extra + 'position:absolute;left:' + geo.x + 'px;top:' + geo.y + 'px;width:' + geo.w + 'px;height:' + geo.h + 'px">' + inner + '</div>';
     }).join('\n');
-    return '<section class="proto-page"' + (pi === 0 ? '' : ' hidden') + ' data-proto-page="' + pd.page.id + '">\n' + blocksHtml + '\n</section>';
+    // 页面高度随区块最大底边延展：AI 规划不再强制拆页后，超过 900 的内容必须让页面容器真实变高，
+    // 否则绝对定位区块超出 body 高度、浏览器滚动不到底，后续导入还会按 900 截断。
+    const pageH = Math.max(900, ...pd.blocks.map(({ geo }) => geo.y + geo.h + 24));
+    return '<section class="proto-page" style="height:' + pageH + 'px"' + (pi === 0 ? '' : ' hidden') + ' data-proto-page="' + pd.page.id + '">\n' + blocksHtml + '\n</section>';
   }).join('\n');
   if (multi) scripts.push(renderPageSwitchScript());
   return [
