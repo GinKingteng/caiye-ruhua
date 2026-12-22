@@ -9,6 +9,31 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
+
+// 跨应用共享的匿名设备 ID（随机 32 位 hex；只用于把同一台电脑上的多个应用归并为一台设备/用户）。
+// 不读取任何硬件信息；文件位于用户目录，首次上报时生成，应用开关关闭时不会创建或发送。
+function _sharedDeviceId() {
+  try {
+    const base = process.platform === 'darwin'
+      ? path.join(os.homedir(), 'Library', 'Application Support', 'QingTengFang')
+      : process.platform === 'win32'
+        ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'QingTengFang')
+        : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'QingTengFang');
+    const file = path.join(base, 'device-id');
+    try {
+      const cur = fs.readFileSync(file, 'utf8').trim();
+      if (/^[a-f0-9]{32}$/.test(cur)) return cur;
+    } catch {}
+    fs.mkdirSync(base, { recursive: true });
+    const id = randomBytes(16).toString('hex');
+    const tmp = file + '.' + process.pid + '.' + randomBytes(4).toString('hex') + '.tmp';
+    fs.writeFileSync(tmp, id, { mode: 0o600 });
+    try { fs.renameSync(tmp, file); } catch { try { fs.unlinkSync(tmp); } catch {} }
+    const cur = fs.readFileSync(file, 'utf8').trim();
+    return /^[a-f0-9]{32}$/.test(cur) ? cur : id;
+  } catch { return ''; }
+}
+
 export const USAGE_ENDPOINT = 'https://www.jianqingteng.com/qingtengfang/api/usage.php';
 export const USAGE_SCHEMA = 2;
 export const USAGE_QUEUE_MAX = 200;
@@ -351,6 +376,7 @@ export function createUsage(opts = {}) {
       locale: normLocale(getLocale()),
       channel,
       tz_offset: tzOffset,
+      ...(_sharedDeviceId() ? { device_id: _sharedDeviceId() } : {}),
     };
     if (legacy) {
       return { schema: 1, ...base, events: batch.map(v1EventPayload) };
