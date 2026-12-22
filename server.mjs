@@ -1742,14 +1742,13 @@ function specToBlocks(page, tk) {
 /* 通用几何布局：sidebar 贴左、topbar 贴顶、其余按行流式排布，half 两块一行。
  * 总高超出内容区时等比压缩（宁可略挤，也不让区块跑出画布）。 */
 function layoutPage(page, hasNav, tk) {
-  const W = 1440, H = 900, PAD = 24, GAP = 16;
+  const W = 1440, BASE_H = 900, PAD = 24, GAP = 16;
   const T = tk || defaultTokens();
   const navH = hasNav ? 44 : 0;
   const blocks = page.blocks || [];
   const pick = role => blocks.find(b => b.role === role) || null;
   const sidebar = pick('sidebar');
   const topbar = pick('topbar');
-  // 导航位置：left（默认，竖向侧栏，宽度取 designTokens.sidebarWidth）/ top（横向菜单条）。
   const navTop = T.nav === 'top';
   const sbW = sidebar && !navTop ? Math.min(400, Math.max(160, Number(T.sidebarWidth) || 220)) : 0;
   const navBarH = sidebar && navTop ? 52 : 0;
@@ -1757,14 +1756,7 @@ function layoutPage(page, hasNav, tk) {
   const contentY = navH + navBarH + topH;
   const contentX = sbW;
   const availW = W - contentX - PAD * 2;
-  const availH = H - contentY - PAD * 2;
-  const geos = [];
-  if (sidebar) {
-    if (navTop) geos.push({ block: sidebar, x: 0, y: navH, w: W, h: navBarH });
-    else geos.push({ block: sidebar, x: 0, y: navH, w: sbW, h: H - navH });
-  }
-  if (topbar) geos.push({ block: topbar, x: sbW, y: navH + navBarH, w: W - sbW, h: 56 });
-  // modal 是覆盖层：铺满内容区、盖在其它块上面，不参与流式排版（否则它会把页面顶长、逼着拆页）
+
   const modal = blocks.find(b => b.role === 'modal') || null;
   const flow = blocks.filter(b => b.role !== 'sidebar' && b.role !== 'topbar' && b.role !== 'modal');
   const rows = [];
@@ -1781,10 +1773,17 @@ function layoutPage(page, hasNav, tk) {
   if (cur) rows.push(cur);
   const rowH = rows.map(r => Math.max(...r.map(b => b.h || 0)));
   const total = rowH.reduce((a, b) => a + b, 0) + GAP * Math.max(0, rows.length - 1);
-  const scale = total > availH ? Math.max(0.55, availH / total) : 1;
+  // 长页画布：内容超出 900 时向下延展，而不是等比压缩或强行拆页。
+  const H = Math.max(BASE_H, contentY + PAD * 2 + total);
+  const geos = [];
+  if (sidebar) {
+    if (navTop) geos.push({ block: sidebar, x: 0, y: navH, w: W, h: navBarH });
+    else geos.push({ block: sidebar, x: 0, y: navH, w: sbW, h: H - navH });
+  }
+  if (topbar) geos.push({ block: topbar, x: sbW, y: navH + navBarH, w: W - sbW, h: 56 });
   let y = contentY + PAD;
   rows.forEach((r, ri) => {
-    const h = Math.round(rowH[ri] * scale);
+    const h = rowH[ri];
     const w = r.length === 2 ? Math.floor((availW - GAP) / 2) : availW;
     r.forEach((b, k) => {
       geos.push({
@@ -1799,7 +1798,8 @@ function layoutPage(page, hasNav, tk) {
     y += h + GAP;
   });
   if (modal) {
-    geos.push({ block: modal, x: contentX + PAD, y: contentY + PAD, w: availW, h: availH, overlay: true });
+    const modalH = Math.max(200, BASE_H - contentY - PAD * 2);
+    geos.push({ block: modal, x: contentX + PAD, y: contentY + PAD, w: availW, h: modalH, overlay: true });
   }
   return geos;
 }
@@ -2509,7 +2509,7 @@ function renderSpecHtml(spec) {
         '" data-proto-title="' + escapeHtml(b.title) + '" role="dialog" aria-modal="true" aria-label="' + escapeHtml(b.title) +
         '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
       if (modals.length) modalPages.push(modals.length);
-      pagesHtml.push({ id: page.id, html: '<section class="proto-page' + (multi ? '' : ' single') + '"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '" style="height:' + (multi ? 900 : pageH) + 'px">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
+      pagesHtml.push({ id: page.id, html: '<section class="proto-page' + (multi ? '' : ' single') + '"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '" style="height:' + pageH + 'px">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
     }
     if (modalPages.length) scripts.push(renderModalScript());
     if (multi) scripts.push(renderPageSwitchScript());
@@ -3728,6 +3728,8 @@ function normalizePlan(raw, userPrompt) {
 
 /* 分块路径的拆页：规划里的 blocks 直接按高度切，避免压缩成密不透风的一页 */
 function splitPlanPages(plan, maxH = PAGE_CONTENT_MAX, maxPages = 12) {
+  // 不再按高度强制拆页：AI 规划了几页就是几页，单页内容过高由长页画布承载。
+  return plan;
   const flowH = blocks => {
     const rows = [];
     let cur = null;
