@@ -796,7 +796,8 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         overflow = {"left": max(0, a["x"] - ix), "top": max(0, a["y"] - iy),
                     "right": max(0, ix + iw - a["x"] - a["w"]),
                     "bottom": max(0, iy + ih - a["y"] - a["h"])}
-        if any(overflow.values()):
+        # 字体量测与 1-2px 取整误差不应判为真实裁切；真正溢出从 >2px 起算。
+        if any(v > 2 for v in overflow.values()):
             text_clip_count += 1
             failures.append({"gate": "no_text_clip", "severity": "structural",
                              "widget": a.get("name", ""), "text": txt_str[:80],
@@ -811,7 +812,7 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
             wc_overflow = {"left": max(0, a["x"] - wix), "top": max(0, a["y"] - wiy),
                            "right": max(0, wix + wiw - a["x"] - a["w"]),
                            "bottom": max(0, wiy + wih - a["y"] - a["h"])}
-            if any(wc_overflow.values()):
+            if any(v > 2 for v in wc_overflow.values()):
                 text_clip_count += 1
                 w_ptr = (wc.get("pointer", "") or "/") + "/w"
                 failures.append({
