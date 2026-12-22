@@ -197,6 +197,21 @@ async function main() {
     check(!!audit && (audit.failures || []).length === 0, 'hover-tooltip 审计无重叠/裁切误报', JSON.stringify((audit && audit.failures) || []).slice(0, 160));
   } catch (e) { check(false, 'hover-tooltip 导入', e.message); }
 
+  // 1g. 混合文本中的 emoji：应拆成独立图片节点，不能作为文字留进 Axure 导致缺字
+  try {
+    const r = await postImport('emoji-mixed.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'emoji-mixed 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(!rp1.includes('🔔') && !rp1.includes('📈') && !rp1.includes('✅'), 'emoji 从文本节点中移除（不产生缺字）');
+    check((rp1.match(/emoji-icon|image #/g) || []).length >= 3, '混合 emoji 转成独立图片节点', (rp1.match(/emoji-icon|image #/g) || []).length);
+    check(rp1.includes('消息通知') && rp1.includes('负荷分析') && rp1.includes('已完成数据同步'), 'emoji 周边文字完整保留');
+    let audit = null;
+    try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    check(!!audit && (audit.failures || []).length === 0, 'emoji-mixed 审计无缺字/重叠误报', JSON.stringify((audit && audit.failures) || []).slice(0, 160));
+  } catch (e) { check(false, 'emoji-mixed 导入', e.message); }
+
   // 2b. 真实拓扑样例（含弹窗/右键）：设置环境变量 CAIYE_REAL_SAMPLE 指向原始 HTML 时运行
   if (process.env.CAIYE_REAL_SAMPLE && fs.existsSync(process.env.CAIYE_REAL_SAMPLE)) {
     try {

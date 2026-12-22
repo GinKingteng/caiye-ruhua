@@ -1036,10 +1036,10 @@ async function extractInBrowserDom() {
     };
 
     // 纯图标元素 → 画成图片（canvas 里画 emoji，Axure 侧就是一张透明底小图）
-    const iconToImage = (el, rect, cs, fontSize, fontWeight) => {
+    const glyphToImage = (glyph, rect, cs, fontSize, fontWeight) => {
       try {
-        const glyph = (el.textContent || '').trim();
-        if (!glyph || glyph.length > 4) return null;
+        glyph = String(glyph == null ? '' : glyph).trim();
+        if (!glyph || glyph.length > 8) return null;
         const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)));
         const cw = Math.max(1, Math.round(rect.width));
         const ch = Math.max(1, Math.round(rect.height));
@@ -1063,6 +1063,7 @@ async function extractInBrowserDom() {
         return c.toDataURL('image/png');
       } catch { return null; }
     };
+    const iconToImage = (el, rect, cs, fontSize, fontWeight) => glyphToImage((el.textContent || '').trim(), rect, cs, fontSize, fontWeight);
     const fontFamilyOf = cs => (cs.fontFamily || 'system-ui, sans-serif');
 
     const parseRadius = cs => {
@@ -2232,6 +2233,41 @@ async function extractInBrowserDom() {
             const dataUrl = iconToImage(el, rect, cs, fontSize, fontWeight);
             if (dataUrl) return iconNode(dataUrl);
           }
+          // 混合文本里的 emoji（如通知铃铛 🔔 + 角标数字、菜单「📈 负荷分析」）：
+          // 单独的 emoji 文本在 Axure/PIL 字体栈里常是零墨水的缺字，且拼进正文会撑歪行框。
+          // 把每个 emoji 字形按实际 Range 位置栅格化成小图片节点，文字部分继续保留为可编辑文本。
+          let emojiPieces = [];
+          if (STRIP_EMOJI) {
+            try {
+              const tw2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+              let tn;
+              while ((tn = tw2.nextNode())) {
+                const val = tn.nodeValue || '';
+                if (!EMOJI_TEST.test(val)) continue;
+                let segs = [];
+                try {
+                  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+                    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                    segs = [...seg.segment(val)].map(x => ({ s: x.segment, i: x.index }));
+                  }
+                } catch {}
+                if (!segs.length) {
+                  let i = 0;
+                  for (const g of val) { segs.push({ s: g, i }); i += g.length; }
+                }
+                for (const sg of segs) {
+                  if (!EMOJI_TEST.test(sg.s)) continue;
+                  const r2 = document.createRange();
+                  r2.setStart(tn, sg.i); r2.setEnd(tn, sg.i + sg.s.length);
+                  const pr = r2.getBoundingClientRect();
+                  if (pr.width < 1 || pr.height < 1) continue;
+                  const dataUrl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+                  if (dataUrl) emojiPieces.push({ dataUrl, absX: snapHalf(pr.left + sx), absY: snapHalf(pr.top + sy), w: Math.max(1, Math.round(pr.width)), h: Math.max(1, Math.round(pr.height)) });
+                }
+              }
+            } catch {}
+          }
+          const cleanTxt = STRIP_EMOJI && emojiPieces.length ? String(txt).replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : txt;
           const range = document.createRange();
           range.selectNodeContents(el);
           const ink = range.getBoundingClientRect();
@@ -2250,10 +2286,12 @@ async function extractInBrowserDom() {
             if (child.nodeType === Node.ELEMENT_NODE) {
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
-              return { text: visibleText(child).replace(/\s+/g, ' '), fontSize: Math.round(parseFloat(ccs.fontSize) || fontSize),
+              const _vtxt = visibleText(child).replace(/\s+/g, ' ');
+              return { text: emojiPieces.length ? _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _vtxt, fontSize: Math.round(parseFloat(ccs.fontSize) || fontSize),
                 fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000' };
             }
-            return { text: (child.nodeValue || '').replace(/\s+/g, ' '), fontSize: Math.round(parseFloat(cs.fontSize) || fontSize),
+            const _ntxt = (child.nodeValue || '').replace(/\s+/g, ' ');
+            return { text: emojiPieces.length ? _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _ntxt, fontSize: Math.round(parseFloat(cs.fontSize) || fontSize),
               fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000' };
           }).filter(span => span && span.text);
           const spans = [];
@@ -2292,15 +2330,16 @@ async function extractInBrowserDom() {
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
           const lineHeightFinal = lineHeight ?? (lt.lineStep ? Math.round(lt.lineStep * 10) / 10 : undefined);
           const adjAbsX = extraW > w && flushRight ? Math.max(Math.round(parentRect.left + sx), absX - (extraW - w)) : absX;
-          return {
+          const cleanSpans = spans.map(sp => ({ ...sp, text: emojiPieces.length ? sp.text.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : sp.text })).filter(sp => sp.text);
+          const labelNode = {
             ...base,
             absX: adjAbsX,
             w: extraW,
             textPaddingX: fill || borders.stroke ? Math.round((padL + padR) / 2) : 0,
             ...(fill || borders.stroke ? { textPaddingLeft: Math.round(padL * 2) / 2, textPaddingRight: Math.round(padR * 2) / 2 } : {}),
-            ...(distinct.size > 1 ? { spans } : {}),
+            ...(distinct.size > 1 && cleanSpans.length ? { spans: cleanSpans } : {}),
             kind: isPara ? 'paragraph' : 'label',
-            text: txt,
+            text: cleanTxt,
             ...(color ? { color } : {}),
             fontSize,
             fontWeight,
@@ -2308,6 +2347,27 @@ async function extractInBrowserDom() {
             ...(textAlign ? { textAlign } : (flushRight && !isPara ? { textAlign: 'right' } : {})),
             ...(fontFamily ? { fontFamily } : {}),
           };
+          if (emojiPieces.length) {
+            const pieces = emojiPieces.map(ep => ({
+              domId: null, tag: 'SPAN', absX: ep.absX, absY: ep.absY, w: ep.w, h: ep.h,
+              kind: 'image', dataUrl: ep.dataUrl, alt: 'emoji-icon',
+            }));
+            if (!cleanTxt) {
+              if (pieces.length === 1) return { ...base, ...iconNode(pieces[0].dataUrl), absX: pieces[0].absX, absY: pieces[0].absY, w: pieces[0].w, h: pieces[0].h };
+              return { ...base, kind: 'box', children: pieces };
+            }
+            // 去掉子标签继承的盒子样式，背景/描边留给外层 box，避免叠两层
+            const { fill: _f, stroke: _s, strokeWidth: _sw, borderSides: _bs, shadow: _sh, shadows: _shs, gradient: _g, radius: _r, opacity: _op, domId: _d, nav: _n, ...labelBare } = labelNode;
+            return {
+              ...base,
+              kind: 'box',
+              children: [
+                { ...labelBare, domId: null, nav: null },
+                ...pieces,
+              ],
+            };
+          }
+          return labelNode;
         }
       }
 
