@@ -114,6 +114,11 @@ def text_ink_geometry(child, scale=1):
             min_y = min(min_y, sy0) if min_y else sy0
         ink_w, ink_h = tot_w, max_h
         bbox = (0, min_y, ink_w, min_y + ink_h)
+        text = "".join(str(sp.get("text", "")) for sp in spans)
+        # 渲染器会按容器宽度自动换行；富文本（spans）此前只做单行宽度求和，
+        # 会把本应正常换行的长段落误报为 no_text_clip / no_text_overlap。
+        if "\n" not in text and "\n" in str(child.get("text", "")):
+            text = str(child.get("text", ""))
     else:
         text = str(child.get("text", ""))
         if all(is_glyph_renderable_in_pingfang(c) for c in text):
@@ -122,35 +127,35 @@ def text_ink_geometry(child, scale=1):
         else:
             ink_w, ink_h, min_y = _measure_line_with_fallbacks(text, font_size, font_weight)
             bbox = (0, min_y, ink_w, min_y + ink_h)
-        avail_w = max(1, width - 2 * padding)
-        can_multiline = (
-            (child.get("kind") != "rect" or bool(child.get("wrap")))
-            and (not child.get("worstCase") or bool(child.get("wrap")))
-            and (height >= int(round(font_size * 2.1)) or "\n" in text or bool(child.get("wrap")))
-        )
-        if can_multiline and (ink_w > avail_w or "\n" in text):
-            fsz_1x = max(8, int(child.get("size", 14)))
-            avail_w_1x = max(1, int(round(avail_w / float(scale))) - 2)
-            wrapped_lines = wrap_text(text, avail_w_1x, fsz_1x, font_weight)
-            if len(wrapped_lines) > 1:
-                line_metrics = []
-                for ln in wrapped_lines:
-                    if not ln:
-                        line_metrics.append((0, font_size, 0))
-                    elif all(is_glyph_renderable_in_pingfang(c) for c in ln):
-                        lb = dummy_draw.textbbox((0, 0), ln, font=font)
-                        line_metrics.append((lb[2] - lb[0], lb[3] - lb[1], lb[1]))
-                    else:
-                        lw, lh, lmy = _measure_line_with_fallbacks(ln, font_size, font_weight)
-                        line_metrics.append((lw, lh, lmy))
-                max_lh = max((m[1] for m in line_metrics), default=font_size)
-                _lh_override = child.get("lineHeight")
-                line_step = int(round(float(_lh_override))) if isinstance(_lh_override, (int, float)) and _lh_override > 0 \
-                    else max(int(round(font_size * 1.35)), max_lh)
-                ink_w = max((m[0] for m in line_metrics), default=0)
-                ink_h = (len(line_metrics) - 1) * line_step + line_metrics[-1][1]
-                first_my = line_metrics[0][2]
-                bbox = (0, first_my, ink_w, first_my + ink_h)
+    avail_w = max(1, width - 2 * padding)
+    can_multiline = (
+        (child.get("kind") != "rect" or bool(child.get("wrap")))
+        and (not child.get("worstCase") or bool(child.get("wrap")))
+        and (height >= int(round(font_size * 2.1)) or "\n" in text or bool(child.get("wrap")))
+    )
+    if can_multiline and (ink_w > avail_w or "\n" in text):
+        fsz_1x = max(8, int(child.get("size", 14)))
+        avail_w_1x = max(1, int(round(avail_w / float(scale))) - 2)
+        wrapped_lines = wrap_text(text, avail_w_1x, fsz_1x, font_weight)
+        if len(wrapped_lines) > 1:
+            line_metrics = []
+            for ln in wrapped_lines:
+                if not ln:
+                    line_metrics.append((0, font_size, 0))
+                elif all(is_glyph_renderable_in_pingfang(c) for c in ln):
+                    lb = dummy_draw.textbbox((0, 0), ln, font=font)
+                    line_metrics.append((lb[2] - lb[0], lb[3] - lb[1], lb[1]))
+                else:
+                    lw, lh, lmy = _measure_line_with_fallbacks(ln, font_size, font_weight)
+                    line_metrics.append((lw, lh, lmy))
+            max_lh = max((m[1] for m in line_metrics), default=font_size)
+            _lh_override = child.get("lineHeight")
+            line_step = int(round(float(_lh_override))) if isinstance(_lh_override, (int, float)) and _lh_override > 0 \
+                else max(int(round(font_size * 1.35)), max_lh)
+            ink_w = max((m[0] for m in line_metrics), default=0)
+            ink_h = (len(line_metrics) - 1) * line_step + line_metrics[-1][1]
+            first_my = line_metrics[0][2]
+            bbox = (0, first_my, ink_w, first_my + ink_h)
     _ls = child.get("letterSpacing")
     if isinstance(_ls, (int, float)) and _ls and not isinstance(_ls, bool):
         _txt = str(child.get("text", ""))
