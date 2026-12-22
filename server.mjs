@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.8';
+const APP_VERSION = '1.0.9';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -1829,6 +1829,8 @@ function measureFlowHeight(page) {
 /* 规划后兜底拆页：一个页面装不下时按区块顺序切成「（2）（3）…」几张页面，
  * 侧栏/顶栏每页都保留；被移到新页的区块 id 加页后缀，避免整份 HTML 里 DOM id 重复。 */
 function splitOversizedPages(spec, maxH = PAGE_CONTENT_MAX, maxPages = 16) {
+  // 不再因为高度超过 720px 就强行拆页：生成的页面保持模型原定页数，内容高由长页画布承载。
+  return spec;
   const out = [];
   const isChrome = s => /^(sidebar|topbar|nav|tabs)$/.test(String(s.kind));
   for (const page of spec.pages) {
@@ -2032,8 +2034,9 @@ function buildBaseCss(tk) {
   const r = t.radius;
   return [
     'html,body{margin:0;padding:0}',
-    'body{width:1440px;height:900px;overflow:hidden;position:relative;background:' + t.bg + ';color:' + t.text + ';font-size:' + t.fontSize + 'px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}',
+    'body{width:1440px;min-height:900px;height:auto;overflow-x:hidden;overflow-y:visible;position:relative;background:' + t.bg + ';color:' + t.text + ';font-size:' + t.fontSize + 'px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}',
     '.proto-page{position:absolute;left:0;top:0;width:1440px;height:900px;background:' + t.bg + '}',
+    '.proto-page.single{position:relative;height:auto}',
     '.proto-page[hidden]{display:none}',
     '.proto-block{position:absolute;overflow:hidden;border-radius:' + r + 'px;background:' + t.surface + ';border:1px solid ' + t.line + '}',
     '.proto-nav{position:absolute;left:0;top:0;width:1440px;height:44px;background:' + t.surface + ';border-bottom:1px solid ' + t.line + ';display:flex;align-items:center;gap:4px;padding:0 18px;z-index:90}',
@@ -2493,6 +2496,7 @@ function renderSpecHtml(spec) {
         return inner;
       };
       const chunks = geos.map(geo => wrapSpecBlock(geo, renderInner(geo.block.id, geo.block.title)));
+      const pageH = Math.max(900, ...geos.map(g => Math.ceil((Number(g.y) || 0) + (Number(g.h) || 0) + 24)));
       const floatingTriggers = !hasTopbarComp && extraTriggers.length
         ? '<div class="proto-modal-trigger-bar" style="position:absolute;right:24px;top:12px;z-index:85;display:flex;gap:8px">' +
           extraTriggers.map(m =>
@@ -2505,7 +2509,7 @@ function renderSpecHtml(spec) {
         '" data-proto-title="' + escapeHtml(b.title) + '" role="dialog" aria-modal="true" aria-label="' + escapeHtml(b.title) +
         '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
       if (modals.length) modalPages.push(modals.length);
-      pagesHtml.push({ id: page.id, html: '<section class="proto-page"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
+      pagesHtml.push({ id: page.id, html: '<section class="proto-page' + (multi ? '' : ' single') + '"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '" style="height:' + (multi ? 900 : pageH) + 'px">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
     }
     if (modalPages.length) scripts.push(renderModalScript());
     if (multi) scripts.push(renderPageSwitchScript());
@@ -5877,15 +5881,19 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
             parts.unshift(cur.tagName.toLowerCase() + ':nth-child(' + idx + ')');
             cur = parent;
           }
-          return { name, path: parts.join(' > ') };
-        })()`, { timeoutMs: 6000 }).catch(() => ({ name: '', path: '' }));
-        hits.push({ i, active, name: info.name, path: info.path });
+          const sig = String(document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim().slice(0, 20000);
+          return { name, path: parts.join(' > '), sig };
+        })()`, { timeoutMs: 6000 }).catch(() => ({ name: '', path: '', sig: '' }));
+        hits.push({ i, active, name: info.name, path: info.path, sig: info.sig || '' });
       }
       await clickSel(`[data-zi-g="${grp.g}"][data-zi-k="0"]`).catch(() => {});
       const nActive = hits.filter(h => h.active).length;
-      if (nActive >= 2 && nActive >= Math.ceil(grp.n * 0.5)) {
-        // 越靠上的组越像主导航，同分时取 y 更小的
-        const cand = { ...grp, hits, nActive };
+      const uniqueSigs = new Map();
+      hits.forEach(h => { if (h.sig && !uniqueSigs.has(h.sig)) uniqueSigs.set(h.sig, h.i); });
+      if (nActive >= 2 && nActive >= Math.ceil(grp.n * 0.5) && uniqueSigs.size >= 2) {
+        // 越靠上的组越像主导航，同分时取 y 更小的；只保留内容签名不同的条目
+        const uniqHits = hits.filter(h => h.sig ? uniqueSigs.get(h.sig) === h.i : true);
+        const cand = { ...grp, hits: uniqHits, nActive };
         if (!best || cand.y < best.y) best = cand;
       }
     }
@@ -5910,6 +5918,7 @@ function safePageName(s, max = 60) {
   const t = String(s == null ? '' : s)
     .replace(EMOJI_RE, '')
     .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029]/g, '')
+    .replace(/[\u25A0-\u25FF\u2600-\u27BF\u2190-\u21FF]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   return t.slice(0, max) || '页面';

@@ -505,7 +505,7 @@ async function extractInBrowserDom() {
     })();
 
     const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD', 'TITLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'SOURCE', 'TRACK']);
-    const INLINE_TEXT_ONLY = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'U', 'SMALL', 'CODE', 'MARK', 'ABBR', 'TIME', 'SUP', 'SUB']);
+    const INLINE_TEXT_ONLY = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'U', 'SMALL', 'CODE', 'MARK', 'ABBR', 'TIME', 'SUP', 'SUB', 'BR']);
     const sx = window.scrollX || 0;
     const sy = window.scrollY || 0;
     // 半像素网格：父与子用同一把尺子量化后再相减，relX 只在归一化时取整一次。
@@ -1108,6 +1108,8 @@ async function extractInBrowserDom() {
     // 直接读取 DOM 实测值，和 tableGeom 共用同一套边界，避免和 walk 生成的组坐标漂移。
     const nativeTableModels = [];
     const collectNativeTable = (tableEl, geom, name) => {
+      // 表格内含按钮/链接/表单控件时跳过原生 Table 替换，保留逐个元件以保住交互
+      if (tableEl.querySelector('button, a[href], input, select, textarea, [role="button"], [onclick]')) return;
       const rowHeights = [], columnWidths = [];
       for (let r = 0; r < geom.rowCount; r++) rowHeights.push(geom.rowEdge[r + 1] - geom.rowEdge[r]);
       for (let c = 0; c < geom.cols; c++) columnWidths.push(geom.colEdge[c + 1] - geom.colEdge[c]);
@@ -1899,7 +1901,6 @@ async function extractInBrowserDom() {
           multiline: true,
           value: el.value || '',
           placeholder: el.placeholder || '',
-          ...(el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
           ...(el.disabled ? { disabled: true } : {}),
           ...(color ? { color } : {}),
           fontSize,
@@ -3142,7 +3143,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (cur.multiline) out.multiline = true;
     if (cur.value) out.value = cur.value;
     if (cur.placeholder) out.placeholder = cur.placeholder;
-    if (cur.maxLength) out.maxLength = cur.maxLength;
+    if (cur.maxLength && !cur.multiline) out.maxLength = cur.maxLength;
     if (cur.disabled) out.disabled = true;
     if (cur.color) out.color = cur.color;
     if (cur.fontSize) out.fontSize = cur.fontSize;
@@ -3754,7 +3755,7 @@ async function warmupDynamicPage(page, { viewport = null, budgetMs = 3000, timeo
  * 固定的 8000px 上限：超过就截到 8000，避免一张截图几百 MB 把内存打爆。
  * 截完必须把视口还原成 1440×900，后面的 pageBg 处理仍按原视口算。
  */
-async function captureFullPage(page, { viewport = null, pageH = 0, assetsDir = null, maxH = 8000 } = {}) {
+async function captureFullPage(page, { viewport = null, pageH = 0, assetsDir = null, maxH = 20000 } = {}) {
   const started = Date.now();
   const w = Math.max(320, Math.round(viewport?.width || 1440));
   const vh = Math.max(320, Math.round(viewport?.height || 900));
@@ -4029,8 +4030,8 @@ export async function importHtmlToRp1Spec(input, {
     if (!cropContent) {
       rootNode.w = Math.max(rootNode.w, Math.min(3840, extracted.pageW || vp.width));
       rootNode.h = fitCanvas === 'auto' && bounds
-        ? Math.max(320, Math.min(4800, Math.ceil(bounds.bottom)))
-        : Math.max(rootNode.h, Math.min(4800, extracted.pageH || vp.height));
+        ? Math.max(320, Math.min(20000, Math.ceil(bounds.bottom)))
+        : Math.max(rootNode.h, Math.min(20000, extracted.pageH || vp.height));
     }
     const behaviorReport = importHtmlBehaviors(extracted.behaviors, state, localHtmlPath ? pathToFileURL(localHtmlPath).href : extracted.url);
     // R4：细节/标签页/弹窗/悬停菜单 → 显式 Axure 交互（与上面的 DOM 行为接管互不覆盖）
