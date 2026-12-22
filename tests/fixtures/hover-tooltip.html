@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Hover Tooltip</title>
+<style>
+body{margin:0;padding:40px;font-family:"Microsoft YaHei",Arial,sans-serif;background:#f5f7fa;color:#1f2937}
+.card{width:600px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:24px}
+h2{margin:0 0 12px;font-size:18px;font-weight:700;color:#123a63;line-height:28px}
+.qmark{display:inline-block;width:15px;height:15px;line-height:15px;text-align:center;border-radius:50%;background:#c9d8e8;color:#1b4f8a;font-size:11px;font-weight:400;cursor:help;position:relative;margin-left:4px;vertical-align:middle}
+.qmark .tipbox{display:none;position:absolute;left:20px;top:-4px;width:300px;padding:7px 10px;background:#333;color:#fff;font-size:12px;font-weight:400;border-radius:3px;line-height:1.6;text-align:left;z-index:10}
+.qmark:hover .tipbox,.qmark:focus .tipbox{display:block}
+p{margin:0;font-size:13px;line-height:22px;color:#4b5563}
+</style></head><body>
+<div class="card">
+  <h2>补助标准 <span class="qmark" tabindex="0">?<span class="tipbox">口径说明：招用毕业年度高校毕业生，签订 1 年以上劳动合同并缴纳社会保险费，可按每人 1500 元标准申领。</span></span></h2>
+  <p>按下方的提示图标查看口径说明，原始页面隐藏的提示文字不能当成静态内容并入标题。</p>
+</div>
+</body></html>

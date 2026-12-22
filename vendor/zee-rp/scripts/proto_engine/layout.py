@@ -1517,7 +1517,8 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             flat_spec_children.append({"kind": "rect", "name": name, "x": nx, "y": ny, "w": nw, "h": nh,
                                        "fill": style.get("fill"), "stroke": style.get("stroke"), "radius": style.get("radius", 0),
                                        "text": preview_text, "size": style["fontSize"], "weight": style["fontWeight"],
-                                       "color": style["color"], "align": style["align"], "inModal": cur_modal})
+                                       "color": style["color"], "align": style["align"], "inModal": cur_modal,
+                                       **({"wrap": True} if kind == "textarea" else {})})
             if not include_dynamic_panel_placeholders:
                 slot_name = unique_emit_name(f"__native-slot-{name}")
                 config["slotName"] = slot_name

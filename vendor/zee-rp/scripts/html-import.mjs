@@ -887,7 +887,7 @@ async function extractInBrowserDom() {
 
     const onlyInlineChildren = el => {
       if (el.children.length === 0) return true;
-      return Array.from(el.children).every(ch => INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0);
+      return Array.from(el.children).every(ch => INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0 && !ch.hasAttribute('data-zi-ixshow'));
     };
 
     // 容器里同时有图标和裸文字（如 <a><svg/>工作台</a>）时，把裸文字提成一个 label 子节点
@@ -1263,6 +1263,9 @@ async function extractInBrowserDom() {
     const ixShow = (el) => {
       if (!el) return;
       ixSave(el);
+      // 标记：被临时显示的交互目标（如 hover tooltip/下拉菜单）不能作为「纯文本子元素」
+      // 被 onlyInlineChildren 合并进触发元素的富文本 run，否则它会被当成静态文字。
+      el.setAttribute('data-zi-ixshow', '1');
       el.style.display = 'block';
       if (getComputedStyle(el).visibility === 'hidden') el.style.visibility = 'visible';
       if (parseFloat(getComputedStyle(el).opacity || '1') === 0) el.style.opacity = '1';
@@ -1272,6 +1275,7 @@ async function extractInBrowserDom() {
       for (const [el, css] of ixSaved) {
         if (css) el.setAttribute('style', css);
         else el.removeAttribute('style');
+        el.removeAttribute('data-zi-ixshow');
       }
       ixSaved.clear();
     };
@@ -1973,9 +1977,14 @@ async function extractInBrowserDom() {
           };
         }
         if (itype === 'file') {
-          const ft = labelTextForControl(el) || String(el.getAttribute('aria-label') || el.getAttribute('title') || '').trim() || '选择文件';
+          // 原生 file 控件自身显示「选择文件」；关联的 label[for] 已经作为字段名单独出节点，
+          // 不能再塞进按钮文字里（否则窄输入框里的按钮文案重复且必然溢出）。
+          const ownLabel = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+          const ft = ownLabel || '选择文件';
+          const fileW = Math.max(base.w, Math.ceil(Array.from(ft).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? fontSize * 1.1 : fontSize * 0.65), 0) + 20));
           return {
             ...base,
+            w: fileW,
             kind: 'button',
             text: ft.slice(0, 60),
             ...(color ? { color } : {}),
@@ -2228,11 +2237,25 @@ async function extractInBrowserDom() {
           const ink = range.getBoundingClientRect();
           const padL = parseFloat(cs.paddingLeft) || 0;
           const padR = parseFloat(cs.paddingRight) || 0;
+          const visibleText = node => {
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            const ncs = getComputedStyle(node);
+            if (node.hidden || ncs.display === 'none' || ncs.visibility === 'hidden' || ncs.visibility === 'collapse' || parseFloat(ncs.opacity) === 0) return '';
+            let out = '';
+            for (const ch of node.childNodes) out += visibleText(ch);
+            return out;
+          };
           const rawSpans = [...el.childNodes].map(child => {
-            const style = child.nodeType === Node.ELEMENT_NODE ? getComputedStyle(child) : cs;
-            return { text: child.textContent.replace(/\s+/g, ' '), fontSize: Math.round(parseFloat(style.fontSize) || fontSize),
-              fontWeight: Number(style.fontWeight) || fontWeight, color: toHex(style.color) || color || '#000000' };
-          }).filter(span => span.text);
+            if (child.nodeType === Node.ELEMENT_NODE) {
+              const ccs = getComputedStyle(child);
+              if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
+              return { text: visibleText(child).replace(/\s+/g, ' '), fontSize: Math.round(parseFloat(ccs.fontSize) || fontSize),
+                fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000' };
+            }
+            return { text: (child.nodeValue || '').replace(/\s+/g, ' '), fontSize: Math.round(parseFloat(cs.fontSize) || fontSize),
+              fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000' };
+          }).filter(span => span && span.text);
           const spans = [];
           let pendingSpace = '';
           for (const span of rawSpans) {
@@ -4170,6 +4193,9 @@ export async function importHtmlToRp1Spec(input, {
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
           if (pr.prepared) {
+            // 探针点击/聚焦后可能残留 activeElement（如 tabindex=0 的 ? 图标带 :focus .tipbox{display:block}），
+            // 直接二次采集会把原本隐藏的 tooltip 文本并进图标。采集前主动失焦。
+            await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
             const rich = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
             if (rich && rich.root) {
               rich.interactions = [...(rich.interactions || []), ...pr.interactions];

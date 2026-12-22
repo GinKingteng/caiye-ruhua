@@ -183,6 +183,20 @@ async function main() {
     check(!warned.some(w => String(w).includes('隐藏')), '已还原为 toggle 的隐藏内容不误报告警', JSON.stringify(warned).slice(0, 120));
   } catch (e) { check(false, 'accordion-toggle 导入', e.message); }
 
+  // 1f. hover tooltip 嵌套在 inline 图标里：临时显示的隐藏目标不能被并入触发元素的文本
+  try {
+    const r = await postImport('hover-tooltip.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'hover-tooltip 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('口径说明') && rp1.includes('mouseover') && rp1.includes('hidden=true'), '隐藏 tooltip 独立成节点并生成 hover 交互');
+    check(!/paragraph[^\n]*"\?\\n口径说明/.test(rp1), '隐藏 tooltip 文本不被并入 ? 图标段落');
+    let audit = null;
+    try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    check(!!audit && (audit.failures || []).length === 0, 'hover-tooltip 审计无重叠/裁切误报', JSON.stringify((audit && audit.failures) || []).slice(0, 160));
+  } catch (e) { check(false, 'hover-tooltip 导入', e.message); }
+
   // 2b. 真实拓扑样例（含弹窗/右键）：设置环境变量 CAIYE_REAL_SAMPLE 指向原始 HTML 时运行
   if (process.env.CAIYE_REAL_SAMPLE && fs.existsSync(process.env.CAIYE_REAL_SAMPLE)) {
     try {
