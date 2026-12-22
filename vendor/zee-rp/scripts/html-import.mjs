@@ -1777,6 +1777,12 @@ async function extractInBrowserDom() {
       } else {
         absX = snapHalf(rect.left + sx);
         absY = snapHalf(rect.top + sy);
+        // 固定底栏/悬浮按钮（position:fixed 且位于视口下半部）：整页静态还原时应落到整页底部，
+        // 否则长页面/展开滚动容器后它们固定在首屏位置压住下方内容。弹窗/抽屉内的 fixed 不处理。
+        try {
+          const fx = window.__ziFixedShift && window.__ziFixedShift.find(f => f.el === el || f.el.contains(el));
+          if (fx) absY = snapHalf(absY + fx.delta);
+        } catch (e) {}
         w = Math.max(2, snapHalf(rect.width));
         h = Math.max(2, snapHalf(rect.height));
       }
@@ -2834,6 +2840,25 @@ async function extractInBrowserDom() {
       el.style.maxHeight = 'none';
       el.style.height = 'auto';
       el.style.overflowY = 'visible';
+    }
+  } catch (e) {}
+
+  // 固定底栏/悬浮按钮（position:fixed 且在视口下半部，排除弹窗/抽屉）：整页静态还原时整体落到整页底部，
+  // 否则展开滚动容器或长页面后它们留在首屏位置压住后续内容。记录祖先元素，walk 时子元素一并位移。
+  window.__ziFixedShift = [];
+  try {
+    const vh = window.innerHeight || 900;
+    const docH = Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+    const delta = docH - vh;
+    if (delta > 16) {
+      for (const el of document.querySelectorAll('body *')) {
+        const ecs = getComputedStyle(el);
+        if (ecs.position !== 'fixed') continue;
+        if (el.closest && el.closest('dialog,.modal,.dialog,[role="dialog"],[class*="modal"],[class*="dialog"],[class*="drawer"]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2 || r.top <= vh * 0.45) continue;
+        window.__ziFixedShift.push({ el, delta });
+      }
     }
   } catch (e) {}
 
