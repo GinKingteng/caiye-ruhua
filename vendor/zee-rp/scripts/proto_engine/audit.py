@@ -482,6 +482,47 @@ def ensure_unique_names(root_node, scope_prefix="", skip_legacy_prefix=False):
     return root_node
 
 
+def _audit_effective_fill(ch):
+    """返回用于对比度合成的底色十六进制：纯色 fill，或渐变的中位/平均色。"""
+    f = ch.get("fill") if isinstance(ch, dict) else None
+    if isinstance(f, str) and f.strip().startswith("#"):
+        fs = f.strip()
+        if len(fs) >= 7:
+            if len(fs) == 9 and fs[-2:].lower() == "00":
+                return None
+            return fs[:7]
+    g = ch.get("gradient") if isinstance(ch, dict) else None
+    if isinstance(g, dict):
+        cols = g.get("colors") or [x.get("color") if isinstance(x, dict) else x for x in (g.get("stops") or [])]
+        rgbs = []
+        for c in cols:
+            if isinstance(c, str) and c.strip().startswith("#") and len(c.strip()) >= 7:
+                h = c.strip().lstrip("#")
+                try:
+                    rgbs.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
+                except Exception:
+                    pass
+        if rgbs:
+            n = len(rgbs)
+            r = sum(x[0] for x in rgbs) // n
+            g2 = sum(x[1] for x in rgbs) // n
+            b = sum(x[2] for x in rgbs) // n
+            return f"#{r:02X}{g2:02X}{b:02X}"
+    return None
+
+
+def _audit_fill_alpha(ch):
+    f = ch.get("fill") if isinstance(ch, dict) else None
+    if isinstance(f, str) and f.strip().startswith("#"):
+        fs = f.strip()
+        if len(fs) == 9:
+            try:
+                return int(fs[7:9], 16) / 255.0
+            except Exception:
+                return 1.0
+    return 1.0
+
+
 def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False):
     """执行领域自适应的两级量化审计：结构与安全门禁 (硬失败) + 审美与令牌门禁 (默认告警，--strict-audit 下升级为硬失败)。"""
     flat = [c for c in emitted_preview["flatChildren"] if not c.get("inModal") and not c.get("_repeaterPreviewExtraRow")]
@@ -545,15 +586,15 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         for _prev in flat[:_idx]:
             if _prev.get("_whenHiddenPreview") or _prev.get("_explicitHidden") or _prev.get("visible") is False:
                 continue
-            _pf = _prev.get("fill")
-            if not _pf or not isinstance(_pf, str) or not _pf.strip().startswith("#"):
+            _pf = _audit_effective_fill(_prev)
+            if not _pf:
                 continue
             _px, _py, _pw, _ph = float(_prev.get("x", 0)), float(_prev.get("y", 0)), float(_prev.get("w", 0)), float(_prev.get("h", 0))
             if _px <= _cx <= _px + _pw and _py <= _cy <= _py + _ph:
-                _bg_rgb = blend_hex_over_rgb(_pf, _bg_rgb, float(_prev.get("opacity", 1.0)))
-        _own_fill = _ch.get("fill")
-        if _own_fill and isinstance(_own_fill, str) and _own_fill.strip().startswith("#"):
-            _bg_rgb = blend_hex_over_rgb(_own_fill, _bg_rgb, float(_ch.get("opacity", 1.0)))
+                _bg_rgb = blend_hex_over_rgb(_pf, _bg_rgb, float(_prev.get("opacity", 1.0)) * _audit_fill_alpha(_prev))
+        _own_fill = _audit_effective_fill(_ch)
+        if _own_fill:
+            _bg_rgb = blend_hex_over_rgb(_own_fill, _bg_rgb, float(_ch.get("opacity", 1.0)) * _audit_fill_alpha(_ch))
         _fg_rgb = blend_hex_over_rgb(_fg_hex, _bg_rgb, float(_ch.get("opacity", 1.0)))
         _ratio = contrast_ratio_rgb(_fg_rgb, _bg_rgb)
         _bg_eff = f"#{_bg_rgb[0]:02X}{_bg_rgb[1]:02X}{_bg_rgb[2]:02X}"

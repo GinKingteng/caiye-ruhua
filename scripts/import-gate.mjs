@@ -85,6 +85,17 @@ async function main() {
     check(/button\s+#commitmentFile\b/.test(rp1) && rp1.includes('上传承诺书'), 'file 输入转为可见按钮而非空白输入框');
   } catch (e) { check(false, 'form-semantics 导入', e.message); }
 
+  // 1b. 渐变深色顶栏 + 半透明白底白字：审计不能误报不可见文字
+  try {
+    const r = await postImport('gradient-contrast.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'gradient-contrast 导入成功', JSON.stringify(d).slice(0, 160));
+    let audit = null;
+    try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    const inv = audit ? (audit.failures || []).filter(x => x.gate === 'no_invisible_text') : [];
+    check(!!audit && inv.length === 0, '渐变/半透明背景上的白字不误报不可见', inv.map(x => x.widget + ' ' + x.contrastRatio).join(','));
+  } catch (e) { check(false, 'gradient-contrast 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });
