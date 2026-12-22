@@ -3703,7 +3703,7 @@ function normalizePlan(raw, userPrompt) {
         id: bid, role, title: String(b.title || role).slice(0, 20),
         elements: (Array.isArray(b.elements) ? b.elements : []).map(x => String(x)).slice(0, 20),
         span: b.span === 'half' ? 'half' : ROLE_DEFAULTS[role].span,
-        h: Math.max(60, Math.min(900, num(b.h, ROLE_DEFAULTS[role].h))),
+        h: Math.max(60, Math.min(2400, num(b.h, ROLE_DEFAULTS[role].h))),
       });
     }
     if (!blocks.length) continue;
