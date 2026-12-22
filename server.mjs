@@ -5256,6 +5256,11 @@ const server = http.createServer(async (req, res) => {
         if (livePage && livePage.missing && livePage.missing.length) srcWarnings.push(`${livePage.missing.length} 个外部资源未能离线打包（可交互原页可能显示不完整）：` + livePage.missing.slice(0, 3).join('、'));
         if (livePage && livePage.failed) srcWarnings.push('可交互原页打包失败：' + livePage.failed);
         if (srcdoc.count) srcWarnings.push(`页面里的 ${srcdoc.count} 个内嵌 iframe（srcdoc）内容已一起提取。`);
+        const hiddenBlocks = Array.isArray(sm.hiddenBlocks) ? sm.hiddenBlocks : [];
+        if (hiddenBlocks.length) {
+          const names = hiddenBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || h.tag || '').slice(0, 12) + '」').join('、');
+          srcWarnings.push(`页面有 ${hiddenBlocks.length} 处初始隐藏的内容未纳入原生稿（${names}${hiddenBlocks.length > 3 ? ' 等' : ''}）：需要勾选/切换后才出现的区块不会自动还原，完整行为请用「可交互原页」查看。`);
+        }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))

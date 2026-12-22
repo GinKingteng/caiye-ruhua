@@ -96,6 +96,15 @@ async function main() {
     check(!!audit && inv.length === 0, '渐变/半透明背景上的白字不误报不可见', inv.map(x => x.widget + ' ' + x.contrastRatio).join(','));
   } catch (e) { check(false, 'gradient-contrast 导入', e.message); }
 
+  // 1c. 初始隐藏条件区块：无法自动还原时必须如实给出 warning，不许静默丢失
+  try {
+    const r = await postImport('hidden-conditional.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'hidden-conditional 导入成功', JSON.stringify(d).slice(0, 160));
+    const ws = Array.isArray(d.warnings) ? d.warnings : [];
+    check(ws.some(w => w.includes('初始隐藏的内容未纳入原生稿')), '隐藏条件区块给出明确告警', ws.join(' | ').slice(0, 160));
+  } catch (e) { check(false, 'hidden-conditional 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });

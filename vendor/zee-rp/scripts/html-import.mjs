@@ -2765,6 +2765,31 @@ async function extractInBrowserDom() {
     } catch (e) {}
     // 交互目标是为提取临时显示出来的：量完立刻还原，页面高度/滚动条回到原状再算 pageH
     try { ixRestore(); } catch (e) {}
+    // 记录初始隐藏且未被交互采集覆盖的内容块（自定义条件显隐/向导步骤等），用于向上层如实告警。
+    const hiddenBlocks = [];
+    try {
+      const _skipTags = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
+      const _knownOverlay = /(^|\s|[-_])(modal|dialog|drawer|popup|overlay|menu|dropdown|toast|tooltip)(\s|$|[-_])/i;
+      const scanHidden = (el) => {
+        if (!el || el.nodeType !== 1 || hiddenBlocks.length >= 30) return;
+        if (_skipTags.test(el.tagName)) return;
+        const cs = getComputedStyle(el);
+        const hidden = !!el.hidden || cs.display === 'none' || cs.visibility === 'hidden';
+        if (hidden) {
+          const cls = String(el.className || '');
+          if (el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true') return;
+          if (_knownOverlay.test(cls)) return;
+          const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          const ctrls = el.querySelectorAll('input,select,textarea,button,a').length;
+          if (txt.length >= 8 || ctrls > 0) {
+            hiddenBlocks.push({ id: el.id || null, tag: el.tagName.toLowerCase(), cls: cls.slice(0, 80), text: txt.slice(0, 60), controls: ctrls });
+          }
+          return;
+        }
+        for (const c of el.children) scanHidden(c);
+      };
+      if (document.body) scanHidden(document.body);
+    } catch (e) {}
     return {
       title: document.title || 'HTML 导入页',
       url: location.href,
@@ -2780,6 +2805,7 @@ async function extractInBrowserDom() {
       nativeTables: nativeTableModels,
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
+      hiddenBlocks,
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
@@ -4128,6 +4154,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
           notes: overlayProbe.notes || [],
         } : null,
         nodeCount: state.nodeCount,
+        hiddenBlocks: Array.isArray(extracted.hiddenBlocks) ? extracted.hiddenBlocks : [],
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,
