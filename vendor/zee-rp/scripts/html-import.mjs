@@ -1167,9 +1167,14 @@ async function extractInBrowserDom() {
     // 原生 Table 模型（开关 tableNative + Axure 11 时才采集）：文本/行列几何/表头样式/合并范围。
     // 直接读取 DOM 实测值，和 tableGeom 共用同一套边界，避免和 walk 生成的组坐标漂移。
     const nativeTableModels = [];
+    const nativeTableSkipped = [];
     const collectNativeTable = (tableEl, geom, name) => {
       // 表格内含按钮/链接/表单控件时跳过原生 Table 替换，保留逐个元件以保住交互
-      if (tableEl.querySelector('button, a[href], input, select, textarea, [role="button"], [onclick]')) return;
+      const inter = tableEl.querySelector('button, a[href], input, select, textarea, [role="button"], [onclick]');
+      if (inter) {
+        nativeTableSkipped.push({ name, reason: 'interactive', tag: inter.tagName.toLowerCase(), text: String(inter.innerText || inter.value || inter.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 24) });
+        return;
+      }
       const rowHeights = [], columnWidths = [];
       for (let r = 0; r < geom.rowCount; r++) rowHeights.push(geom.rowEdge[r + 1] - geom.rowEdge[r]);
       for (let c = 0; c < geom.cols; c++) columnWidths.push(geom.colEdge[c + 1] - geom.colEdge[c]);
@@ -2947,6 +2952,7 @@ async function extractInBrowserDom() {
       interactionsSkipped: ixSkipped,
       semanticWidgets,
       nativeTables: nativeTableModels,
+      nativeTableSkipped,
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
       hiddenBlocks,
@@ -4288,6 +4294,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
     return {
       spec,
       nativeModels: { tables: Array.isArray(extracted.nativeTables) ? extracted.nativeTables : [] },
+      nativeTableSkipped: Array.isArray(extracted.nativeTableSkipped) ? extracted.nativeTableSkipped : [],
       rp1Text: `# HTML 行为接管：发现 ${behaviorReport.detected}，转换 ${behaviorReport.converted}，未转换 ${behaviorReport.dropped}。\n${dslProc.stdout}`,
       assets: state.savedAssets,
       summary: {
@@ -4314,6 +4321,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         fixedBlocks: Array.isArray(extracted.fixedBlocks) ? extracted.fixedBlocks : [],
         clippedBlocks: Array.isArray(extracted.clippedBlocks) ? extracted.clippedBlocks : [],
         expandedScrolls: Array.isArray(extracted.expandedScrolls) ? extracted.expandedScrolls : [],
+        nativeTableSkipped: Array.isArray(extracted.nativeTableSkipped) ? extracted.nativeTableSkipped : [],
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,

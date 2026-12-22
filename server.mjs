@@ -5281,6 +5281,12 @@ const server = http.createServer(async (req, res) => {
           srcWarnings.push(`页面有 ${clippedBlocks.length} 处滚动/裁剪容器含超出可视区的内容（${names}${clippedBlocks.length > 3 ? ' 等' : ''}）：Axure 原生稿不保留滚动裁剪，内容可能外溢；滚动区域请用「可交互原页」查看。`);
         }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
+        const tableSkips = Array.isArray(sm.nativeTableSkipped) ? sm.nativeTableSkipped : [];
+        if (tableSkips.length) {
+          const uniq = Array.from(new Set(tableSkips.map(x => x.name).filter(Boolean)));
+          srcWarnings.push(`页面有 ${uniq.length || tableSkips.length} 个表格内含按钮/链接/表单控件（${uniq.slice(0, 3).map(n => '「' + n + '」').join('、')}${uniq.length > 3 ? ' 等' : ''}）：为保住这些交互控件已按形状组还原，不作为 Axure 原生表格；文字内容与控件都在，但不能像原生表格一样整体增删行列。`);
+        }
+
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))
           : null;
