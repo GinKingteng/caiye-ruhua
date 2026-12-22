@@ -1475,10 +1475,7 @@ async function extractInBrowserDom() {
             }
             const target = cands.find(el => el !== trigger && !ixVisible(el) && el.getBoundingClientRect !== undefined);
             if (!target) continue;
-            // R4 hover 默认关闭：交叉测试实测（2026-12-12）目标组名与语义组名不一致，
-            // 交互 target 解析成悬空引用会让整页编译 500；稳定发布前只保留 tabs/details/modal。
-            // 需要实验时设 R4_HOVER=1。
-            if (process.env.R4_HOVER !== '1') continue;
+            // 悬停展开菜单恢复为显式 mouseover/mouseout 交互（目标元件在产物中有稳定 id）。
             const key = trigger.id || (trigger.tagName + ':' + (trigger.textContent || '').trim().slice(0, 12));
             if (hoverSeen.has(key)) continue;
             hoverSeen.add(key);

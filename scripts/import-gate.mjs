@@ -146,6 +146,17 @@ async function main() {
     check(rp1.includes('dynamic-panel #panel_sheet') && rp1.includes('角色弹窗标题'), 'role=dialog 弹窗进入原生面板', rp1.slice(0, 120));
   } catch (e) { check(false, 'role-dialog 导入', e.message); }
 
+  // 1h. CSS :hover 下拉菜单：生成显式 mouseover/mouseout 交互并保留隐藏菜单内容
+  try {
+    const r = await postImport('hover-menu.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'hover-menu 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('on.mouseover:') && rp1.includes('on.mouseout:') && rp1.includes('show target='), 'hover 菜单生成显式显示/隐藏交互', rp1.slice(0, 120));
+    check(rp1.includes('全部项目') && rp1.includes('已归档'), 'hover 菜单内容进入产物', '');
+  } catch (e) { check(false, 'hover-menu 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });

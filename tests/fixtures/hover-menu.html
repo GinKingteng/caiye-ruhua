@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>悬停菜单回归</title>
+<style>
+body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;background:#eef2f7}
+.nav{display:flex;gap:8px;padding:0 20px;height:56px;align-items:center;background:#163a5f;color:#fff}
+.nav-item{position:relative;padding:10px 14px}
+.submenu{display:none;position:absolute;top:48px;left:0;min-width:160px;background:#fff;border:1px solid #dbe2ea;border-radius:8px;padding:6px 0;box-shadow:0 8px 20px rgba(0,0,0,.15)}
+.nav-item:hover .submenu{display:block}
+.submenu a{display:block;padding:8px 14px;color:#1f2937;text-decoration:none}
+main{padding:24px;height:800px}
+</style></head>
+<body>
+<nav class="nav">
+  <span class="nav-item">工作台</span>
+  <span class="nav-item">项目 ▾<span class="submenu" role="menu"><a href="#">全部项目</a><a href="#">我参与的</a><a href="#">已归档</a></span></span>
+</nav>
+<main><h1>悬停菜单页</h1><p>鼠标移到「项目」上展开子菜单。</p></main>
+</body></html>
