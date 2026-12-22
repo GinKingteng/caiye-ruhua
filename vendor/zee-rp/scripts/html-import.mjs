@@ -360,11 +360,21 @@ async function probeDynamicOverlays() {
           const ac = tel.getAttribute('aria-controls');
           if (ac) target = document.getElementById(ac);
           if (!target) {
+            const dt = tel.getAttribute('data-target') || tel.getAttribute('data-bs-target') || '';
+            if (dt) target = document.querySelector(dt.charAt(0) === '#' ? dt : '#' + dt);
+          }
+          if (!target) {
+            const href = tel.getAttribute('href') || '';
+            if (href.charAt(0) === '#' && href.length > 1) target = document.getElementById(href.slice(1));
+          }
+          if (!target) {
             const nx = tel.nextElementSibling;
-            if (nx && nx.getBoundingClientRect && /acc-body|fold-body|collapse|panel-body|submenu|details/i.test(clsOf(nx))) target = nx;
+            if (nx && nx.getBoundingClientRect && /acc-body|fold-body|collapse|panel-body|submenu|details|detail-row/i.test(clsOf(nx))) target = nx;
           }
           if (!target) continue;
         } catch (e) { continue; }
+        // 表格内部的行展开目标会被原生表格物化吞掉，不能作为独立 toggle 目标（先跳过，避免编译失败）
+        if (target.closest && target.closest('table')) continue;
         if (target === tel || seenT.has(target)) continue;
         seenT.add(target);
         const tid = ensureId(tel); const targetId = ensureId(target);
