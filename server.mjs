@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.4';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -463,6 +463,9 @@ if (!USAGE_TEST_WITHOUT_DATA) {
     usage = null;
     try { console.error('[usage] init failed:', e && e.message); } catch {}
   }
+}
+function usageAction(name, props) {
+  try { if (usage && usage.isEnabled && usage.isEnabled()) usage.action(name, props); } catch {}
 }
 
 
@@ -4233,6 +4236,7 @@ const checkup = mountCheckup({
   appVersion: () => appVersion() || APP_VERSION,
   openPath,
   revealPath,
+  usageAction,
 });
 
 /* ---------- 路由 ---------- */
@@ -5162,6 +5166,8 @@ const server = http.createServer(async (req, res) => {
           time: new Date().toISOString(),
         });
         timings.total = Date.now() - t0;
+        usageAction('run_tool', { tool: 'html-to-axure', ok: true });
+        usageAction('save_result', { tool: 'html-to-axure', ok: true });
         console.log(`[timing] ${basename(htmlPath)} total=${timings.total}ms ` +
           `read=${timings.read} first=${timings.first} detectViews=${timings.detectViews} ` +
           `views=${timings.views} merge=${timings.merge} compile=${timings.compile} pack=${timings.pack}`);
@@ -5204,6 +5210,7 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, { ok: false, canceled: true, error: '已取消' });
         }
         console.error('[import-html] failed:', (e && e.stack) || e);
+        usageAction('run_tool', { tool: 'html-to-axure', ok: false });
         const ep = errorPayload(e, '网页转换没成功。点「重转一次」再试一次；还不行就换一个网页。');
         if (job) { job.status = 'failed'; job.done = true; job.error = ep.error || '网页转换没成功'; }
         if (jobId) pushHistory({
@@ -5310,6 +5317,7 @@ const server = http.createServer(async (req, res) => {
           seconds: Math.round((Date.now() - t0) / 100) / 10,
           time: new Date().toISOString(),
         });
+        usageAction('run_tool', { tool: 'ai-draft', ok: true });
         return send(res, 200, {
           ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, title: title.trim(), elapsedMs: Date.now() - t0,
           mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
@@ -5350,6 +5358,7 @@ const server = http.createServer(async (req, res) => {
       if (aiJobId) stageOf(aiJobId, 'extract'); // 网页已生成，开始拆成元件
       const relName = basename(h.htmlPath);
       if (body.htmlOnly) {
+        usageAction('run_tool', { tool: 'ai-draft', ok: true });
         return send(res, 200, {
           ok: true, stage: 'html', jobId: h.jobId, htmlName: relName, elapsedMs: Date.now() - t0,
           mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,
@@ -5372,6 +5381,7 @@ const server = http.createServer(async (req, res) => {
         rpVersionUsed: built.rpVersionUsed, rpWarning: built.rpWarning || '',
         time: new Date().toISOString(),
       });
+      usageAction('run_tool', { tool: 'ai-draft', ok: true });
       return send(res, 200, {
         ...built, htmlName: relName, elapsedMs: Date.now() - t0,
         mode: h.mode, chunked: !!h.chunked, warnings: h.warnings || [], stats: h.stats, specPath: h.specPath,

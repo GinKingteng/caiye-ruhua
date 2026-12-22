@@ -296,10 +296,20 @@ export function mountCheckup(ctx) {
         sendJson(res, 200, { ok: true, jobId, id: jobId, dirName: '', stages });
         // 异步执行，绝不阻塞响应
         setImmediate(() => {
+          const actName = mode === 'spec' ? 'design-spec' : 'prototype-checkup';
           runCheckupJob(ctx, job, {
             hasModel, exportJob: (j, opts) => reexportJob(ctx, cfg, j, opts),
             log,
-          }).then(() => {}).catch((e) => { log('runCheckupJob top error', e && e.stack || e); });
+          }).then(() => {
+            const ok = job.status === 'done' && !job.canceled;
+            if (typeof ctx.usageAction === 'function') {
+              ctx.usageAction('run_tool', { tool: actName, ok });
+              if (ok) ctx.usageAction('save_result', { tool: actName, ok: true });
+            }
+          }).catch((e) => {
+            log('runCheckupJob top error', e && e.stack || e);
+            if (typeof ctx.usageAction === 'function') ctx.usageAction('run_tool', { tool: actName, ok: false });
+          });
         });
         return true;
       }
@@ -424,6 +434,7 @@ export function mountCheckup(ctx) {
         const cfg = ctx.getConfig ? await ctx.getConfig() : ctx.cfg;
         const t0 = nowMs();
         const result = await reexportJob(ctx, cfg, null, { id, item, formats, specDoc: body.specDoc });
+        if (typeof ctx.usageAction === 'function') ctx.usageAction('save_result', { tool: item.mode === 'spec' ? 'design-spec' : 'prototype-checkup', ok: true });
         const exportFiles = (() => { const files = result.files || {}; return files; })();
         sendJson(res, 200, {
           ok: true, files: exportFiles,
