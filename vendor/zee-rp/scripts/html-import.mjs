@@ -188,7 +188,14 @@ async function probeDynamicOverlays() {
   try {
     // 仅在存在「隐藏的、命名像浮层的、含控件的容器」时才跑，避免对普通页面产生副作用
     const hasHiddenOverlay = elems().some(el => {
-      if (vis(el)) return false;
+      if (vis(el)) {
+        // 可见的 aria-expanded / aria-controls 折叠开关也算探针候选（手风琴 / 折叠面板）
+        try {
+          if ((el.getAttribute && (el.getAttribute('aria-expanded') != null || el.getAttribute('aria-controls')))
+            && el.matches && el.matches('button,[role="button"],[aria-expanded],[aria-controls]')) return true;
+        } catch (e) {}
+        return false;
+      }
       const name = `${el.id || ''} ${clsOf(el)}`.toLowerCase();
       const roleHint = String((el.getAttribute && el.getAttribute('role')) || '').toLowerCase() === 'dialog'
         || String((el.getAttribute && el.getAttribute('aria-modal')) || '').toLowerCase() === 'true';
@@ -341,6 +348,39 @@ async function probeDynamicOverlays() {
       if (drifted(tid + ' ' + (cand.label || ''))) break;
     }
 
+    // ── 2c. aria-expanded 手风琴 / 折叠面板：记录 toggle 交互并恢复原状态 ──
+    if (!out.dirty) {
+      const toggles = Array.from(document.querySelectorAll('button,[role="button"],[aria-expanded],[aria-controls]'))
+        .filter(el => vis(el) && !el.closest('[class*="modal"],[class*="dialog"],[class*="drawer"]'));
+      const seenT = new Set();
+      for (const tel of toggles.slice(0, 12)) {
+        if (out.dirty) break;
+        let target = null;
+        try {
+          const ac = tel.getAttribute('aria-controls');
+          if (ac) target = document.getElementById(ac);
+          if (!target) {
+            const nx = tel.nextElementSibling;
+            if (nx && nx.getBoundingClientRect && /acc-body|fold-body|collapse|panel-body|submenu|details/i.test(clsOf(nx))) target = nx;
+          }
+          if (!target) continue;
+        } catch (e) { continue; }
+        if (target === tel || seenT.has(target)) continue;
+        seenT.add(target);
+        const tid = ensureId(tel); const targetId = ensureId(target);
+        const beforeVis = vis(target);
+        try { tel.click(); } catch (e) { continue; }
+        await tick(260);
+        const afterVis = vis(target);
+        if (afterVis === beforeVis) { out.notes.push('toggle-no-change:' + tid); continue; }
+        out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: [targetId], hideTargetIds: [], initiallyHidden: !beforeVis });
+        // 再点一次恢复初始状态，避免把页面留在展开/收起态影响后续探测和二次采集
+        try { tel.click(); } catch (e) {}
+        await tick(200);
+        if (vis(target) !== beforeVis) { out.notes.push('toggle-restore-failed:' + tid); }
+      }
+    }
+
     // ── 3. 右键菜单：模拟一次 contextmenu ──
       if (!out.dirty) {
       let target = findCtxTarget();
@@ -420,6 +460,14 @@ async function probeDynamicOverlays() {
         const t0 = primary.targetIds[0] ? document.getElementById(primary.targetIds[0]) : null;
         if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
         else out.notes.push('prepare-missed:' + primary.triggerId);
+      }
+      for (const tg of out.interactions.filter(i => i.kind === 'probe-toggle' && i.initiallyHidden)) {
+        const tel = document.getElementById(tg.triggerId);
+        const tt = tg.targetIds[0] ? document.getElementById(tg.targetIds[0]) : null;
+        if (!tel || !vis(tel) || (tt && vis(tt))) continue;
+        try { tel.click(); } catch (e) {}
+        await tick(180);
+        if (tt && vis(tt)) { out.preparedSteps.push({ type: 'toggle', id: tel.id }); out.prepared = true; }
       }
       if (out.contextTargetId) {
         const ctel = document.getElementById(out.contextTargetId);
@@ -3332,7 +3380,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     return out;
   };
   // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
-  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'modal' || k === 'modal-close';
+  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close';
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
   for (const ix of interactions) {
@@ -3631,6 +3679,12 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
             eachTarget(id, tid => addHide(host, tid));
           }
         }
+      }
+    } else if (ix.kind === 'probe-toggle') {
+      const ev = ix.event || 'click';
+      for (const id of ix.targetIds || []) {
+        const n = nodeOf(id); if (!n) continue;
+        for (const t of subtreeOf([n])) push(trigger, ev, { type: 'toggle', target: t.id, duration: 0 });
       }
     }
     report.converted++;

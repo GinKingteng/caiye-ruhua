@@ -169,6 +169,20 @@ async function main() {
     check(rp1.includes('button #') && /label #/.test(rp1), '夹具内按钮与文本保留');
   } catch (e) { check(false, 'overlay-form-matrix 导入', e.message); }
 
+  // 1h. aria-expanded 手风琴 / 折叠面板：点击切换显隐
+  try {
+    const r = await postImport('accordion-toggle.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'accordion-toggle 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('toggle target='), '折叠面板生成 toggle 交互');
+    check(rp1.includes('完成 12 场业务访谈'), '初始隐藏的手风琴内容进入产物');
+    check(rp1.includes('收起说明'), '折叠按钮文本进入产物');
+    const warned = (d.srcWarnings || []).concat(d.warnings || []);
+    check(!warned.some(w => String(w).includes('隐藏')), '已还原为 toggle 的隐藏内容不误报告警', JSON.stringify(warned).slice(0, 120));
+  } catch (e) { check(false, 'accordion-toggle 导入', e.message); }
+
   // 2b. 真实拓扑样例（含弹窗/右键）：设置环境变量 CAIYE_REAL_SAMPLE 指向原始 HTML 时运行
   if (process.env.CAIYE_REAL_SAMPLE && fs.existsSync(process.env.CAIYE_REAL_SAMPLE)) {
     try {

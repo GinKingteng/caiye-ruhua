@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>手风琴折叠</title>
+<style>
+body{margin:0;padding:24px;background:#eef3fa;font-family:-apple-system,"PingFang SC",sans-serif}
+.panel{width:520px;margin:0 0 16px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px}
+.acc-head{width:100%;text-align:left;background:#f8fafc;border:0;border-radius:6px;padding:10px 12px;font-size:14px;color:#0f172a;cursor:pointer}
+.acc-body{display:none;padding:10px 12px;color:#475569;font-size:13px;line-height:1.7}
+.acc-item.open .acc-body{display:block}
+</style></head>
+<body>
+<div class="panel">
+  <div class="acc-item">
+    <button type="button" class="acc-head" aria-expanded="false"><span>1 需求确认</span></button>
+    <div class="acc-body"><p>完成 12 场业务访谈，覆盖仓配、客服、财务三条线；输出需求规格说明书 V1.2 并完成范围确认。</p></div>
+  </div>
+</div>
+<div class="panel">
+  <button type="button" id="fold-toggle" aria-expanded="true" aria-controls="fold-body">收起说明</button>
+  <div id="fold-body"><p>项目说明可见文本，点击按钮可折叠或展开。</p></div>
+</div>
+<script>
+Array.prototype.forEach.call(document.querySelectorAll('.acc-head'), function (head) {
+  head.addEventListener('click', function () {
+    var item = head.closest('.acc-item');
+    var open = item.classList.toggle('open');
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+});
+var toggle = document.getElementById('fold-toggle');
+var body = document.getElementById('fold-body');
+toggle.addEventListener('click', function () {
+  var hidden = body.style.display === 'none';
+  body.style.display = hidden ? 'block' : 'none';
+  toggle.setAttribute('aria-expanded', hidden ? 'true' : 'false');
+});
+</script>
+</body></html>
