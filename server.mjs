@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.6';
+const APP_VERSION = '1.0.7';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -5834,6 +5834,10 @@ function mergePages(pages, navs = {}) {
     body = body.replace(/\s+nav=v\d+/g, '');
     if (idx > 0) {
       body = body.replace(/#html_([A-Za-z0-9_]+)/g, `#p${idx + 1}_html_$1`);
+      // 动作里的目标引用不带 #（如 show target=html_box_12），定义改名后引用也要跟着改；
+      // 否则第 2 页起由弹窗/右键菜单/标签页生成的显隐动作会指向不存在的节点（E_REFERENCE）。
+      body = body.replace(/(^|[\s"'])target=[@#]?html_([A-Za-z0-9_]+)/g,
+        (m0, pre, id) => `${pre}target=p${idx + 1}_html_${id}`);
     }
     out += body.trimEnd() + '\n';
   });

@@ -2731,7 +2731,7 @@ class Frontend:
                     "events": [{"event": "OnItemLoad", "cases": [{
                         "description": "初始隐藏",
                         "isNewIfGroup": True,
-                        "actions": [{"type": "hide", "target": h_name}],
+                        "actions": [{"type": "hide", "target": h_name, "duration": 0}],
                     }]}],
                 })
             else:
@@ -2741,7 +2741,7 @@ class Frontend:
                     "events": [{"event": "OnLoad", "cases": [{
                         "description": "初始隐藏",
                         "isNewIfGroup": True,
-                        "actions": [{"type": "hide", "target": h_name}],
+                        "actions": [{"type": "hide", "target": h_name, "duration": 0}],
                     }]}],
                 })
         for rep_id, scope, cond_expr, then_ids, else_ids, cond_ptr in self.row_conditionals:

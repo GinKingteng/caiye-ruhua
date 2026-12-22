@@ -670,10 +670,17 @@ def _parse_action_stmt(line, line_no, pointer="/", column=1):
         act.update(_parse_kv_tail(s, pos, line_no))
         return act
     if tok in ("show", "hide", "toggle", "enable", "disable", "focus", "bring-to-front", "send-to-back"):
-        t_tok, _ = _scan_token(s, pos, line_no)
+        t_tok, pos = _scan_token(s, pos, line_no)
         if not t_tok:
             raise _set_diag_span(LanguageError("E_DSL_SYNTAX", "/", f"{tok} requires target at line {line_no}"), line_no, 1)
-        return {"type": tok, "target": t_tok.lstrip("@#")}
+        act = {"type": tok, "target": t_tok.lstrip("@#")}
+        if tok in ("show", "hide", "toggle"):
+            # 可选 duration=<毫秒>：0 = 瞬间显隐（不播淡入淡出动画）
+            kvs = _parse_kv_tail(s, pos, line_no)
+            if "duration" in kvs and isinstance(kvs["duration"], str):
+                kvs["duration"] = _norm_expr_val(kvs["duration"], line_no)
+            act.update(kvs)
+        return act
     if tok == "close-current":
         return {"type": "close-current"}
     if tok == "rotate":

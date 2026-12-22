@@ -87,6 +87,292 @@ function rgbToHex(cssColor) {
   return `#${hex}`;
 }
 
+// R11：动态浮层探测 ——「先真的打开，再采集」。
+// 很多页面把浮层内容（右键菜单、点击后才创建的弹窗、Chart.js 图表……）交给页面脚本懒渲染：
+// 仅把 display:none 临时改成 block 不会出现数据。这里用真实事件把打开动作触发一遍，等脚本
+// 渲染稳定后 diff 出「原本隐藏、现在可见」的容器，把动作记成 Axure 交互；测完点关闭控件 /
+// 按 Esc 还原页面。只试点「文案像打开浮层」的可见触发 + 模拟一次右键，不命中就快速返回。
+// 注意：本函数经 toString() 送进浏览器执行，必须自包含，不能引用模块内的任何变量。
+async function probeDynamicOverlays() {
+  const out = { ok: false, ran: false, dirty: false, interactions: [], notes: [], containers: [], contextTargetId: null, prepared: false, preparedSteps: [] };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const raf = () => new Promise(r => requestAnimationFrame(() => r()));
+  const tick = async (ms) => { await raf(); await raf(); await sleep(ms); await raf(); };
+  const vis = el => {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    const tag = el.tagName;
+    if (/^(SCRIPT|STYLE|LINK|META|TITLE|HEAD|TEMPLATE|NOSCRIPT|OPTION|BR|SOURCE|TRACK|PATH|G|LINE|CIRCLE|RECT|TEXT|POLYGON|POLYLINE|DEFS)$/.test(tag)) return false;
+    let cs; try { cs = getComputedStyle(el); } catch (e) { return false; }
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0.5 && r.height > 0.5;
+  };
+  const clsOf = el => String((el && ((el.className && el.className.baseVal !== undefined) ? el.className.baseVal : el.className)) || '');
+  const elems = () => Array.from(document.querySelectorAll('body *'));
+  const visSet = () => { const s = new Set(); for (const el of elems()) { if (vis(el)) s.add(el); } return s; };
+  let seq = 0;
+  // 每轮探测一个随机 token：多视图导入里各页分别跑探针，固定从 1 开始的序号会在第 2 页起撞名，
+  // 合并页面后同名节点会让导航/交互指向错误页面；随机前缀保证只在本页内自洽。
+  const idToken = Math.random().toString(36).slice(2, 7);
+  const ensureId = el => {
+    if (!el) return null;
+    if (!el.id) el.id = `zi_dyn_${idToken}_${++seq}`;
+    return el.id;
+  };
+  // 新出现的、最外层的可见容器（过滤 toast/tooltip 与过小的碎片）
+  const appearedTop = (before) => {
+    const appeared = [];
+    for (const el of elems()) { if (!before.has(el) && vis(el)) appeared.push(el); }
+    const aset = new Set(appeared);
+    const top = appeared.filter(el => {
+      let p = el.parentElement;
+      while (p && p !== document.body && p !== document.documentElement) { if (aset.has(p)) return false; p = p.parentElement; }
+      return true;
+    });
+    return top.filter(el => {
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height < 6000) return false;
+      const cls = clsOf(el);
+      if (/toast|tooltip|popover|notification/i.test(cls)) return false;
+      const hasControl = !!el.querySelector('button,input,select,textarea,a[href],canvas,table,[role="button"]');
+      const txt = (el.innerText || el.textContent || '').trim();
+      return hasControl || txt.length > 80;
+    });
+  };
+  const CLOSE_WORDS = /^(关闭|关闭弹窗|关闭窗口|取消|返回|完成|确定|×|✕|✖|╳|x|close|cancel|done|ok)$/i;
+  const findCloser = (el) => {
+    const list = Array.from(el.querySelectorAll('button,[role="button"],a,[data-close],[data-dismiss],[aria-label]')).filter(c => c !== el && vis(c));
+    let best = null, bestScore = 0;
+    for (const c of list) {
+      const text = String(c.textContent || '').trim().replace(/\s+/g, ' ');
+      const aria = String(c.getAttribute('aria-label') || c.getAttribute('title') || '');
+      const cls = clsOf(c);
+      let sc = 0;
+      if (CLOSE_WORDS.test(text)) sc += 2;
+      if (/close|dismiss/i.test(cls)) sc += 2;
+      if (/关闭|close|dismiss/i.test(aria)) sc += 1;
+      if (c.hasAttribute('data-close') || c.hasAttribute('data-dismiss')) sc += 2;
+      if (sc > bestScore) { bestScore = sc; best = c; }
+    }
+    return best;
+  };
+  const dismissEscape = async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+    await tick(200);
+  };
+  // 关闭刚打开的容器：点内部关闭控件 → 不行按 Esc → 再不行标 dirty（由 Node 重新载入页面）
+  const closeContainer = async (el, record) => {
+    const closer = findCloser(el);
+    if (closer) {
+      const cid = ensureId(closer);
+      try { closer.click(); } catch (e) {}
+      await tick(260);
+      if (!vis(el) && record) record.push({ kind: 'probe-hide', event: 'click', triggerId: cid, targetIds: [el.id], hideTargetIds: [], initiallyHidden: false });
+    }
+    if (vis(el)) await dismissEscape();
+    return !vis(el);
+  };
+  try {
+    // 仅在存在「隐藏的、命名像浮层的、含控件的容器」时才跑，避免对普通页面产生副作用
+    const hasHiddenOverlay = elems().some(el => {
+      if (vis(el)) return false;
+      const name = `${el.id || ''} ${clsOf(el)}`.toLowerCase();
+      if (!/modal|dialog|overlay|drawer|popup|lightbox/.test(name)) return false;
+      return !!(el.querySelector && el.querySelector('button,input,select,textarea,canvas,table'));
+    });
+    if (!hasHiddenOverlay) { out.notes.push('no-hidden-overlay-candidate'); return out; }
+    out.ran = true;
+    // 探针会真的点按钮、派发右键：如果页面因此切了视图、换了内容（导航跳转、筛选、提交…），
+    // 立刻记 dirty 并放弃二次采集与这次探测记录（调用方只在 prepared 时采用），避免把别的页面/状态
+    // 当成当前页采回来（多视图站点尤其重要）。只比较可见文本 + URL，正常「打开弹窗 → 关闭」会回到同一签名。
+    const tokOf = () => {
+      try { return String(document.body.innerText || '').split(/\s+/).map(s => s.trim()).filter(Boolean); } catch (e) { return []; }
+    };
+    const onlyIn = (a, b) => {
+      const m = new Map();
+      for (const x of a) m.set(x, (m.get(x) || 0) + 1);
+      let n = 0;
+      for (const x of b) { const c = m.get(x) || 0; if (c > 0) m.set(x, c - 1); else n++; }
+      return n;
+    };
+    const initialHref = String(location.href);
+    const initialTok = tokOf();
+    const drifted = (tag) => {
+      const now = tokOf();
+      const added = onlyIn(now, initialTok);
+      const removed = onlyIn(initialTok, now);
+      // URL 变了必算；纯文本变化 ≤ 4 个词（如「已加入对比：2 个节点」→「3 个节点」、一条状态提示）不算切页，
+      // 页面结构级切换/筛选/导航会换掉大量词，仍会被拦下并放弃本次探测记录。
+      if (String(location.href) === initialHref && added + removed <= 4) return false;
+      out.dirty = true;
+      const note = 'state-changed' + (tag ? ':' + tag : '') + `(±${added}/${removed}w, len ${initialTok.length}→${now.length})`;
+      if (!out.notes.some(n => n === 'state-changed' || n.startsWith('state-changed:'))) out.notes.push(note);
+      return true;
+    };
+
+    // 右键探测的公共方法与公共变量（prepare 阶段也要用）
+    const findCtxTarget = () => {
+      const sels = ['.topo-node', '[data-node]', '[class*="node"]', '[data-id]', 'svg g', 'main'];
+      for (const s of sels) {
+        let list = [];
+        try { list = Array.from(document.querySelectorAll(s)); } catch (e) { list = []; }
+        list = list.filter(el => vis(el) && !el.closest('.modal,.dialog,[role="dialog"],[class*="modal"],[class*="drawer"]'));
+        if (list.length) {
+          list.sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return rb.width * rb.height - ra.width * ra.height; });
+          return list[0];
+        }
+      }
+      return null;
+    };
+    const dispatchCtx = async (target) => {
+      const r = target.getBoundingClientRect();
+      const cx = (target === document.body) ? Math.round(window.innerWidth / 2) : Math.max(1, Math.min(window.innerWidth - 2, r.left + r.width / 2));
+      const cy = (target === document.body) ? Math.round(window.innerHeight / 2) : Math.max(1, Math.min(window.innerHeight - 2, r.top + r.height / 2));
+      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 2, buttons: 2 }));
+      await tick(260);
+      return { cx, cy };
+    };
+
+    // ── 1. 可见的「打开型」按钮 ──
+    const OPEN_RE = /弹窗|弹框|对话框|modal|dialog|popup/i;
+    const OPEN_WEAK = /打开|详情|查看|设置|编辑|新增|新建|添加|预览|放大|全屏|open|view|detail|settings|edit|add|new|preview/i;
+    const cands = [];
+    const seen = new Set();
+    const clickables = Array.from(document.querySelectorAll('button,[role="button"],[onclick],input[type="button"],input[type="submit"],a.btn,.btn,.button'));
+    for (const el of clickables) {
+      if (!el || seen.has(el) || !vis(el)) continue;
+      seen.add(el);
+      if (el.closest('[class*="toast"],[class*="tooltip"]')) continue;
+      const label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+      if (!label || label.length > 48) continue;
+      let score = 0;
+      if (OPEN_RE.test(label)) score += 3;
+      if (OPEN_WEAK.test(label)) score += 1;
+      if (score <= 0) continue;
+      cands.push({ el, score, label });
+    }
+    cands.sort((a, b) => b.score - a.score);
+
+    // ── 2. 每个候选：点击 → 等渲染 → diff 新容器 → 记录 → 关闭还原 ──
+    for (const cand of cands.slice(0, 6)) {
+      const el = cand.el;
+      if (!vis(el)) continue;
+      const tid = ensureId(el);
+      const before = visSet();
+      try { el.click(); } catch (e) { continue; }
+      // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
+      await tick(520);
+      const opened = appearedTop(before);
+      if (!opened.length) { out.notes.push('click-no-overlay:' + tid); if (drifted(tid + ' ' + (cand.label || ''))) break; continue; }
+      const ids = opened.map(ensureId);
+      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds: ids, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+      out.containers.push(...ids);
+      let closed = true;
+      for (const c of opened) { if (!(await closeContainer(c, out.interactions))) closed = false; }
+      if (!closed) {
+        await dismissEscape();
+        closed = opened.every(c => !vis(c));
+      }
+      if (!closed) { out.dirty = true; out.notes.push('close-failed:' + ids.join(',')); break; }
+      await tick(80);
+      if (drifted(tid + ' ' + (cand.label || ''))) break;
+    }
+
+    // ── 3. 右键菜单：模拟一次 contextmenu ──
+      if (!out.dirty) {
+      let target = findCtxTarget();
+      if (!target) target = document.body;
+      ensureId(target);
+      let before = visSet();
+      await dispatchCtx(target);
+      let opened = appearedTop(before);
+      if (!opened.length && target !== document.body) {
+        // 节点上没有菜单 → 再试 body 中央（document 级监听）
+        const b2 = visSet();
+        await dispatchCtx(document.body);
+        const o2 = appearedTop(b2);
+        if (o2.length) { target = document.body; ensureId(target); opened = o2; }
+      }
+      if (opened.length) {
+        out.contextTargetId = target.id;
+        const menu = opened[0];
+        const menuId = ensureId(menu);
+        out.interactions.push({ kind: 'probe-show', event: 'contextmenu', triggerId: 'root', targetIds: [menuId], hideTargetIds: [], initiallyHidden: true });
+        out.containers.push(menuId);
+        // 菜单项：逐个点击，看是否打开下一层（弹窗），并记录菜单项 → 隐藏菜单
+        for (let mi = 0; mi < 8 && !out.dirty; mi++) {
+          if (!vis(menu)) {
+            const b3 = visSet();
+            await dispatchCtx(target);
+            if (!appearedTop(b3).length) break;
+          }
+          if (!vis(menu)) break;
+          const btns = Array.from(menu.querySelectorAll('button,[role="button"],a,[onclick]')).filter(b => vis(b));
+          if (mi >= btns.length) break;
+          const btn = btns[mi];
+          const bid = ensureId(btn);
+          const b4 = visSet();
+          try { btn.click(); } catch (e) { continue; }
+          await tick(520);
+          const more = appearedTop(b4);
+          const menuStill = vis(menu);
+          if (more.length) {
+            const ids2 = more.map(ensureId);
+            out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: bid, targetIds: ids2, hideTargetIds: menuStill ? [] : [menuId], initiallyHidden: true });
+            out.containers.push(...ids2);
+            for (const c of more) {
+              if (!(await closeContainer(c, out.interactions))) { out.dirty = true; out.notes.push('close-failed:' + c.id); break; }
+            }
+          } else if (menuStill) {
+            out.interactions.push({ kind: 'probe-hide', event: 'click', triggerId: bid, targetIds: [menuId], hideTargetIds: [], initiallyHidden: false });
+          } else {
+            // 菜单关了但没有新容器：同样是菜单项点击后的收起（Axure 里菜单不会自己消失，要显式隐藏）
+            out.interactions.push({ kind: 'probe-hide', event: 'click', triggerId: bid, targetIds: [menuId], hideTargetIds: [], initiallyHidden: false });
+          }
+        }
+        // 收起菜单：点一下 body（document 级 click 监听会隐藏）
+        if (vis(menu)) {
+          try { document.body.click(); } catch (e) {}
+          await tick(220);
+        }
+        if (vis(menu)) await dismissEscape();
+        if (vis(menu)) { out.dirty = true; out.notes.push('menu-dismiss-failed'); }
+      } else {
+        out.notes.push('no-context-menu');
+      }
+    }
+
+    if (!out.dirty) drifted('after-menu');
+
+    // ── 4. 留出一个「弹窗 + 右键菜单」同时可见的真实渲染状态给第二次采集 ──
+    if (!out.dirty) {
+      const primary = out.interactions.find(i => i.kind === 'probe-show' && i.event === 'click' && (!i.hideTargetIds || !i.hideTargetIds.length));
+      if (primary) {
+        const tel = document.getElementById(primary.triggerId);
+        if (tel && vis(tel)) {
+          try { tel.click(); } catch (e) {}
+          await tick(650);
+          const t0 = primary.targetIds[0] ? document.getElementById(primary.targetIds[0]) : null;
+          if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
+        }
+      }
+      if (out.contextTargetId) {
+        const ctel = document.getElementById(out.contextTargetId);
+        if (ctel) {
+          const before = visSet();
+          await dispatchCtx(ctel);
+          const mo = appearedTop(before).filter(el => (out.containers || []).includes(el.id));
+          if (mo.length) { out.preparedSteps.push({ type: 'contextmenu', id: out.contextTargetId }); }
+        }
+      }
+    }
+    out.ok = out.interactions.length > 0;
+  } catch (e) {
+    out.notes.push('probe-error:' + String((e && e.message) || e));
+  }
+  return out;
+}
+
 async function extractInBrowserDom() {
     // ── 导航标记传播 ──────────────────────────────────────────────
     // 多页导入时服务端只给「当前页对应的那一个导航项」打 data-zi-nav（顶部 tab），
@@ -2377,7 +2663,10 @@ async function extractInBrowserDom() {
           if (zi !== undefined && window.__zisegs && window.__zisegs[zi]) return;
           const r0 = cv.getBoundingClientRect();
           if (r0.width < 2 || r0.height < 2) return;
-          const key = (cv.id || '') + '@' + Math.round(r0.left + sx) + ',' + Math.round(r0.top + sy);
+          // 去重键必须和上面 collect 用的 absX/absY 同口径（snapHalf）：
+          // 原先一边取整一边取半像素，同名 canvas 会被 walk 采到后又被兜底再贴一张到页面根层，
+          // 重复图不随原容器一起隐藏，弹窗外的页面上会凭空漏出一条图表带。
+          const key = (cv.id || '') + '@' + snapHalf(r0.left + sx) + ',' + snapHalf(r0.top + sy);
           if (seen.has(key)) return;
           const off = document.createElement('canvas');
           off.width = cv.width || Math.round(r0.width);
@@ -2837,7 +3126,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 function applyImportedInteractions(interactions, state, { panels = false, modals = false } = {}) {
   const report = { detected: 0, converted: 0, dropped: 0, items: [] };
   if (!Array.isArray(interactions) || !interactions.length) return report;
-  const nodeOf = id => (id ? state.nodesByDomId.get(String(id)) || null : null);
+  const nodeOf = id => (id ? (String(id) === 'root' ? (state.rootNode || null) : state.nodesByDomId.get(String(id)) || null) : null);
   const push = (node, event, action) => {
     if (!node) return;
     if (!node.on) node.on = {};
@@ -2852,6 +3141,37 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       && node.on[event].some(a => a && a.type === action.type && a.target === action.target)) return;
     push(node, event, action);
   };
+  // 动态浮层（探针真正打开后采集到的菜单/弹窗）在 Axure 里是平铺的：容器被隐藏 ≠ 里面的内容跟着隐藏。
+  // 所以「初始隐藏 / 显示 / 隐藏」必须作用到整棵子树，否则弹窗内容会漏在主页面上、关掉容器后还会残留。
+  const descendantsOf = (node) => {
+    const out = [];
+    const queue = [...((node && node.children) || [])];
+    while (queue.length) {
+      const c = queue.shift();
+      if (!c) continue;
+      out.push(c);
+      if (Array.isArray(c.children)) queue.push(...c.children);
+    }
+    return out;
+  };
+  const subtreeOf = (nodes) => {
+    const seen = new Set();
+    const out = [];
+    for (const n of nodes) {
+      if (!n) continue;
+      for (const x of [n, ...descendantsOf(n)]) if (!seen.has(x.id)) { seen.add(x.id); out.push(x); }
+    }
+    return out;
+  };
+  // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
+  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'modal' || k === 'modal-close';
+  // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
+  const initialHiddenIds = new Set();
+  for (const ix of interactions) {
+    if (!ix.initiallyHidden || !subtreeKind(ix.kind)) continue;
+    const ns = (ix.targetIds || []).map(nodeOf);
+    for (const n of subtreeOf(ns)) initialHiddenIds.add(n.id);
+  }
   // panels 开关（仅 Axure 11 产物，由调用方决定）：把「一组标签页的互斥 show/hide」折叠成
   // 一个动态面板 + 每标签页一个状态，交互改写成 set-panel-state。
   // 只在这组目标都能定位、同父容器、互不重叠时启用；任何一条不满足就整组回退原方案。
@@ -2932,7 +3252,9 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     }
     // 已折进面板状态的内容由面板负责显隐，不再打 hidden（否则状态内容会整块不可见）
     const panelMapped = targets.length && targets.every(t => t && panelByTarget.has(t.id));
-    if (ix.initiallyHidden && !panelMapped) for (const t of targets) t.hidden = true;
+    if (ix.initiallyHidden && !panelMapped) {
+      for (const t of (subtreeKind(ix.kind) ? subtreeOf(targets) : targets)) t.hidden = true;
+    }
     if (ix.kind === 'details') {
       // 展开/收起：Axure 的「切换显示」正好对应 summary 的折叠语义
       push(trigger, 'click', { type: 'toggle', target: targets[0].id });
@@ -2953,13 +3275,48 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
       if (ix.selected) trigger.selected = true;
     } else if (ix.kind === 'modal') {
-      // 弹窗本身通常还带一层遮罩：一起显示，避免浮空卡片盖在页面上没有背板
-      for (const t of targets) (ix.dedupe ? pushModal : push)(trigger, 'click', { type: 'show', target: t.id });
+      // 弹窗本身通常还带一层遮罩：一起显示，避免浮空卡片盖在页面上没有背板。
+      // 事件跟随采集到的 ix.event（默认 click；右键触发的菜单/弹窗走 contextmenu）。
+      const ev = ix.event || 'click';
+      for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id });
     } else if (ix.kind === 'modal-close') {
-      for (const t of targets) (ix.dedupe ? pushModal : push)(trigger, 'click', { type: 'hide', target: t.id });
+      const ev = ix.event || 'click';
+      for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
       push(trigger, 'mouseout', { type: 'hide', target: targets[0].id });
+    } else if (ix.kind === 'probe-show' || ix.kind === 'probe-hide') {
+      // R11：先真正打开页面再采集出来的动态浮层动作（右键菜单 / 懒渲染弹窗）。
+      // 事件按采集到的原始事件走（click / contextmenu …），triggerId 为 'root' 时挂到页面根容器。
+      const ev = ix.event || 'click';
+      const hasAction = (host, type, id) => Array.isArray(host.on && host.on[ev])
+        && host.on[ev].some(a => a && a.type === type && a.target === id);
+      // duration: 0（瞬间显隐）——原页面的 class 切换没有逐块淡入动画，且浮层内容动辄几百个元件，
+      // 默认 250ms 淡入会被 Axure 逐条等待，弹窗会分几十秒才完全出现。
+      const addShow = (host, t) => { if (!hasAction(host, 'show', t.id)) push(host, ev, { type: 'show', target: t.id, duration: 0 }); };
+      const addHide = (host, t) => { if (!hasAction(host, 'hide', t.id)) push(host, ev, { type: 'hide', target: t.id, duration: 0 }); };
+      const hosts = [trigger];
+      // 原页面通常是 document 级 contextmenu 监听（任意位置右键都能弹出菜单）；Axure 的右键事件只发给
+      // 命中的那个元件（平铺，不冒泡到页面根），所以把同样的动作挂到所有初始可见的元件上。
+      if (ev === 'contextmenu' && String(ix.triggerId) === 'root') {
+        const seenHost = new Set([trigger.id]);
+        // nodesByDomId 只收那些带 HTML id 的元件；这里要遍历整棵树（标签、图形、线段都在内）
+        for (const n of subtreeOf([state.rootNode || trigger])) {
+          if (!n || seenHost.has(n.id) || initialHiddenIds.has(n.id) || n.hidden) continue;
+          seenHost.add(n.id); hosts.push(n);
+        }
+      }
+      if (ix.kind === 'probe-hide') {
+        for (const host of hosts) for (const t of subtreeOf(targets)) addHide(host, t);
+      } else {
+        for (const host of hosts) {
+          for (const t of subtreeOf(targets)) addShow(host, t);
+          for (const id of ix.hideTargetIds || []) {
+            const h = nodeOf(id);
+            if (h) for (const t of subtreeOf([h])) addHide(host, t);
+          }
+        }
+      }
     }
     report.converted++;
     report.items.push({
@@ -3276,7 +3633,7 @@ export async function importHtmlToRp1Spec(input, {
     // modals 开关（默认开，仅 11）：采集端在 aria 弹窗之外补「隐藏容器识别 / 遮罩点击 / data-dismiss 关闭」。
     // 关着时不设这个页面变量，采集结果与改动前逐字段一致。
     if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
-    const extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
+    let extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
     if (!extracted || !extracted.root) {
@@ -3291,6 +3648,29 @@ export async function importHtmlToRp1Spec(input, {
     }) : null;
     _mark('shot');
     if (process.env.ZEE_DEBUG) console.error('[dbg] fullpage', fullPageShot ? (fullPageShot.ok + ' ' + fullPageShot.w + 'x' + fullPageShot.h) : 'skipped', (fullPageShot && (fullPageShot.bytes || fullPageShot.error)) || '');
+    // R11：动态浮层探测（右键菜单 / 点击后才懒渲染的弹窗）。
+    // 第一次采集已把「初始可见」的页面存好（整页基准截图也在上面截完），这里用真实点击/右键
+    // 事件把浮层打开、等 Chart.js 等内容渲染稳定，再采一次包含浮层内容的树；浮层由探测记录的
+    // 交互在 Axure 里默认隐藏、点击后再显示。探测不到就完全沿用第一次的产物，不影响既有页面。
+    let overlayProbe = null;
+    if (runScript && process.env.ZEE_DYNAMIC_OVERLAYS !== '0') {
+      try {
+        const pr = await page.evaluate(`(${probeDynamicOverlays.toString()})()`, { timeoutMs: Math.max(4000, timeoutMs) });
+        if (pr && Array.isArray(pr.interactions) && pr.interactions.length) {
+          overlayProbe = pr;
+          if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
+          if (pr.prepared) {
+            const rich = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
+            if (rich && rich.root) {
+              rich.interactions = [...(rich.interactions || []), ...pr.interactions];
+              extracted = rich;
+            } else if (process.env.ZEE_DEBUG) console.error('[dbg] rich extract empty');
+          }
+        }
+      } catch (e) {
+        if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe failed:', (e && e.message) || e);
+      }
+    }
     const _phases = () => ({
       launch: _t.launch - _t.start,
       nav: _t.nav - _t.launch,
@@ -3375,8 +3755,8 @@ export async function importHtmlToRp1Spec(input, {
       textHistogram: new Map(),
     };
     // R4：记录交互涉及的 DOM id，normalize 的单子容器塌陷要跳过它们
-    for (const ix of [...(extracted.interactions || []), ...([])]) {
-      for (const id of [ix.triggerId, ...(ix.targetIds || []), ...(ix.otherTargetIds || []), ...(ix.groupButtonIds || [])]) {
+    for (const ix of [...(extracted.interactions || [])]) {
+      for (const id of [ix.triggerId, ...(ix.targetIds || []), ...(ix.otherTargetIds || []), ...(ix.groupButtonIds || []), ...(ix.hideTargetIds || [])]) {
         if (id) state.interactionIds.add(String(id));
       }
     }
@@ -3398,6 +3778,8 @@ export async function importHtmlToRp1Spec(input, {
     }
     const behaviorReport = importHtmlBehaviors(extracted.behaviors, state, localHtmlPath ? pathToFileURL(localHtmlPath).href : extracted.url);
     // R4：细节/标签页/弹窗/悬停菜单 → 显式 Axure 交互（与上面的 DOM 行为接管互不覆盖）
+    // 动态浮层的右键/点击动作的触发点可能是页面根容器（document 级监听）
+    state.rootNode = rootNode;
     const interactionReport = applyImportedInteractions(extracted.interactions, state,
       { panels: !!(nativeWidgets && nativeWidgets.panels), modals: !!(nativeWidgets && nativeWidgets.modals) });
     rootNode.fill = rootNode.fill || extracted.bodyFill || '#FFFFFF';
@@ -3464,6 +3846,14 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         // R7：滚动预热统计（步数/内容高度/是否到底）与整页截图基准（路径/尺寸）
         dynamic,
         fullPageShot,
+        // R11：动态浮层探测结果（是否跑到、准备了哪些容器、记录了几条动作）
+        dynamicOverlays: overlayProbe ? {
+          ran: !!overlayProbe.ran, prepared: !!overlayProbe.prepared, dirty: !!overlayProbe.dirty,
+          contextTargetId: overlayProbe.contextTargetId || null,
+          containers: overlayProbe.containers || [],
+          interactions: (overlayProbe.interactions || []).length,
+          notes: overlayProbe.notes || [],
+        } : null,
         nodeCount: state.nodeCount,
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
