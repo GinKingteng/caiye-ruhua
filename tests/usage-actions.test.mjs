@@ -66,3 +66,37 @@ test('api/import-html 成功后上报 run_tool + save_result', { timeout: 90000 
     fs.rmSync(iso, { recursive: true, force: true });
   }
 });
+
+test('崩溃遗留的 active_start 在下次启动补 active_end(other)', async () => {
+  const { createUsage } = await import('../usage.mjs');
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let body = ''; req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      let p = {}; try { p = JSON.parse(body); seen.push(...(p.events || [])); } catch {}
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, schema: 2, supported_events: SUPPORTED, results: (p.events || []).map((e) => ({ eid: e.eid, status: 'accepted' })) }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-crash-'));
+  fs.mkdirSync(path.join(dir, 'usage'), { recursive: true });
+  const aid = 'abcdef1234567890';
+  const sess = 'abcdef1234567890';
+  fs.writeFileSync(path.join(dir, 'usage', 'queue.json'), JSON.stringify({ schema: 2, protocol: 'v2', events: [
+    { eid: 'aaaaaaaaaaaaaaaa', type: 'active_start', t: Math.floor(Date.now() / 1000), version: '1.0.4', session: sess, aid, reason: 'open' },
+    { eid: 'bbbbbbbbbbbbbbbb', type: 'heartbeat', t: Math.floor(Date.now() / 1000), version: '1.0.4', session: sess, aid, seq: 1, active_s: 42 },
+  ] }));
+  const usage = createUsage({ dataDir: dir, version: '1.0.4', endpoint: `http://127.0.0.1:${srv.address().port}/qingtengfang/api/usage.php`, test: true, flushDelayMs: 5, timeoutMs: 2000 });
+  usage.start();
+  try {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 4000 && !seen.some((e) => e.type === 'active_end')) await sleep(50);
+    const end = seen.find((e) => e.type === 'active_end' && e.aid === aid);
+    assert.ok(end, '应补发 active_end：' + JSON.stringify(seen.map((e) => e.type)));
+    assert.equal(end.reason, 'other');
+    assert.equal(end.active_s, 42);
+    assert.equal(end.seq, 2);
+    await usage.shutdown({ reason: 'quit', timeoutMs: 2000 });
+  } finally { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -270,7 +270,35 @@ export function createUsage(opts = {}) {
         if (Number.isFinite(j.retry_not_before) && j.retry_not_before > wallNow()) retryNotBefore = j.retry_not_before;
         if (Number.isFinite(j.failures) && j.failures > 0) failures = Math.min(Math.floor(j.failures), 20);
       }
+      repairOrphanActive();
     } catch { queue = []; }
+  }
+  // 上次进程被强制结束（崩溃/断电）时队列里会留下没有 active_end 的活跃区间：
+  // 下次启动补一条 active_end(reason:'other')，累计时长取该区间最后一条心跳（没有心跳则 0）。
+  function repairOrphanActive() {
+    if (legacy) return;
+    const starts = new Map();
+    const ended = new Set();
+    const lastByAid = new Map();
+    for (const e of queue) {
+      if (!e || typeof e !== 'object') continue;
+      if (e.type === 'active_start' && typeof e.aid === 'string' && !starts.has(e.aid)) starts.set(e.aid, e);
+      else if (e.type === 'active_end' && typeof e.aid === 'string') ended.add(e.aid);
+      else if (e.type === 'heartbeat' && typeof e.aid === 'string') lastByAid.set(e.aid, e);
+    }
+    let added = 0;
+    for (const [aid, st] of starts) {
+      if (ended.has(aid)) continue;
+      const hb = lastByAid.get(aid);
+      queue.push({
+        eid: randHex(16), type: 'active_end', t: Math.floor(wallNow() / 1000),
+        version: st.version || version, session: st.session || session,
+        aid, seq: Math.max(1, Math.floor(Number(hb && hb.seq) || 0) + 1),
+        active_s: clampActive(hb && hb.active_s), reason: 'other',
+      });
+      added += 1;
+    }
+    if (added) saveQueue();
   }
 
   // ---------- 事件构造 ----------
