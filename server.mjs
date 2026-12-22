@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -296,7 +296,20 @@ function loadConfig() {
   }
   // 老配置里的 nativeWidgets 可能缺新开关（如 modals）：逐键与默认值合并，缺的按默认 on
   c.nativeWidgets = { ...DEFAULT_CONFIG.nativeWidgets, ...(c.nativeWidgets || {}) };
+  // 匿名使用统计开关：老配置没有这个字段时按默认开启；只接受布尔值
+  if (typeof c.usageStats !== 'boolean') c.usageStats = true;
   return c;
+}
+// 开关取值宽松归一：true/1/'1'/'true'/'on' 为开，false/0/'0'/'false'/'off' 为关，其余忽略。
+function parseUsageFlag(v) {
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === '1' || s === 'true' || s === 'on') return true;
+    if (s === '0' || s === 'false' || s === 'off') return false;
+  }
+  return null;
 }
 
 // 应用版本：安装包读 Info.plist，源码运行读 package.json（检查更新用）
@@ -443,7 +456,7 @@ if (!USAGE_TEST_WITHOUT_DATA) {
       version: APP_VERSION,
       channel: IS_WIN ? 'caiye-win' : (IS_MAC ? 'caiye-mac' : 'caiye-linux'),
       getLocale: () => currentUiLang(),
-      enabled: true,
+      enabled: loadConfig().usageStats !== false,
     });
     usage.installHooks();
   } catch (e) {
@@ -4257,9 +4270,26 @@ const server = http.createServer(async (req, res) => {
       if (tok !== API_TOKEN) return send(res, 401, { ok: false, error: '本地接口校验失败，请刷新页面后重试' });
     }
     if (req.method === 'POST' && path === '/api/usage-exit') {
-      // 原生壳退出前的最后通知：同步把 exit 事件写进本地队列（不发网络）。
-      try { if (usage) usage.stop(); } catch {}
+      // 原生壳退出前的最后通知：入队 exit 并尽力 flush（限时，不阻塞退出过久）。
+      try { if (usage) await usage.stop({ reason: 'quit', timeoutMs: 700 }); } catch {}
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/usage-active') {
+      // 页面可见性/隐藏/退出通知：开始时记 active_start，结束时记 active_end（不产生 exit）。
+      let body = {};
+      try { body = await readBody(req); } catch {}
+      if (!usage || !usage.isEnabled()) return send(res, 200, { ok: true, changed: false, enabled: false });
+      const act = String(body.action || body.event || body.kind || '');
+      const reason = String(body.reason || '');
+      let changed = false;
+      try {
+        if (act === 'start' || act === 'active_start') changed = usage.activeStart(reason || 'visible');
+        else if (act === 'end' || act === 'active_end') changed = usage.activeEnd(reason || 'other');
+        else return send(res, 400, { ok: false, error: 'action 只能是 start 或 end' });
+      } catch (e) {
+        return send(res, 200, { ok: false, error: String(e && e.message ? e.message : e) });
+      }
+      return send(res, 200, { ok: true, changed, enabled: usage.isEnabled() });
     }
     if (path.startsWith('/api/checkup/')) {
       const handled = await checkup.handle(req, res, { pathname: path, url });
@@ -4646,6 +4676,7 @@ const server = http.createServer(async (req, res) => {
       const mask = k => (k ? '••••' + String(k).slice(-4) : '');
       const am = activeModel(c);
       const { apiKey: _rawKey, ...rest } = c; // 明文 apiKey 绝不展开
+      const usageOn = usage ? usage.isEnabled() : (c.usageStats !== false);
       return send(res, 200, {
         ...rest,
         version: appVersion() || c.version || '',
@@ -4655,6 +4686,8 @@ const server = http.createServer(async (req, res) => {
         apiKey: mask(c.apiKey),
         hasKey: !!am.key,
         outDir: OUT,
+        usageStats: usageOn,
+        usageEnabled: usageOn,
       });
     }
     if (req.method === 'POST' && path === '/api/config') {
@@ -4732,8 +4765,11 @@ const server = http.createServer(async (req, res) => {
         const lg = normalizeLang(body.language);
         if (UI_LANGS.includes(lg)) merge.language = lg;
       }
-      // 匿名使用统计：仍保持配置字段兼容，始终开启
-      merge.usageStats = true;
+      // 匿名使用统计：真实开关，持久化到 config.json（与检查更新无关）
+      if (body.usageStats !== undefined || body.usageEnabled !== undefined) {
+        const parsed = parseUsageFlag(body.usageStats !== undefined ? body.usageStats : body.usageEnabled);
+        if (parsed !== null) merge.usageStats = parsed;
+      }
       // 分块生成开关/上限：前端设置页可直接改，测试也用同一个接口关掉它做对照
       if (body.aiChunked !== undefined) merge.aiChunked = !!body.aiChunked;
       // 生成策略：spec = 规格渲染（默认）/ chunked = 分块 HTML / single = 单次 HTML
@@ -4769,12 +4805,22 @@ const server = http.createServer(async (req, res) => {
       }
       const c = saveConfig({ ...cfg, ...merge });
       if (usage) {
-        try { usage.setEnabled(true); } catch {}
+        try {
+          const want = c.usageStats !== false;
+          if (usage.isEnabled() !== want) {
+            usage.setEnabled(want);
+            if (want && usage.isEnabled()) {
+              // start() 幂等：首次启动被关闭时 startRequested 已记下，这里补上 launch。
+              try { usage.start(); } catch {}
+            }
+          }
+        } catch (e) { try { console.error('[usage] toggle failed:', e && e.message); } catch {} }
       }
       const am = activeModel(c);
+      const usageOn = usage ? usage.isEnabled() : (c.usageStats !== false);
       return send(res, 200, {
         ok: true, model: am.model, apiBase: am.base, hasKey: !!am.key, rpVersion: c.rpVersion || 9,
-        language: c.language || 'auto', usageStats: true,
+        language: c.language || 'auto', usageStats: usageOn, usageEnabled: usageOn,
         aiChunkConcurrency: c.aiChunkConcurrency,
         warning: concWarning || undefined,
         uiLang: resolveUiLang(c.language || 'auto'),
@@ -5511,8 +5557,8 @@ const server = http.createServer(async (req, res) => {
         releases: 'https://github.com/GinKingteng/caiye-ruhua/releases',
         feedback: 'https://github.com/GinKingteng/caiye-ruhua/issues',
         // 匿名使用统计当前是否启用（只读状态，供设置页显示）
-        usageEnabled: !!(usage && usage.enabled),
-        usageStats: true,
+        usageEnabled: !!(usage && usage.isEnabled()),
+        usageStats: !!(usage && usage.isEnabled()),
         language: res.caiyeLang,
       });
     }
@@ -5598,8 +5644,10 @@ server.on('error', err => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
-  // 匿名使用统计：仅监听就绪后延迟入队 open 并异步上报，绝不阻塞业务
-  try { if (usage) usage.start(); } catch (e) { try { console.error('[usage] start failed:', e && e.message); } catch {} }
+  // 匿名使用统计：start() 入队 launch 并异步上报；active_start(open) 标记本次进程的首次活跃区间
+  try {
+    if (usage) { usage.start(); usage.activeStart('open'); }
+  } catch (e) { try { console.error('[usage] start failed:', e && e.message); } catch {} }
 });
 
 async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {

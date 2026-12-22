@@ -543,6 +543,15 @@ html[data-theme="dark"] .setdirty{color:#e0a43c}
 .sctl input[readonly]{background:var(--sunken);color:var(--ink2)}
 .sctl select{cursor:pointer}
 .sctl .seg{flex:none}
+/* 开关 switch：真实 checkbox（可键盘操作、可被读屏识别） */
+.sctl .sw{position:relative;display:inline-flex;align-items:center;cursor:pointer}
+.sctl .sw input{position:absolute;opacity:0;width:1px;height:1px;margin:0;padding:0;border:0;box-shadow:none;pointer-events:none}
+.sctl .sw .tr{width:44px;height:24px;border-radius:12px;background:#c9ced6;position:relative;transition:background .2s;display:inline-block}
+.sctl .sw .tr::after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .2s}
+.sctl .sw input:checked + .tr{background:var(--brand-b,#2f6fed)}
+.sctl .sw input:checked + .tr::after{transform:translateX(20px)}
+.sctl .sw input:focus-visible + .tr{box-shadow:0 0 0 3px var(--brand-w,rgba(47,111,237,.25))}
+.sctl .sw input:disabled + .tr{opacity:.5}
 .set-page .seg button{height:30px;padding:0 14px;border-radius:5px;font-size:12.5px;color:var(--ink2);background:transparent}
 .set-page .seg button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line);font-weight:500}
 
@@ -1001,9 +1010,14 @@ body.set-open #body{padding:0}
                   <div class="srow">
                     <div class="sdet">
                       <p class="slab">匿名使用统计</p>
-                      <p class="shint">应用会发送基础的匿名使用统计（版本、平台、使用概况），用于了解各版本与功能的使用情况，帮助改进产品。</p>
+                      <p class="shint">应用会发送基础的匿名使用统计（版本、平台、使用概况、匿名操作类别），用于了解各版本与功能的使用情况，帮助改进产品。关闭后停止采集发送、重新开启会生成新的安装实例标识。</p>
                     </div>
-                    <div class="sctl"></div>
+                    <div class="sctl">
+                      <label class="sw" title="匿名使用统计">
+                        <input type="checkbox" id="cfgUsage" role="switch" aria-label="匿名使用统计">
+                        <span class="tr" aria-hidden="true"></span>
+                      </label>
+                    </div>
                   </div>
                 </div>
               </section>

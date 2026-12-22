@@ -185,7 +185,8 @@ async function ensureServer() {
   __isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-check-'));
   __isoChild = spawn(process.execPath, [SERVER_SRC], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), PROTO_DATA: path.join(__isoDir, 'data'), PROTO_OUT: path.join(__isoDir, 'out'), PROTO_API_TOKEN: 'check-tok' },
+    // 自检实例隔离：匿名使用统计整体禁用，不写正式数据目录、不向外发送
+    env: { ...process.env, PORT: String(PORT), PROTO_DATA: path.join(__isoDir, 'data'), PROTO_OUT: path.join(__isoDir, 'out'), PROTO_API_TOKEN: 'check-tok', PROTO_USAGE_TEST: '1', PROTO_USAGE_DISABLED: '1' },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   BASE = `http://127.0.0.1:${PORT}`;
@@ -618,7 +619,7 @@ async function checkOutdirMigration() {
     const errBuf = [];
     child = spawn(process.execPath, [path.join(srv, 'server.mjs')], {
       cwd: srv,
-      env: { ...process.env, PROTO_OUT: out1, PROTO_DATA: path.join(iso, 'data'), PROTO_API_TOKEN: 'check-tok', PORT: String(port) },
+      env: { ...process.env, PROTO_OUT: out1, PROTO_DATA: path.join(iso, 'data'), PROTO_API_TOKEN: 'check-tok', PORT: String(port), PROTO_USAGE_TEST: '1', PROTO_USAGE_DISABLED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', () => {});

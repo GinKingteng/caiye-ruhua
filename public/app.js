@@ -89,6 +89,42 @@ function post(path, data, opt) {
   });
 }
 
+/* ---------- 匿名使用统计：页面可见性 → 活跃区间（不采集任何内容） ---------- */
+function usageActive(action, reason, useBeacon) {
+  try {
+    const payload = { action, reason };
+    if (useBeacon && navigator.sendBeacon) {
+      // pagehide 时用 sendBeacon：同源 cookie（HttpOnly）自动带上，不阻塞卸载
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      if (navigator.sendBeacon('/api/usage-active', blob)) return;
+    }
+    try {
+      fetch('/api/usage-active', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    } catch (e) { /* 忽略：统计失败不影响使用 */ }
+  } catch (e) { /* 忽略 */ }
+}
+function initUsageLifecycle() {
+  try {
+    if (document.visibilityState === 'visible') usageActive('start', 'visible');
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') usageActive('end', 'hidden');
+      else usageActive('start', 'visible');
+    });
+    window.addEventListener('pagehide', () => usageActive('end', 'page_hidden', true));
+    window.addEventListener('pageshow', (e) => {
+      if (e && e.persisted && document.visibilityState === 'visible') usageActive('start', 'visible');
+    });
+    window.addEventListener('focus', () => usageActive('start', 'foreground'));
+    window.addEventListener('blur', () => usageActive('end', 'other'));
+  } catch (e) { /* 忽略 */ }
+}
+
 // 网络层抖动（Load failed / 连接被重置）自动重试；取消或业务错误不重试
 async function postRetry(path, data, opt, tries = 2) {
   let lastErr = null;
@@ -2841,7 +2877,8 @@ function settingsSnapshot() {
     models: MODELS, active: ACTIVE_MODEL, out: ($('#cfgOut') || {}).value || '',
     rp: (rpBtn && rpBtn.dataset.rp) || '9',
     aiMode: ($('#cfgAiMode') || {}).value || 'auto',
-    lang: ($('#cfgLang') || {}).value || 'auto'
+    lang: ($('#cfgLang') || {}).value || 'auto',
+    usage: !!($('#cfgUsage') && $('#cfgUsage').checked)
   });
 }
 function showSetErr(e) {
@@ -2945,9 +2982,12 @@ async function openSet() {
     if (am) am.value = ['auto', 'spec', 'chunked', 'single'].includes(c.aiMode) ? c.aiMode : 'auto';
     const lg = $('#cfgLang');
     if (lg) lg.value = ['auto', 'zh-CN', 'en-US'].includes(c.language) ? c.language : 'auto';
+    const uc = $('#cfgUsage');
+    const usageOn = c.usageEnabled !== undefined ? !!c.usageEnabled : c.usageStats !== false;
+    if (uc) uc.checked = usageOn;
     SET_SRV = JSON.parse(JSON.stringify({
       models: MODELS, active: ACTIVE_MODEL, rp: _rp,
-      out: oc ? oc.value : '', aiMode: am ? am.value : 'auto', lang: lg ? lg.value : 'auto'
+      out: oc ? oc.value : '', aiMode: am ? am.value : 'auto', lang: lg ? lg.value : 'auto', usage: usageOn
     }));
   } catch (e) {
     // 读配置失败（多半是停服）：不能静化成空列表，要给出人话原因（SH-109）
@@ -2989,12 +3029,17 @@ async function saveSet() {
   const _genRp = rpBtn && Number(rpBtn.dataset.rp) === 11 ? 11 : 9;
   const _aiMode = $('#cfgAiMode') && ['auto', 'spec', 'chunked', 'single'].includes($('#cfgAiMode').value) ? $('#cfgAiMode').value : 'auto';
   const _lang = $('#cfgLang') && ['auto', 'zh-CN', 'en-US'].includes($('#cfgLang').value) ? $('#cfgLang').value : 'auto';
-  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: true };
+  const _usage = !!($('#cfgUsage') && $('#cfgUsage').checked);
+  const body = { models: MODELS, activeModelId: ACTIVE_MODEL, rpVersion: _genRp, aiMode: _aiMode, language: _lang, usageStats: _usage };
   SET_BUSY = true;
   const _saveBtn = $s('#btnSetSave');
   if (_saveBtn) { _saveBtn.disabled = true; _saveBtn.setAttribute('aria-busy', 'true'); }
   try {
     const _saved = await post('/api/config', body);
+    const _usageOn = !!(_saved && (_saved.usageEnabled !== undefined ? _saved.usageEnabled : _saved.usageStats));
+    CFG = { ...(CFG || {}), usageStats: _usageOn, usageEnabled: _usageOn };
+    // 关闭后立即生效；重新开启时如果页面正可见，从这里开始新的活跃区间
+    if (_usageOn && document.visibilityState === 'visible') usageActive('start', 'visible');
     // 语言立即生效（服务端按配置返回解析后的界面语言）
     const _newLang = (_saved && _saved.uiLang) || (_lang === 'en-US' ? 'en-US' : _lang === 'zh-CN' ? 'zh-CN' : uiLang());
     try { if (window.__i18n) window.__i18n.setLang(_newLang); } catch (e) {}
@@ -3451,6 +3496,7 @@ function bind() {
       const oc = $('#cfgOut'); if (oc) oc.value = SET_SRV.out || '';
       const am = $('#cfgAiMode'); if (am) am.value = SET_SRV.aiMode || 'auto';
       const lg = $('#cfgLang'); if (lg) lg.value = SET_SRV.lang || 'auto';
+      const uc = $('#cfgUsage'); if (uc) uc.checked = !!SET_SRV.usage;
       renderModels(false);
       SET_SNAP = settingsSnapshot();
       const _d = $('#setDirty'); if (_d) _d.hidden = true;
@@ -3590,6 +3636,7 @@ function bind() {
   injectLocalStyles();
   bind();
   bindDrop();
+  initUsageLifecycle();
   renderTasks();
   refreshCheckupTasks();
   // 上次停在体检/规范记录上：刷新后恢复到那个视图，不要落回普通任务/空态
