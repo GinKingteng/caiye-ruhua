@@ -1909,13 +1909,16 @@ async function extractInBrowserDom() {
         const itype = (el.type || 'text').toLowerCase();
         if (itype === 'hidden') return null;
         if (itype === 'checkbox' || itype === 'radio') {
-          const text = labelTextForControl(el) || (itype === 'checkbox' ? '复选框' : '单选项');
+          const text = labelTextForControl(el) || '';
           const labelEl = (el.labels && el.labels[0]) || el.closest('label')
             || (el.nextElementSibling && (el.nextElementSibling.tagName === 'LABEL' || el.nextElementSibling.tagName === 'SPAN') ? el.nextElementSibling : null);
           const labelBox = labelEl ? labelEl.getBoundingClientRect() : null;
           const estTextW = Array.from(text).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? fontSize * 1.15 : fontSize * 0.65), 0);
-          const ctrlW = Math.max(base.w, labelBox ? Math.ceil(labelBox.width) + 16 : 0, Math.ceil(estTextW + 32), 48);
-          const ctrlH = Math.max(base.h, labelBox ? Math.ceil(labelBox.height) : 0, 24);
+          // 无可见标签的复选框/单选框按控件自身尺寸还原；带标签时才需要给文字预留宽度，
+          // 否则表格里的 13px 复选框会被撑到 48/77px 并压住相邻列文字。
+          const hasLabel = Boolean(text);
+          const ctrlW = hasLabel ? Math.max(base.w, labelBox ? Math.ceil(labelBox.width) + 16 : 0, Math.ceil(estTextW + 32), 48) : Math.max(base.w, 20);
+          const ctrlH = hasLabel ? Math.max(base.h, labelBox ? Math.ceil(labelBox.height) : 0, 24) : Math.max(base.h, 16);
           return {
             ...base,
             w: ctrlW,
@@ -2036,7 +2039,7 @@ async function extractInBrowserDom() {
         if (ci) {
           const itype = (ci.type || '').toLowerCase();
           const lt = labelText(el, fontSize, cs);
-          const text = String(lt.text || '').replace(/^[\s☑☐✓✔✗✕■□●○]+/, '').replace(/\s+/g, ' ').trim() || (itype === 'radio' ? '单选项' : '复选框');
+          const text = String(lt.text || '').replace(/^[\s☑☐✓✔✗✕■□●○]+/, '').replace(/\s+/g, ' ').trim();
           return {
             ...base,
             kind: itype,
