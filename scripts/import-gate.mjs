@@ -121,7 +121,7 @@ async function main() {
     const d = r.data || {};
     check(r.status === 200 && d.ok === true, 'overflow-scroll 导入成功', JSON.stringify(d).slice(0, 160));
     const ws = Array.isArray(d.warnings) ? d.warnings : [];
-    check(ws.some(w => w.includes('不保留滚动裁剪')), '溢出滚动容器给出明确告警', ws.join(' | ').slice(0, 160));
+    check(ws.some(w => w.includes('不保留滚动裁剪') || w.includes('已按完整内容展开')), '溢出滚动容器给出明确告警', ws.join(' | ').slice(0, 160));
   } catch (e) { check(false, 'overflow-scroll 导入', e.message); }
 
   // 1f. 长页画布：不再压缩到 900 高或强制拆页，底部内容保留

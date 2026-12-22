@@ -2792,6 +2792,28 @@ async function extractInBrowserDom() {
   } catch (e) { window.__zisegs = {}; }
 
   try { window.__ziVpW = window.innerWidth; window.__ziVpH = window.innerHeight; } catch (e) {}
+  // 原生稿不保留滚动条：真实可滚动容器（overflow-y auto/scroll 且内容超出可视区）
+  // 按完整内容展开后再采集，后续内容随流下移，不再出现“所有行从 430px 盒子里溢出来压住下方提示”。
+  const expandedScrolls = [];
+  try {
+    for (const el of document.querySelectorAll('body *')) {
+      if (expandedScrolls.length >= 20) break;
+      const tag = el.tagName;
+      if (/^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE|OPTION|OPTGROUP|BODY|HTML|CANVAS|SVG)$/.test(tag)) continue;
+      const ecs = getComputedStyle(el);
+      const eoy = ecs.overflowY;
+      if (eoy !== 'auto' && eoy !== 'scroll') continue;
+      if (el.clientWidth < 24 || el.clientHeight < 24) continue;
+      if (el.scrollHeight <= el.clientHeight + 8) continue;
+      const er = el.getBoundingClientRect();
+      if (er.width < 1 || er.height < 1) continue;
+      expandedScrolls.push({ id: el.id || null, cls: String(el.className || '').slice(0, 80), text: String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40), scrollH: el.scrollHeight, clientH: el.clientHeight });
+      el.style.maxHeight = 'none';
+      el.style.height = 'auto';
+      el.style.overflowY = 'visible';
+    }
+  } catch (e) {}
+
   const rootTree = await walk(document.body, 0);
     // 兜底：walk 可能因祖先剪枝错过 canvas，这里单独补一次
     try {
@@ -2930,6 +2952,7 @@ async function extractInBrowserDom() {
       hiddenBlocks,
       fixedBlocks,
       clippedBlocks,
+      expandedScrolls,
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
@@ -4290,6 +4313,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         hiddenBlocks: Array.isArray(extracted.hiddenBlocks) ? extracted.hiddenBlocks : [],
         fixedBlocks: Array.isArray(extracted.fixedBlocks) ? extracted.fixedBlocks : [],
         clippedBlocks: Array.isArray(extracted.clippedBlocks) ? extracted.clippedBlocks : [],
+        expandedScrolls: Array.isArray(extracted.expandedScrolls) ? extracted.expandedScrolls : [],
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,
