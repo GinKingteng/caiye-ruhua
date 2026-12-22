@@ -1883,12 +1883,25 @@ async function extractInBrowserDom() {
             ...(el.disabled ? { disabled: true } : {}),
           };
         }
+        if (itype === 'file') {
+          const ft = labelTextForControl(el) || String(el.getAttribute('aria-label') || el.getAttribute('title') || '').trim() || '选择文件';
+          return {
+            ...base,
+            kind: 'button',
+            text: ft.slice(0, 60),
+            ...(color ? { color } : {}),
+            fontSize,
+            fontWeight,
+            ...(el.disabled ? { disabled: true } : {}),
+          };
+        }
         return {
           ...base,
           kind: 'input',
           value: el.value || '',
           placeholder: el.placeholder || '',
           ...(el.maxLength > 0 ? { maxLength: el.maxLength } : {}),
+          ...(el.readOnly ? { readOnly: true } : {}),
           ...(el.disabled ? { disabled: true } : {}),
           ...(color ? { color } : {}),
           fontSize,
@@ -1901,6 +1914,7 @@ async function extractInBrowserDom() {
           multiline: true,
           value: el.value || '',
           placeholder: el.placeholder || '',
+          ...(el.readOnly ? { readOnly: true } : {}),
           ...(el.disabled ? { disabled: true } : {}),
           ...(color ? { color } : {}),
           fontSize,
@@ -2099,7 +2113,7 @@ async function extractInBrowserDom() {
         const lt = labelText(el, fontSize, cs);
         const _prefix = lt.text ? listPrefixOf(el) : '';
         const txt = _prefix ? _prefix + lt.text : lt.text;
-        if (txt && !el.closest('label[for]')) {
+        if (txt) {
           // 「☑ 站内消息」这类用字符画出来的复选框：不转成文字，转成原生复选框，
           // 否则文字按宽度重排会错位（系统设置页踩过）
           {
@@ -3144,6 +3158,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (cur.value) out.value = cur.value;
     if (cur.placeholder) out.placeholder = cur.placeholder;
     if (cur.maxLength && !cur.multiline) out.maxLength = cur.maxLength;
+    if (cur.readOnly) out.readOnly = true;
     if (cur.disabled) out.disabled = true;
     if (cur.color) out.color = cur.color;
     if (cur.fontSize) out.fontSize = cur.fontSize;

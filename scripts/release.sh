@@ -32,6 +32,9 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/smoke.mjs"
 echo "== 4/5 回归 29 项 =="
 SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 
+# 导入回归门禁（评测报告里的 P0 退化点：表单语义 / 浮层综合夹具 / 交互 / 表格）
+"$NODE" "$HERE/scripts/import-gate.mjs" | tail -12
+
 # UI 走查：只测「用户一上手会碰、且一碰就能看见」的路径。
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4

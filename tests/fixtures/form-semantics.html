@@ -1,0 +1,14 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>表单语义门禁</title>
+<style>body{font:14px "PingFang SC",sans-serif;background:#f5f6f8;margin:0;padding:32px;color:#1f2a37}
+.wrap{width:640px;margin:0 auto;background:#fff;border-radius:12px;padding:28px}
+.field{margin-bottom:16px}.field label{display:block;font-size:13px;color:#374151;margin-bottom:6px}
+input[type=text],textarea{width:100%;box-sizing:border-box;border:1px solid #d5dae1;border-radius:8px;padding:8px 10px;font-size:14px;background:#fbfcfd}
+input[readonly]{background:#f5f7fa;color:#5a6472}textarea{height:72px}.actions{display:flex;gap:10px;justify-content:flex-end;margin-top:20px}
+button{border:0;border-radius:8px;padding:10px 20px;font-size:14px;background:#2563eb;color:#fff}</style></head>
+<body><div class="wrap"><h1>供应商登记</h1>
+<div class="field"><label for="supplierName">供应商名称 *</label><input id="supplierName" type="text" value="杭州青藤科技有限公司" readonly></div>
+<div class="field"><label for="creditCode">统一社会信用代码 *</label><input id="creditCode" type="text" placeholder="18 位统一社会信用代码"></div>
+<div class="field"><label for="commitmentFile">上传承诺书</label><input id="commitmentFile" type="file" accept=".pdf,.png"></div>
+<div class="field"><label for="remark">备注（只读）</label><textarea id="remark" readonly>已通过预审，不可修改。</textarea></div>
+<div class="actions"><button type="button">取消</button><button type="submit">提交登记</button></div>
+</div></body></html>

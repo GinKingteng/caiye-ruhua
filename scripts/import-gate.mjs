@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+/**
+ * 导入回归门禁：覆盖评测报告里的核心退化点，防止再次出现。
+ * 用法：node scripts/import-gate.mjs [端口]；不带端口时自起隔离实例（临时目录 + 随机端口）。
+ * 退出码 0 = 全过；1 = 有失败项。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+let PORT = Number(process.argv[2]) || 0;
+let BASE = PORT ? `http://127.0.0.1:${PORT}` : '';
+let __token = '';
+let child = null;
+let isoDir = null;
+
+async function boot() {
+  if (PORT) return;
+  await new Promise(resolve => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { PORT = s.address().port; s.close(resolve); });
+  });
+  isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-import-gate-'));
+  child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), PROTO_DATA: path.join(isoDir, 'data'), PROTO_OUT: path.join(isoDir, 'out'), PROTO_API_TOKEN: 'gate-tok', PROTO_USAGE_DISABLED: '1' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  BASE = `http://127.0.0.1:${PORT}`;
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch(BASE + '/api/health', { signal: AbortSignal.timeout(400) }); if (r.ok) return; } catch {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+  throw new Error('隔离实例没起来');
+}
+async function ensureToken() {
+  if (__token) return;
+  try {
+    const r = await fetch(BASE + '/');
+    const html = await r.text();
+    const m = /window\.__CAIYE_TOKEN\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
+    if (m) { try { __token = JSON.parse(m[1]); } catch {} }
+  } catch {}
+}
+async function postImport(name, opts = {}) {
+  await ensureToken();
+  const html = fs.readFileSync(path.join(ROOT, 'tests/fixtures', name), 'utf8');
+  const headers = { 'Content-Type': 'application/json' };
+  if (__token) headers['X-Caiye-Token'] = __token;
+  const r = await fetch(BASE + '/api/import-html', {
+    method: 'POST', headers, body: JSON.stringify({ html, name, ...opts }), signal: AbortSignal.timeout(180000),
+  });
+  const t = await r.text();
+  let d; try { d = JSON.parse(t); } catch { d = { raw: t.slice(0, 200) }; }
+  return { status: r.status, data: d };
+}
+function newestRp1(dir) {
+  const files = fs.readdirSync(dir).filter(f => f.startsWith('import-') && f.endsWith('.rp1'))
+    .map(f => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs }));
+  files.sort((a, b) => b.m - a.m);
+  return files[0] ? fs.readFileSync(path.join(dir, files[0].f), 'utf8') : '';
+}
+let pass = 0, fail = 0;
+function check(cond, name, detail = '') {
+  if (cond) { pass++; console.log('  OK   ' + name); }
+  else { fail++; console.log('  FAIL ' + name + (detail ? ' — ' + detail : '')); }
+}
+async function main() {
+  await boot();
+  // 1. 表单语义：label[for] 文字、readonly、file 输入变按钮
+  try {
+    const r = await postImport('form-semantics.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'form-semantics 导入成功', JSON.stringify(d).slice(0, 160));
+    check(Number(d.rpVersionUsed) === 11 && !d.rpWarning, '表单样本走 Axure 11 原生控件不降级', `${d.rpVersionUsed} ${d.rpWarning || ''}`);
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('供应商名称 *'), 'label[for] 字段名进入产物');
+    check(rp1.includes('readOnly=true'), 'readonly 属性保留为只读');
+    check(/button\s+#commitmentFile\b/.test(rp1) && rp1.includes('上传承诺书'), 'file 输入转为可见按钮而非空白输入框');
+  } catch (e) { check(false, 'form-semantics 导入', e.message); }
+
+  // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
+  try {
+    const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'overlay-form-matrix 导入成功', JSON.stringify(d).slice(0, 200));
+    check(Number(d.rpVersionUsed) === 11 && !d.rpWarning, '综合浮层夹具不降级 Axure 9', `${d.rpVersionUsed} ${d.rpWarning || ''}`);
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('button #') && /label #/.test(rp1), '夹具内按钮与文本保留');
+  } catch (e) { check(false, 'overlay-form-matrix 导入', e.message); }
+
+  // 3. 既有交互与表格回归
+  for (const [file, ver] of [['interact-tabs.html', '9'], ['table-merge.html', '9']]) {
+    try {
+      const r = await postImport(file, { rpVersion: ver });
+      const d = r.data || {};
+      check(r.status === 200 && d.ok === true && d.rpBytes > 0, `${file} 回归导入成功`, JSON.stringify(d).slice(0, 160));
+    } catch (e) { check(false, `${file} 回归导入`, e.message); }
+  }
+  console.log(`\nimport gate: ${pass} passed, ${fail} failed`);
+  cleanup();
+  process.exit(fail ? 1 : 0);
+}
+function cleanup() {
+  try { if (child && child.exitCode === null) child.kill('SIGKILL'); } catch {}
+  try { if (isoDir) fs.rmSync(isoDir, { recursive: true, force: true }); } catch {}
+}
+try { await main(); } catch (e) { console.error(e); cleanup(); process.exit(1); }
