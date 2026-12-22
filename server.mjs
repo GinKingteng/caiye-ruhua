@@ -15,8 +15,8 @@ import { readdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { baseName, isAbsPath, listProcesses, killTree, descendantPids, openPath, openUrl, revealPath, IS_WIN, IS_MAC } from './platform.mjs';
 import { parseRp1 } from './rp1parse.mjs';
-import { dirname, join, basename } from 'node:path';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { dirname, join, basename, resolve, sep } from 'node:path';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mountCheckup } from './checkup/http.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.7';
+const APP_VERSION = '1.0.8';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -1031,12 +1031,6 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
   try { if (existsSync(rpPath)) unlinkSync(rpPath); } catch {}
   let rpVersion = Number(rpVersionOverride) === 11 ? 11 : Number(rpVersionOverride) === 9 ? 9 : (Number(cfg.rpVersion) === 9 ? 9 : 11);
   let rpWarning = '';
-  // AGENTS.md #6：用户选 11 且页面含原生表单控件时，后端必须按 9 出稿，并明确告知原因，不能静默降级。
-  if (rpVersion === 11 && specHasNativeFormControls(specPath)) {
-    console.log('[build] page has native form controls, 11 not supported -> fallback 9');
-    rpVersion = 9;
-    rpWarning = '已按 Axure 9 生成（11 不支持表单控件）';
-  }
   console.log('[build] rpVersion =', rpVersion, '| cfg.rpVersion =', cfg.rpVersion);
   // 原生高级元件模型（仅 11 且该页面有模型时才有文件）：表格等元件的克隆/替换交给 proto.mjs
   let nativeWidgetsPath = null;
@@ -1052,10 +1046,17 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
     // Axure 11 格式不支持原生表单控件（input/select/textarea）；遇到就自动降级到 9，
     // 并把原因带回前端提示，别让用户对着一个失败的任务猜
     if (rpVersion === 11 && /Native form controls/.test(String(e && e.message || e))) {
-      console.log('[build] native form controls need RP9, fallback 9');
+      console.log('[build] native form controls incompatible with RP11, fallback 9');
+      let kinds = [];
+      try {
+        const raw = readFileSync(specPath, 'utf8');
+        const re = /^\s*(input|textarea|combobox|listbox|checkbox|radio)\b/gm;
+        let m;
+        while ((m = re.exec(raw))) if (!kinds.includes(m[1])) kinds.push(m[1]);
+      } catch {}
       r = buildInteractiveRp(planPath, rpPath, { sourcePath: specPath, rpVersion: 9 });
       rpVersionUsed = 9;
-      rpWarning = '已按 Axure 9 生成（11 不支持表单控件）';
+      rpWarning = '不兼容，已按 Axure 9 生成（11 无法写入原生表单控件' + (kinds.length ? '：' + kinds.join('、') : '') + '）';
     } else throw e;
   }
 
@@ -4203,6 +4204,119 @@ async function generateHtml(cfg, userPrompt, hooks = {}) {
   return r;
 }
 
+
+/* ---------- 可交互原页层：把原始 HTML/CSS/JS 离线打包，作为独立页面入口写入同一项目 ---------- */
+async function replaceAsync(str, re, replacer) {
+  const jobs = [];
+  str.replace(re, (...args) => { jobs.push(replacer(...args)); return ''; });
+  const out = await Promise.all(jobs);
+  let i = 0;
+  return str.replace(re, () => out[i++]);
+}
+
+async function buildOfflineLiveBundle(html, sourcePath, outRoot, title) {
+  const safe = (safePageName(title || '可交互原页') || '页面').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 36) || '页面';
+  let dir = join(outRoot, safe + '-可交互原页');
+  let n = 2;
+  while (existsSync(dir)) dir = join(outRoot, safe + '-可交互原页-' + (n++));
+  const assetsDir = join(dir, 'assets');
+  mkdirSync(assetsDir, { recursive: true });
+  const cache = new Map();
+  const missing = [];
+  const saved = [];
+  const fetchBuf = async (u) => {
+    if (u.startsWith('file:')) {
+      const fp = fileURLToPath(u);
+      if (!existsSync(fp)) throw new Error('missing');
+      return readFileSync(fp);
+    }
+    const res = await fetch(u, { signal: AbortSignal.timeout(9000) });
+    if (!res.ok) throw new Error('http ' + res.status);
+    return Buffer.from(await res.arrayBuffer());
+  };
+  const saveBuffer = (buf, ext) => {
+    const name = createHash('sha1').update(buf).digest('hex').slice(0, 12) + (ext || '.bin');
+    if (!existsSync(join(assetsDir, name))) writeFileSync(join(assetsDir, name), buf);
+    if (!saved.some(x => x.file === 'assets/' + name)) saved.push({ file: 'assets/' + name, size: buf.length });
+    return 'assets/' + name;
+  };
+  const saveUrl = async (raw) => {
+    const u = String(raw || '').trim();
+    if (!u || /^(data:|blob:|#|javascript:|mailto:|tel:)/i.test(u)) return null;
+    let abs;
+    try { abs = new URL(u, pathToFileURL(sourcePath).href).href; } catch { return null; }
+    if (cache.has(abs)) return cache.get(abs);
+    try {
+      const buf = await fetchBuf(abs);
+      let ext = '.bin';
+      try { const m = new URL(abs).pathname.match(/\.([A-Za-z0-9]{2,5})$/); if (m) ext = '.' + m[1].toLowerCase(); } catch {}
+      if (ext === '.css') {
+        let css = buf.toString('utf8');
+        css = await replaceAsync(css, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (m0, q, ru) => {
+          const r = await saveUrl(new URL(ru, abs).href);
+          return r ? `url("${r}")` : m0;
+        });
+        const rel = saveBuffer(Buffer.from(css, 'utf8'), '.css');
+        cache.set(abs, rel);
+        return rel;
+      }
+      const rel = saveBuffer(buf, ext);
+      cache.set(abs, rel);
+      return rel;
+    } catch { missing.push(u); return null; }
+  };
+  let outHtml = String(html);
+  outHtml = await replaceAsync(outHtml, /(<script\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, async (m0, pre, q, u) => {
+    const r = await saveUrl(u); return r ? pre + q + r + q : m0;
+  });
+  outHtml = await replaceAsync(outHtml, /<link\b[^>]*>/gi, async (tag) => {
+    if (!/\brel\s*=\s*["']?stylesheet\b/i.test(tag)) return tag;
+    const m = tag.match(/\bhref\s*=\s*(["'])([^"']+)\1/i);
+    if (!m) return tag;
+    const r = await saveUrl(m[2]);
+    return r ? tag.replace(m[0], 'href="' + r + '"') : tag;
+  });
+  outHtml = await replaceAsync(outHtml, /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, async (m0, pre, q, u) => {
+    const r = await saveUrl(u); return r ? pre + q + r + q : m0;
+  });
+  outHtml = await replaceAsync(outHtml, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (m0, q, u) => {
+    if (/^(data:|#)/i.test(u)) return m0;
+    const r = await saveUrl(u); return r ? `url("${r}")` : m0;
+  });
+  const indexPath = join(dir, 'index.html');
+  writeFileSync(indexPath, outHtml, 'utf8');
+  return { dir, indexPath, url: pathToFileURL(indexPath).href, assets: saved.length, missing, bytes: Buffer.byteLength(outHtml) };
+}
+
+function buildLivePageRp1(info, title) {
+  const esc = (x) => String(x || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const t = esc(title || '页面');
+  const miss = info.missing && info.missing.length ? '少量外部资源离线打包时获取失败，可能影响离线显示。' : '外部脚本与图片已尽量下载到随包目录，离线也能运行。';
+  const desc = '这里是原始 HTML/CSS/JS 的离线副本，用于体验完整动态交互（右键菜单、筛选、图表重绘等）。可编辑版本在上一页。';
+  const lines = [
+    'rp/1 target=9 name="可交互原页" domain=web theme=enterprise-light',
+    'palette:',
+    '  $bg = #F5F8FC',
+    '  $surface = #FFFFFF',
+    '  $text = #0F172A',
+    '  $muted = #475569',
+    '  $brand = #1677FF',
+    'page #page_1 [1100x620] name="可交互原页"',
+    '  box #root [1100x620] x=0 y=0 layout=stack name="可交互原页" fill=#F5F8FC',
+    `    label #live_title [1020x48] "${esc('可交互原页 · ' + t)}" x=40 y=32 name="可交互原页" color=#0F172A fontSize=28 fontWeight=700 textPaddingX=0`,
+    `    label #live_desc [1020x70] "${esc(desc)}" x=40 y=92 name="说明" color=#475569 fontSize=15 fontWeight=400 textPaddingX=0`,
+    `    label #live_note [1020x40] "${esc(miss)}" x=40 y=150 name="离线说明" color=#64748B fontSize=13 fontWeight=400 textPaddingX=0`,
+    `    button #live_open [240x46] "打开可交互原页" x=40 y=210 name="打开可交互原页" fill=#1677FF radius=8 color=#FFFFFF fontSize=15 fontWeight=600`,
+    '      +on.click:',
+    `        open-link url=${JSON.stringify(info.url)} window=new`,
+  ];
+  if (info.missing && info.missing.length) {
+    const list = info.missing.slice(0, 6).join('  |  ').slice(0, 300);
+    lines.push(`    label #live_missing [1020x46] "${esc('未离线：' + list)}" x=40 y=280 name="未离线资源" color=#B45309 fontSize=12 fontWeight=400 textPaddingX=0`);
+  }
+  return lines.join('\n');
+}
+
 /* 用内部 HTTP 复用 /api/import-html 的整条流水线，避免逻辑重复 */
 async function buildRpFromHtmlPage(html, titleHint, jobId, rpVersion) {
   const r = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
@@ -5088,6 +5202,16 @@ const server = http.createServer(async (req, res) => {
           for (const it of _viewResults) if (it) pages.push(it);
         }
 
+        // 可交互原页层：额外把原始 HTML/CSS/JS 离线打包并加一页入口（在原生页之后）
+        let livePage = null;
+        try {
+          const _liveTitle = safePageName(sanitizeTitle(first.summary?.title, html) || '页面');
+          livePage = await buildOfflineLiveBundle(html, htmlPath, OUT, _liveTitle);
+        } catch (e) {
+          console.warn('[live-page] bundle failed:', e && e.message || e);
+          livePage = { failed: String(e && e.message || e) };
+        }
+
         // 收集每个视图里的导航标记 → 页面映射
         const navById = new Map();
         pages.forEach((p, i) => {
@@ -5123,6 +5247,8 @@ const server = http.createServer(async (req, res) => {
         if (sm.pageW && mobileVp.mobile) { sm.pageW = mobileVp.width; sm.pageH = mobileVp.height; }
         const srcWarnings = [];
         if (sourceEncoding !== 'utf-8') srcWarnings.push(`页面是 ${sourceEncoding} 编码，已自动识别并转换，中文不会乱码。`);
+        if (livePage && livePage.missing && livePage.missing.length) srcWarnings.push(`${livePage.missing.length} 个外部资源未能离线打包（可交互原页可能显示不完整）：` + livePage.missing.slice(0, 3).join('、'));
+        if (livePage && livePage.failed) srcWarnings.push('可交互原页打包失败：' + livePage.failed);
         if (srcdoc.count) srcWarnings.push(`页面里的 ${srcdoc.count} 个内嵌 iframe（srcdoc）内容已一起提取。`);
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const readableName = built.rpPath
@@ -5161,6 +5287,7 @@ const server = http.createServer(async (req, res) => {
           nodes: sm.nodeCount || 0,
           images: sm.imageCount || 0,
           fullPage: fullPageName,
+          livePage: livePage ? { url: livePage.url || null, dir: livePage.dir || null, assets: livePage.assets || 0, missing: livePage.missing || [] } : null,
           scroll: sm.dynamic ? { steps: sm.dynamic.steps, h: sm.dynamic.scrollHeight, atBottom: sm.dynamic.atBottom } : null,
           seconds: Math.round((Date.now() - t0) / 100) / 10,
           time: new Date().toISOString(),
@@ -5180,6 +5307,7 @@ const server = http.createServer(async (req, res) => {
           htmlName: basename(htmlPath),
           preview: previewB64,
           warnings: srcWarnings,
+          livePage: livePage ? { url: livePage.url || null, dir: livePage.dir || null, indexPath: livePage.indexPath || null, assets: livePage.assets || 0, missing: livePage.missing || [], failed: livePage.failed || '' } : null,
           encoding: sourceEncoding,
           source: {
             name: pageTitle || 'HTML 导入',
@@ -5276,6 +5404,17 @@ const server = http.createServer(async (req, res) => {
       }
       if (!f) return send(res, 404, { error: '没有这个页面' });
       return send(res, 200, readFileSync(f), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'POST' && path === '/api/open-live') {
+      const body = await readBody(req);
+      const idx = resolve(String(body.index || ''));
+      const root = resolve(OUT);
+      if (!(idx === root || idx.startsWith(root + sep)) || basename(idx) !== 'index.html' || !existsSync(idx)) {
+        return send(res, 404, { ok: false, error: '可交互原页不在了，请重新转换一次。' });
+      }
+      const ok = openPath(idx);
+      if (!ok) return send(res, 500, { ok: false, error: '没能打开系统默认浏览器。请手动打开这个文件。' });
+      return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/open-html') {
       const body = await readBody(req);

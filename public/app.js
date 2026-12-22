@@ -731,7 +731,7 @@ function selectTask(id) {
         _dgd.style.cssText = 'color:#C00000;font-weight:600;font-size:12px;margin:0 8px 0 4px;white-space:nowrap';
         _ds0.parentNode.insertBefore(_dgd, _ds0);
       }
-      _dgd.textContent = '已按 Axure 9 生成（11 不支持表单控件）';
+      _dgd.textContent = t.rpWarning || '已按 Axure 9 生成';
       _dgd.title = t.rpWarning;
       _dgd.hidden = false;
     } else if (_dgd) _dgd.hidden = true;
@@ -756,6 +756,12 @@ function selectTask(id) {
     _rg0.style.display = t.kind === 'prompt' ? '' : 'none';
     _rg0.textContent = '改文案重新生成';
   }
+  const _lv0 = $s('#btnLive');
+  if (_lv0) {
+    const okLive = !!(t.livePage && t.livePage.indexPath);
+    _lv0.hidden = !okLive;
+    _lv0.textContent = isEnUi() ? 'Open live original' : '体验完整交互';
+  }
   if (t.status === 'queued') { show('queued'); renderQueued(t); return; }
   if (t.status === 'running') { show('running'); renderRun(t); return; }
   if (t.status === 'canceled') {
@@ -769,7 +775,7 @@ function selectTask(id) {
   if (t.status === 'done' && t.rpWarning) {
     try {
       const nt = $s('#notes');
-      if (nt) { nt.className = 'warn'; nt.textContent = '已按 Axure 9 生成（11 不支持表单控件）'; nt.title = t.rpWarning; nt.hidden = false; }
+      if (nt) { nt.className = 'warn'; nt.textContent = t.rpWarning || '已按 Axure 9 生成'; nt.title = t.rpWarning; nt.hidden = false; }
     } catch (e) {}
   }
   if (t.status === 'failed') {
@@ -1676,9 +1682,10 @@ async function buildNow(t, rpVersion) {
     t.status = 'done';
     // 版本以用户选择为准兜底：后端返回优先，返回体缺失时用请求参数，避免「点了 11 仍显示 9」
     t.rpVersionUsed = Number(r.rpVersionUsed || rpVersion) === 11 ? 11 : 9;
+    if (r.livePage) t.livePage = r.livePage;
     delete t.htmlOnly;
     t.onServer = true;
-    if (r.rpWarning) { t.rpWarning = r.rpWarning; toast('已按 Axure 9 生成（11 不支持表单控件）'); }
+    if (r.rpWarning) { t.rpWarning = r.rpWarning; toast(r.rpWarning || '已按 Axure 9 生成'); }
     else delete t.rpWarning;
     VIEW = 'cmp';
     saveTasks(); renderTasks();
@@ -2037,6 +2044,7 @@ async function runQueue() {
       genVisual: r.visual || null,
       rpVersionUsed: _rvUsed,
       rpWarning: r.rpWarning || r.warning || null,
+      livePage: r.livePage || next.livePage || null,
     });
     if (!next.rpWarning) delete next.rpWarning;
     if (next._swapped) { next.time = Date.now(); delete next._swapped; }
@@ -3310,6 +3318,12 @@ function bind() {
     const t = TASKS.find(x => x.id === CUR);
     if (!t?.htmlName) { toast('这条没有网页源文件'); return; }
     try { await post('/api/open-html', { file: t.htmlName }); }
+    catch (e) { toast(friendly(e.message)); }
+  };
+  $s('#btnLive').onclick = async () => {
+    const t = TASKS.find(x => x.id === CUR);
+    if (!t?.livePage?.indexPath) { toast('这条记录没有可交互原页'); return; }
+    try { await post('/api/open-live', { index: t.livePage.indexPath }); }
     catch (e) { toast(friendly(e.message)); }
   };
   $s('#btnReveal').onclick = async () => {

@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>隐藏层审计夹具</title>
+<style>
+body{font:14px -apple-system,"PingFang SC",sans-serif;background:#eef3f8;color:#1f2a37;margin:0;padding:28px}
+.wrap{max-width:860px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 4px 16px rgba(0,0,0,.06)}
+h1{font-size:22px;margin:0 0 16px}
+p{margin:0 0 12px}
+.btn{border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:8px 14px;cursor:pointer;font:inherit}
+.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:50}
+.modal.open{display:flex}
+.modal-box{width:520px;background:#fff;border-radius:14px;padding:20px}
+.modal-title{font-size:17px;font-weight:700;margin:0 0 12px}
+.close{float:right;border:0;background:#f1f5f9;border-radius:8px;width:28px;height:28px;cursor:pointer}
+</style></head><body>
+<div class="wrap">
+  <h1>隐藏层审计夹具</h1>
+  <p>用于验证隐藏的动态面板文字不会被计入主页默认预览的文字审计，但仍会在面板状态场景中被审计。</p>
+  <div class="row"><button class="btn primary" id="btnAudit" aria-haspopup="dialog" aria-controls="modalAudit" data-probe="audit">打开审计弹窗</button></div>
+</div>
+<div class="modal" id="modalAudit" role="dialog" aria-modal="true" aria-label="隐藏层审计弹窗">
+  <div class="modal-box">
+    <button class="close" id="closeAudit" aria-label="关闭">×</button>
+    <div class="modal-title">📈 隐藏层指标标题</div>
+    <p>这段文字只在弹窗打开时可见，主页默认预览时它是隐藏的。</p>
+  </div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+$('btnAudit').addEventListener('click',()=>{ $('modalAudit').classList.add('open'); });
+$('closeAudit').addEventListener('click',()=>{ $('modalAudit').classList.remove('open'); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ $('modalAudit').classList.remove('open'); }});
+</script>
+</body></html>

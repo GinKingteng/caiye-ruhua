@@ -94,7 +94,7 @@ function rgbToHex(cssColor) {
 // 按 Esc 还原页面。只试点「文案像打开浮层」的可见触发 + 模拟一次右键，不命中就快速返回。
 // 注意：本函数经 toString() 送进浏览器执行，必须自包含，不能引用模块内的任何变量。
 async function probeDynamicOverlays() {
-  const out = { ok: false, ran: false, dirty: false, interactions: [], notes: [], containers: [], contextTargetId: null, prepared: false, preparedSteps: [] };
+  const out = { ok: false, ran: false, dirty: false, interactions: [], notes: [], containers: [], contextTargetId: null, prepared: false, preparedSteps: [], meta: {} };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const raf = () => new Promise(r => requestAnimationFrame(() => r()));
   const tick = async (ms) => { await raf(); await raf(); await sleep(ms); await raf(); };
@@ -114,9 +114,22 @@ async function probeDynamicOverlays() {
   // 每轮探测一个随机 token：多视图导入里各页分别跑探针，固定从 1 开始的序号会在第 2 页起撞名，
   // 合并页面后同名节点会让导航/交互指向错误页面；随机前缀保证只在本页内自洽。
   const idToken = Math.random().toString(36).slice(2, 7);
+  // 给浮层/触发元素留一份 DOM 语义线索（aria-label/title/标题文字/role/class），
+  // 供 Node 侧把探针浮层折成动态面板时起可读的中文名字。
+  const meta = out.meta;
   const ensureId = el => {
     if (!el) return null;
     if (!el.id) el.id = `zi_dyn_${idToken}_${++seq}`;
+    if (!meta[el.id]) {
+      let heading = '';
+      let aria = '';
+      try {
+        const h = el.querySelector && el.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],.modal-title,.modal-header,.dialog-title,.panel-title,.title');
+        if (h) heading = String(h.innerText || h.textContent || '').split(/\n/)[0].replace(/\s+/g, ' ').trim().slice(0, 40);
+      } catch (e) {}
+      try { aria = String((el.getAttribute && el.getAttribute('aria-label')) || (el.getAttribute && el.getAttribute('title')) || '').replace(/\s+/g, ' ').trim().slice(0, 40); } catch (e) {}
+      meta[el.id] = { aria, heading, role: String((el.getAttribute && el.getAttribute('role')) || ''), cls: clsOf(el).slice(0, 120) };
+    }
     return el.id;
   };
   // 新出现的、最外层的可见容器（过滤 toast/tooltip 与过小的碎片）
@@ -248,6 +261,16 @@ async function probeDynamicOverlays() {
       let score = 0;
       if (OPEN_RE.test(label)) score += 3;
       if (OPEN_WEAK.test(label)) score += 1;
+      // 内联 onclick 直接显示隐藏容器（文字没线索，如「内联 onclick」）：看它引用的元素开局时是否不可见
+      const oc = String((el.getAttribute && el.getAttribute('onclick')) || '');
+      if (!score && oc) {
+        const refs = oc.match(/getElementById\(['"][^'"]+['"]\)|querySelector\(['"]#[^'"\s]+['"]\)/g) || [];
+        for (const frag of refs) {
+          const idm = frag.match(/\(['"]#?([^'"\s]+)['"]\)/);
+          const ref = idm ? document.getElementById(idm[1]) : null;
+          if (ref && ref !== el && !vis(ref)) { score += 1; break; }
+        }
+      }
       if (score <= 0) continue;
       cands.push({ el, score, label });
     }
@@ -267,6 +290,44 @@ async function probeDynamicOverlays() {
       const ids = opened.map(ensureId);
       out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds: ids, hideTargetIds: [], initiallyHidden: true, label: cand.label });
       out.containers.push(...ids);
+      // 2b. 浮层内部若还有「再开一层」的按钮（如「打开二级弹窗」），也点开记录一层，关掉后再关外层
+      const nestedSeen = new Set();
+      for (const c of opened) {
+        const openers = Array.from(c.querySelectorAll('button,[role="button"],a,[onclick]')).filter(b => {
+          if (!vis(b)) return false;
+          if (b.matches('.close,[data-close],[data-dismiss],[data-modal-close],[data-bs-dismiss]')) return false;
+          const lb = String(b.innerText || b.value || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+          if (!lb || lb.length > 32 || /^[×✕xX]$/.test(lb) || /^(关闭|取消|返回|close|cancel)/i.test(lb)) return false;
+          if (b.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]')) return true;
+          return /弹窗|弹框|对话框|二级|子弹窗|子窗口|popup|dialog/i.test(lb);
+        }).slice(0, 4);
+        for (const b of openers) {
+          if (nestedSeen.has(b) || !vis(b)) continue;
+          nestedSeen.add(b);
+          const bid = ensureId(b);
+          const b0 = visSet();
+          const bTok = tokOf(), bHref = String(location.href);
+          try { b.click(); } catch (e) { continue; }
+          await tick(520);
+          const more = appearedTop(b0);
+          if (!more.length) { out.notes.push('nested-click-no-overlay:' + bid); continue; }
+          const ids2 = more.map(ensureId);
+          out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: bid, targetIds: ids2, hideTargetIds: [], initiallyHidden: true, label: String(b.innerText || '').trim().slice(0, 40) });
+          out.containers.push(...ids2);
+          let closed2 = true;
+          for (const c2 of more) { if (!(await closeContainer(c2, out.interactions))) closed2 = false; }
+          if (!closed2) { await dismissEscape(); closed2 = more.every(c2 => !vis(c2)); }
+          if (!closed2) { out.dirty = true; out.notes.push('nested-close-failed:' + ids2.join(',')); break; }
+          await tick(80);
+          // 外层浮层此刻还开着，不能拿初始页面签名比；只比较「点开内层前 → 关掉内层后」的局部签名
+          const nowTok = tokOf();
+          if (String(location.href) !== bHref || onlyIn(nowTok, bTok) + onlyIn(bTok, nowTok) > 4) {
+            out.dirty = true; out.notes.push('state-changed:nested ' + bid); break;
+          }
+        }
+        if (out.dirty) break;
+      }
+      if (out.dirty) break;
       let closed = true;
       for (const c of opened) { if (!(await closeContainer(c, out.interactions))) closed = false; }
       if (!closed) {
@@ -346,15 +407,17 @@ async function probeDynamicOverlays() {
 
     // ── 4. 留出一个「弹窗 + 右键菜单」同时可见的真实渲染状态给第二次采集 ──
     if (!out.dirty) {
-      const primary = out.interactions.find(i => i.kind === 'probe-show' && i.event === 'click' && (!i.hideTargetIds || !i.hideTargetIds.length));
-      if (primary) {
+      // 把所有主浮层依次重新打开（同层可共存的都留在画面上），二次采集时才能把所有浮层的真实 DOM 一起收进产物；
+      // 嵌套浮层的触发按钮在所属外层打开后才可见，按交互记录顺序（外层先于内层）依次点击。
+      const primaries = out.interactions.filter(i => i.kind === 'probe-show' && i.event === 'click' && (!i.hideTargetIds || !i.hideTargetIds.length));
+      for (const primary of primaries) {
         const tel = document.getElementById(primary.triggerId);
-        if (tel && vis(tel)) {
-          try { tel.click(); } catch (e) {}
-          await tick(650);
-          const t0 = primary.targetIds[0] ? document.getElementById(primary.targetIds[0]) : null;
-          if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
-        }
+        if (!tel || !vis(tel)) { out.notes.push('prepare-skip:' + primary.triggerId); continue; }
+        try { tel.click(); } catch (e) {}
+        await tick(600);
+        const t0 = primary.targetIds[0] ? document.getElementById(primary.targetIds[0]) : null;
+        if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
+        else out.notes.push('prepare-missed:' + primary.triggerId);
       }
       if (out.contextTargetId) {
         const ctel = document.getElementById(out.contextTargetId);
@@ -3234,6 +3297,134 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         targets: all.map(n => n.id) });
     }
   }
+  // ── R12：探针浮层 → 命名动态面板（原生 DynamicPanel，默认隐藏）──────────────
+  // 探针真正打开过的右键菜单 / 弹窗（probe-show / probe-hide）不再整棵子树平铺隐藏、
+  // 也不再给每个元件单独挂显隐动作；而是把浮层全部子树元件收进一个 dynamic-panel 的唯一状态里，
+  // 面板挂在页面顶层、打开/关闭只显隐这个面板。嵌套浮层或内部元件 > PANEL_MAX_NODES 的浮层
+  // 当前不做折叠（保留平铺），并记一条 probe-panel-skipped 说明需要服务端拆成独立子页面兜底。
+  const PANEL_MAX_NODES = 800;
+  const overlayPanelOfDom = new Map();   // 浮层根 DOM id → 面板 id
+  const foldedOverlayIds = new Set();    // 折进面板的原子树节点 id
+  const foldedNodePanel = new Map();     // 折进面板的任意节点 id → { panelId, stateId, root }
+  const overlayPanels = [];              // 折叠出的面板 [{id,name,nodes}]
+  if (state.rootNode && Array.isArray(interactions)) {
+    const probeIxs = interactions.filter(ix => ix.kind === 'probe-show' || ix.kind === 'probe-hide');
+    const showIxs = probeIxs.filter(ix => ix.kind === 'probe-show');
+    const candDoms = new Set();
+    for (const ix of probeIxs) for (const id of [...(ix.targetIds || []), ...(ix.hideTargetIds || [])]) candDoms.add(String(id));
+    const usedNames = state.usedPanelNames || (state.usedPanelNames = new Set());
+    if (!state.usedPanelNamesSeeded) {
+      state.usedPanelNamesSeeded = true;
+      const walk = n => { if (!n) return; if (n.name) usedNames.add(String(n.name)); for (const ch of (n.children || [])) walk(ch); for (const st of (n.states || [])) walk(st.root); };
+      walk(state.rootNode);
+    }
+    // 候选根归并：同一条 probe-show 里的多个 target、或映射到同一个节点对象的多个 DOM id 视为同一浮层
+    const uf = new Map();
+    const ufFind = d => { let r = d; while (uf.get(r) && uf.get(r) !== r) r = uf.get(r); let x = d; while (uf.get(x) && uf.get(x) !== r) { const nx = uf.get(x); uf.set(x, r); x = nx; } return r; };
+    const ufUnion = (a, b) => { const ra = ufFind(a), rb = ufFind(b); if (ra !== rb) uf.set(rb, ra); };
+    for (const d of candDoms) uf.set(d, d);
+    for (const ix of showIxs) {
+      const ids = (ix.targetIds || []).map(String).filter(d => candDoms.has(d));
+      for (let i = 1; i < ids.length; i++) ufUnion(ids[0], ids[i]);
+    }
+    for (const d of candDoms) { const n = nodeOf(d); if (!n) continue; let peer = null; for (const d2 of candDoms) { if (d2 === d) break; if (nodeOf(d2) === n) { peer = d2; break; } } if (peer) ufUnion(peer, d); }
+    const comps = new Map();
+    for (const d of candDoms) { const r = ufFind(d); if (!comps.has(r)) comps.set(r, new Set()); comps.get(r).add(d); }
+    const candNodes = new Set();
+    for (const d of candDoms) { const n = nodeOf(d); if (n) candNodes.add(n); }
+    const absPos = n => {
+      let ax = Number(n.x) || 0, ay = Number(n.y) || 0, p = state.parentOf?.get(n.id);
+      while (p && p !== state.rootNode) { ax += Number(p.x) || 0; ay += Number(p.y) || 0; p = state.parentOf?.get(p.id); }
+      return { ax, ay };
+    };
+    const cjkClean = s => String(s || '').replace(/^[\s\u2600-\u27BF\uFE0F\u200D\uD83C-\uDBFF\uDC00-\uDFFF📈📊📉📋✕✖×＋+▶◀·•]+/u, '').split(/\n/)[0].replace(/\s*来源[:：].*$/, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    for (const doms of comps.values()) {
+      const domList = [...doms];
+      const nodes = [];
+      for (const d of domList) { const n = nodeOf(d); if (n && !nodes.includes(n)) nodes.push(n); }
+      if (!nodes.length) continue;
+      const skip = reason => { report.items.push({ kind: 'probe-panel-skipped', status: 'panel-skipped', targets: domList.slice(), reason }); };
+      if (nodes.some(n => n === state.rootNode || n.type === 'dynamic-panel' || n.type === 'panel')) { skip('浮层根是页面根或已是动态面板，不折叠'); continue; }
+      // 只折叠“本身就是浮层根”的候选；候选是另一候选的后代/祖先都视为嵌套或误识别
+      let problem = null;
+      for (const n of nodes) {
+        const sub = new Set(subtreeOf([n]).map(x => x.id));
+        for (const c of candNodes) {
+          if (c === n) continue;
+          if (sub.has(c.id)) { problem = { kind: 'nested', partner: c.id }; break; }
+          let anc = state.parentOf?.get(n.id);
+          while (anc) { if (anc === c) { problem = { kind: 'ancestor', partner: c.id }; break; } anc = state.parentOf?.get(anc.id); }
+          if (problem) break;
+        }
+        if (problem) break;
+      }
+      if (problem) { skip(problem.kind === 'nested' ? `嵌套浮层（候选 ${problem.partner} 位于本浮层内部），当前只折叠单层，需拆成独立子页面兜底` : `候选根 ${problem.partner} 包含本浮层根，嵌套浮层需拆成独立子页面兜底`); continue; }
+      const nodeSet = new Set();
+      for (const n of nodes) for (const t of subtreeOf([n])) nodeSet.add(t);
+      if (nodeSet.size > PANEL_MAX_NODES) { skip(`浮层内部元件 ${nodeSet.size} 个 > ${PANEL_MAX_NODES}，需拆成独立子页面兜底`); continue; }
+      // 名字：菜单/弹窗/抽屉前缀 + 可读描述（aria-label > 标题 > 触发按钮文字）
+      const metaOf = d => { for (const ix of probeIxs) { const m = ix.meta && ix.meta[d]; if (m) return m; } return {}; };
+      const infos = domList.map(d => ({ dom: d, ...metaOf(d) }));
+      const sig = infos.map(m => `${m.dom} ${m.cls || ''} ${m.role || ''}`).join(' ').toLowerCase();
+      let prefix = '浮层', generic = '浮层';
+      if (/contextmenu|context-menu|ctx-menu|ctxmenu|context_menu|right-menu|rightmenu/.test(sig)) { prefix = '菜单'; generic = '右键菜单'; }
+      else if (/drawer|offcanvas/.test(sig)) { prefix = '抽屉'; generic = '抽屉'; }
+      else if (/modal|dialog|lightbox/.test(sig)) { prefix = '弹窗'; generic = '弹窗'; }
+      else if (/menu|dropdown/.test(sig)) { prefix = '菜单'; generic = '菜单'; }
+      let descriptor = '';
+      for (const m of infos) { const h = cjkClean(m.aria) || cjkClean(m.heading); if (h) { descriptor = h; break; } }
+      if (!descriptor) {
+        for (const ix of probeIxs) {
+          if (ix.kind !== 'probe-show' || !(ix.targetIds || []).some(id => doms.has(String(id))) || !ix.label) continue;
+          let l = cjkClean(ix.label).replace(/^(打开|查看|显示|展开|弹出|唤起|open|view|show|launch)\s*/i, '').trim();
+          if (l.endsWith(prefix)) l = l.slice(0, -prefix.length).trim();
+          if (l) { descriptor = l; break; }
+        }
+      }
+      let baseName = descriptor ? `${prefix}-${descriptor}` : generic;
+      if (descriptor === prefix) baseName = prefix;
+      let panelName = baseName, ni = 2;
+      while (usedNames.has(panelName)) panelName = `${baseName} ${ni++}`;
+      usedNames.add(panelName);
+      // 面板 id：只允许合法 id 字符，避开已有节点 id / name
+      const rawDom = domList[0] || 'overlay';
+      const cleaned = String(rawDom).replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 44);
+      let baseId = cleaned ? `panel_${cleaned}` : 'panel_overlay';
+      const usedIds = state.usedIds || (state.usedIds = new Set());
+      let panelId = baseId, ki = 2;
+      while (usedIds.has(panelId) || state.parentOf?.has(panelId)) panelId = `${baseId}_${ki++}`;
+      usedIds.add(panelId);
+      // 位置：面板挂页面顶层，坐标取浮层根的页面绝对位置；状态内子元件坐标归一到面板左上角
+      const pos = nodes.map(n => ({ n, ...absPos(n) }));
+      const panelX = Math.round(Math.min(...pos.map(p => p.ax)));
+      const panelY = Math.round(Math.min(...pos.map(p => p.ay)));
+      const pw = Math.max(32, Math.round(Math.max(...pos.map(p => p.ax + (Number(p.n.w) || 0))) - panelX));
+      const ph = Math.max(32, Math.round(Math.max(...pos.map(p => p.ay + (Number(p.n.h) || 0))) - panelY));
+      const copies = pos.map(p => ({ old: p.n, copy: { ...p.n, x: Math.round(p.ax - panelX), y: Math.round(p.ay - panelY) } }));
+      for (const { old } of copies) {
+        const par = state.parentOf?.get(old.id);
+        if (par && Array.isArray(par.children)) par.children = par.children.filter(ch => ch !== old);
+      }
+      const stateRootId = `${panelId}_s1_root`;
+      usedIds.add(stateRootId);
+      // layout:'stack'：浮层内部元件本来就是绝对定位，子项 x/y 是相对面板左上角的坐标。
+      // 不能用默认 column 流式布局（预览/审计把状态根摆在面板位置时，显式 x/y 会被当作绝对坐标而错位）。
+      const stateRoot = { id: stateRootId, type: 'box', layout: 'stack', x: 0, y: 0, w: pw, h: ph, gap: 0, padding: 0, children: copies.map(c => c.copy) };
+      for (const { old, copy } of copies) {
+        state.parentOf?.set(copy.id, stateRoot);
+        for (const [dom, nd] of (state.nodesByDomId || new Map())) if (nd === old) state.nodesByDomId.set(dom, copy);
+      }
+      for (const t of nodeSet) foldedOverlayIds.add(t.id);
+      for (const t of nodeSet) foldedNodePanel.set(t.id, { panelId, stateId: 's1', root: nodes.includes(t) });
+      const panelNode = { id: panelId, type: 'dynamic-panel', name: panelName, x: panelX, y: panelY, w: pw, h: ph, hidden: true, states: [{ id: 's1', name: '默认', root: stateRoot }] };
+      state.rootNode.children = Array.isArray(state.rootNode.children) ? state.rootNode.children : [];
+      state.rootNode.children.push(panelNode);
+      state.parentOf?.set(panelId, state.rootNode);
+      for (const d of domList) overlayPanelOfDom.set(d, panelId);
+      overlayPanels.push({ id: panelId, name: panelName, nodes: nodeSet.size });
+      report.items.push({ kind: 'probe-panel', status: 'folded', panel: panelId, name: panelName, state: 's1', nodes: nodeSet.size, targets: domList.slice() });
+    }
+  }
   for (const ix of interactions) {
     report.detected++;
     const trigger = nodeOf(ix.triggerId);
@@ -3253,7 +3444,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     // 已折进面板状态的内容由面板负责显隐，不再打 hidden（否则状态内容会整块不可见）
     const panelMapped = targets.length && targets.every(t => t && panelByTarget.has(t.id));
     if (ix.initiallyHidden && !panelMapped) {
-      for (const t of (subtreeKind(ix.kind) ? subtreeOf(targets) : targets)) t.hidden = true;
+      for (const t of (subtreeKind(ix.kind) ? subtreeOf(targets) : targets)) {
+        // 已收进动态面板的元件由面板整体负责初始隐藏，不能逐棵打 hidden（否则面板打开后仍是隐形）
+        if (foldedOverlayIds.has(t.id)) continue;
+        t.hidden = true;
+      }
     }
     if (ix.kind === 'details') {
       // 展开/收起：Axure 的「切换显示」正好对应 summary 的折叠语义
@@ -3278,10 +3473,18 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       // 弹窗本身通常还带一层遮罩：一起显示，避免浮空卡片盖在页面上没有背板。
       // 事件跟随采集到的 ix.event（默认 click；右键触发的菜单/弹窗走 contextmenu）。
       const ev = ix.event || 'click';
-      for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id });
+      // 若弹窗根已折进动态面板（ARIA/data-modal-open/内联 onclick 等静态检测与探针命中的是同一个浮层），
+      // 不能再逐个 show 面板状态里的元件（它们在嵌套作用域里，页面层引用会 E_REFERENCE），只显示面板本身。
+      const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
+        ? foldedNodePanel.get(targets[0].id).panelId : null;
+      if (foldPanel) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel });
+      else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
-      for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
+      const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
+        ? foldedNodePanel.get(targets[0].id).panelId : null;
+      if (foldPanel) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel });
+      else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
       push(trigger, 'mouseout', { type: 'hide', target: targets[0].id });
@@ -3293,8 +3496,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         && host.on[ev].some(a => a && a.type === type && a.target === id);
       // duration: 0（瞬间显隐）——原页面的 class 切换没有逐块淡入动画，且浮层内容动辄几百个元件，
       // 默认 250ms 淡入会被 Axure 逐条等待，弹窗会分几十秒才完全出现。
-      const addShow = (host, t) => { if (!hasAction(host, 'show', t.id)) push(host, ev, { type: 'show', target: t.id, duration: 0 }); };
-      const addHide = (host, t) => { if (!hasAction(host, 'hide', t.id)) push(host, ev, { type: 'hide', target: t.id, duration: 0 }); };
+      const addShow = (host, tid) => { if (!hasAction(host, 'show', tid)) push(host, ev, { type: 'show', target: tid, duration: 0 }); };
+      const addHide = (host, tid) => { if (!hasAction(host, 'hide', tid)) push(host, ev, { type: 'hide', target: tid, duration: 0 }); };
+      // 目标若是探针浮层根且已折进动态面板 → 直接显隐面板；否则仍按原子树平铺显隐
+      const eachTarget = (id, fn) => {
+        const pid = overlayPanelOfDom.get(String(id));
+        if (pid) { fn(pid); return; }
+        const n = nodeOf(id);
+        if (!n) return;
+        for (const t of subtreeOf([n])) fn(t.id);
+      };
       const hosts = [trigger];
       // 原页面通常是 document 级 contextmenu 监听（任意位置右键都能弹出菜单）；Axure 的右键事件只发给
       // 命中的那个元件（平铺，不冒泡到页面根），所以把同样的动作挂到所有初始可见的元件上。
@@ -3307,13 +3518,12 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         }
       }
       if (ix.kind === 'probe-hide') {
-        for (const host of hosts) for (const t of subtreeOf(targets)) addHide(host, t);
+        for (const host of hosts) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
       } else {
         for (const host of hosts) {
-          for (const t of subtreeOf(targets)) addShow(host, t);
+          for (const id of ix.targetIds || []) eachTarget(id, tid => addShow(host, tid));
           for (const id of ix.hideTargetIds || []) {
-            const h = nodeOf(id);
-            if (h) for (const t of subtreeOf([h])) addHide(host, t);
+            eachTarget(id, tid => addHide(host, tid));
           }
         }
       }
@@ -3323,6 +3533,50 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       kind: ix.kind, trigger: trigger.id, status: 'converted',
       targets: targets.map(t => t.id), event: ix.kind === 'hover' ? 'mouseover/mouseout' : ix.event,
     });
+  }
+  // ── R12b：折叠后的引用收尾 ─────────────────────────────────────────────────
+  // 浮层折进动态面板后，原先平铺时代留下的动作引用（静态 modal/close、内联 behavior、hover 等）可能仍指向
+  // 已移进面板状态的元件 id：页面作用域引用它们会 E_REFERENCE。
+  // - 页面作用域（host 不在面板状态里）上指向折叠元件的显隐动作：根节点 → 整个面板；内部节点 → 作用域路径；
+  // - 同一种 type+target 的重复显隐动作合并（探针 0ms 版本优先保留）。
+  if (foldedNodePanel.size) {
+    const scopedRef = (pid, id) => `${pid}/s1/${id}`;
+    const remapHost = (host, remap) => {
+      if (!host || !host.on || typeof host.on !== 'object') return;
+      for (const ev of Object.keys(host.on)) {
+        const list = host.on[ev];
+        if (!Array.isArray(list)) continue;
+        const out = [];
+        for (const a of list) {
+          if (!a || typeof a !== 'object' || typeof a.target !== 'string') { out.push(a); continue; }
+          let mapped = a;
+          if (remap && foldedNodePanel.has(a.target)) {
+            const info = foldedNodePanel.get(a.target);
+            const vis = a.type === 'show' || a.type === 'hide' || a.type === 'toggle';
+            mapped = { ...a, target: vis && info.root ? info.panelId : scopedRef(info.panelId, a.target) };
+          }
+          const vis = mapped.type === 'show' || mapped.type === 'hide' || mapped.type === 'toggle';
+          if (vis) {
+            const at = out.findIndex(x => x && x.type === mapped.type && x.target === mapped.target);
+            if (at >= 0) {
+              // 同一种显隐重复：探针动作带 duration:0，优先于静态检测的默认时长
+              if (mapped.duration !== undefined && out[at].duration === undefined) out[at] = mapped;
+              continue;
+            }
+          }
+          out.push(mapped);
+        }
+        host.on[ev] = out;
+      }
+    };
+    // 页面作用域的 host：从页面根沿 children 遍历（动态面板的 states 不在 children 里，天然不进面板内部）
+    const pageHosts = subtreeOf([state.rootNode]);
+    for (const host of pageHosts) remapHost(host, true);
+    // 面板状态内的 host：引用已经在同一个状态作用域里，不改写 target；只把静态 modal-close 与探针 hide
+    // 叠加出来的重复显隐动作合并成一条。
+    for (const host of pageHosts) {
+      for (const st of (host.states || [])) if (st && st.root) for (const h of subtreeOf([st.root])) remapHost(h, false);
+    }
   }
   return report;
 }
@@ -3657,6 +3911,8 @@ export async function importHtmlToRp1Spec(input, {
       try {
         const pr = await page.evaluate(`(${probeDynamicOverlays.toString()})()`, { timeoutMs: Math.max(4000, timeoutMs) });
         if (pr && Array.isArray(pr.interactions) && pr.interactions.length) {
+          // 浮层的 DOM 语义线索（aria-label/标题/role/class）随每条探针交互带过去，供折动态面板时命名
+          if (pr.meta) for (const ix of pr.interactions) ix.meta = pr.meta;
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
           if (pr.prepared) {
@@ -3852,6 +4108,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
           contextTargetId: overlayProbe.contextTargetId || null,
           containers: overlayProbe.containers || [],
           interactions: (overlayProbe.interactions || []).length,
+          panels: (interactionReport.items || []).filter(it => it && (it.kind === 'probe-panel' || it.kind === 'probe-panel-skipped')),
           notes: overlayProbe.notes || [],
         } : null,
         nodeCount: state.nodeCount,

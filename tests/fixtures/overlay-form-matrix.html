@@ -1,0 +1,129 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>动态浮层与表单综合夹具</title>
+<style>
+body{font:14px -apple-system,"PingFang SC",sans-serif;background:#eef3f8;color:#1f2a37;margin:0;padding:28px}
+.wrap{max-width:1100px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 4px 16px rgba(0,0,0,.06)}
+h1{font-size:22px;margin:0 0 16px}.row{display:flex;gap:14px;flex-wrap:wrap;margin:12px 0}
+.btn{border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:8px 14px;cursor:pointer}
+.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+.card-grid{display:flex;gap:12px;margin-top:16px}.card{flex:1;border:1px solid #e2e8f0;border-radius:10px;padding:12px;min-height:90px}
+.modal,.drawer,.ctx-menu{position:fixed;display:none;z-index:50}
+.modal{inset:0;background:rgba(15,23,42,.45);align-items:center;justify-content:center}
+.modal.open{display:flex}
+.modal-box{width:620px;background:#fff;border-radius:14px;padding:20px}
+.drawer{right:0;top:0;bottom:0;width:340px;background:#fff;box-shadow:-8px 0 24px rgba(0,0,0,.12);padding:18px}
+.drawer.open{display:block}
+.ctx-menu{left:420px;top:180px;background:#fff;border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.18);min-width:180px}
+.ctx-menu.show{display:block}
+.ctx-menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 10px;border-radius:6px}
+.ctx-menu button:hover{background:#eff6ff}
+.field{display:flex;flex-direction:column;gap:4px;flex:1;min-width:180px}
+.field input,.field select,.field textarea{border:1px solid #cbd5e1;border-radius:7px;padding:7px 9px;background:#fbfcfd;font:inherit}
+.field textarea{min-height:70px}
+.modal-title{font-size:17px;font-weight:700;margin:0 0 12px}
+.close{float:right;border:0;background:#f1f5f9;border-radius:8px;width:28px;height:28px}
+canvas{border:1px solid #e2e8f0;border-radius:8px}
+</style></head><body>
+<div class="wrap">
+  <h1>动态浮层与表单综合夹具</h1>
+  <p>覆盖 click / ARIA / data-target / 内联 onclick / 右键菜单 / 动态创建浮层 / 抽屉 / 二级弹窗 / 表单全类型 / 图表与负向链接。</p>
+  <div class="row">
+    <button class="btn primary" id="btnAria" aria-haspopup="dialog" aria-controls="modalAria" data-probe="aria">ARIA 打开弹窗</button>
+    <button class="btn" id="btnData" data-modal-open="modalData" data-probe="data">data 打开弹窗</button>
+    <button class="btn" id="btnInline" onclick="document.getElementById('modalInline').classList.add('open')" data-probe="inline">内联 onclick</button>
+    <button class="btn" id="btnDrawer" data-drawer-open="drawer" data-probe="drawer">打开抽屉</button>
+    <button class="btn" id="btnDynamic" data-probe="dynamic">动态创建弹窗</button>
+    <a class="btn" href="https://example.com/should-not-open" data-probe="external">外链（不探测）</a>
+  </div>
+  <div class="card-grid">
+    <div class="card" id="card1"><b>节点一</b><div>右键打开菜单</div></div>
+    <div class="card" id="card2"><b>节点二</b><div>右键打开菜单</div></div>
+    <div class="card" id="card3"><b>节点三</b><div>点击查看</div></div>
+  </div>
+  <div class="row" style="margin-top:16px"><canvas id="chart" width="520" height="180"></canvas></div>
+</div>
+
+<div class="modal" id="modalAria" role="dialog" aria-modal="true" aria-label="ARIA 表单弹窗">
+  <div class="modal-box">
+    <button class="close" data-close aria-label="关闭">×</button>
+    <div class="modal-title">ARIA 表单弹窗</div>
+    <div class="row"><label class="field">姓名<input type="text" value="张三" placeholder="请输入姓名"></label>
+    <label class="field">邮箱<input type="email" value="a@example.com"></label></div>
+    <div class="row"><label class="field">日期<input type="date" value="2026-12-22"></label>
+    <label class="field">城市<select><option>北京</option><option selected>上海</option></select></label>
+    <label class="field">颜色<input type="color" value="#2563eb"></label></div>
+    <div class="row"><label class="field">说明<textarea>默认说明文字</textarea></label></div>
+    <div class="row"><label><input type="checkbox" checked> 同意</label><label><input type="radio" name="g"> 选项一</label><label><input type="radio" name="g" checked> 选项二</label>
+    <label>文件 <input type="file"></label><label>范围 <input type="range" value="40"></label></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-close>取消</button><button class="btn primary">确定</button></div>
+  </div>
+</div>
+
+<div class="modal" id="modalData">
+  <div class="modal-box">
+    <button class="close" data-dismiss="modal">×</button>
+    <div class="modal-title">data-modal-open 弹窗</div>
+    <p>点击“打开二级弹窗”会生成嵌套浮层。</p>
+    <button class="btn primary" id="btnSecond" data-modal-open="modalSecond">打开二级弹窗</button>
+    <label class="field" style="margin-top:10px">多选<select multiple><option selected>A</option><option>B</option><option selected>C</option></select></label>
+  </div>
+</div>
+
+<div class="modal" id="modalInline">
+  <div class="modal-box">
+    <button class="close" onclick="document.getElementById('modalInline').classList.remove('open')">×</button>
+    <div class="modal-title">内联 onclick 弹窗</div>
+    <p>这里有一段可编辑文字。</p>
+  </div>
+</div>
+
+<div class="modal" id="modalSecond">
+  <div class="modal-box">
+    <button class="close" id="closeSecond">×</button>
+    <div class="modal-title">二级弹窗</div>
+    <p>嵌套内容。</p>
+    <button class="btn" id="backToData">返回上一级</button>
+  </div>
+</div>
+
+<aside class="drawer" id="drawer">
+  <button class="close" id="closeDrawer">×</button>
+  <div class="modal-title">右侧抽屉</div>
+  <p>抽屉内容。</p>
+  <label class="field">备注<input type="text" value="抽屉备注"></label>
+</aside>
+
+<div class="ctx-menu" id="ctxMenu" role="menu">
+  <button id="ctxCompare" role="menuitem">节点对比</button>
+  <button id="ctxAdd" role="menuitem">加入对比列表</button>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+$('btnAria').addEventListener('click',()=>{ $('modalAria').classList.add('open'); });
+$('btnData').addEventListener('click',()=>{ $('modalData').style.display='flex'; });
+$('btnDrawer').addEventListener('click',()=>{ $('drawer').classList.add('open'); });
+$('closeDrawer').onclick=()=>$('drawer').classList.remove('open');
+$('btnDynamic').addEventListener('click',()=>{
+  if($('modalDynamic')) return;
+  const d=document.createElement('div'); d.className='modal open'; d.id='modalDynamic'; d.setAttribute('role','dialog');
+  d.innerHTML='<div class="modal-box"><button class="close" id="closeDynamic">×</button><div class="modal-title">动态创建的弹窗</div><p>只有点击后才会存在的内容。</p></div>';
+  document.body.appendChild(d);
+  $('closeDynamic').onclick=()=>d.remove();
+});
+$('btnSecond').addEventListener('click',()=>{ $('modalSecond').classList.add('open'); });
+$('closeSecond').addEventListener('click',()=>{ $('modalSecond').classList.remove('open'); });
+$('backToData').addEventListener('click',()=>{ $('modalSecond').classList.remove('open'); });
+document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>b.closest('.modal').classList.remove('open')));
+document.querySelectorAll('[data-dismiss="modal"]').forEach(b=>b.addEventListener('click',()=>{const m=b.closest('.modal'); m.style.display='none';}));
+document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{ if(e.target===m && !m.id.includes('Second')) m.classList.remove('open'); }));
+document.addEventListener('contextmenu',e=>{ e.preventDefault(); const m=$('ctxMenu'); m.style.left=e.clientX+'px'; m.style.top=e.clientY+'px'; m.classList.add('show'); });
+document.addEventListener('click',e=>{ if(!e.target.closest('#ctxMenu')) $('ctxMenu').classList.remove('show'); });
+$('ctxCompare').addEventListener('click',()=>{ $('ctxMenu').classList.remove('show'); $('modalAria').classList.add('open'); });
+$('ctxAdd').addEventListener('click',()=>{ $('ctxMenu').classList.remove('show'); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open')); $('drawer').classList.remove('open'); $('ctxMenu').classList.remove('show'); }});
+try{
+  const c=$('chart').getContext('2d'); c.strokeStyle='#2563eb'; c.lineWidth=2; c.beginPath();
+  for(let i=0;i<24;i++){ const x=20+i*20,y=150-Math.sin(i/3)*40-i*2; i?c.lineTo(x,y):c.moveTo(x,y);} c.stroke();
+}catch(e){}
+</script>
+</body></html>

@@ -738,7 +738,10 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         colors.append(col_s)
 
     # 6. 文本重叠、文本裁切、缺字墨水高度与避头尾 (Kinsoku) 检查
-    text_boxes = [c for c in flat if c.get("text")]
+    # 隐藏预览项（默认隐藏的浮层/面板首状态被摊进页面 flat 预览时带 _whenHiddenPreview/_explicitHidden）
+    # 不属于页面默认可见内容：它们各自的显示状态由独立的 container-local 场景审计（panel-state / when 场景），
+    # 这里若照常纳入，会把"永不共存"的跨面板文字判成重叠/缺字/裁切等主页面失败（误报）。
+    text_boxes = [c for c in flat if c.get("text") and not c.get("_whenHiddenPreview") and not c.get("_explicitHidden")]
     ink_boxes = {id(child): text_ink_geometry(child)[3] for child in text_boxes}
     text_overlap_count = 0
     text_clip_count = 0
