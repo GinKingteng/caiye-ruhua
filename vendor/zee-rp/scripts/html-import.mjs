@@ -2798,6 +2798,23 @@ async function extractInBrowserDom() {
       };
       if (document.body) scanHidden(document.body);
     } catch (e) {}
+    // 记录 fixed/sticky 元素：Axure 原生稿只能按初始位置静态还原，滚动固定行为需告知用户。
+    const fixedBlocks = [];
+    try {
+      const all = document.querySelectorAll('body *');
+      for (const el of all) {
+        if (fixedBlocks.length >= 20) break;
+        const tag = el.tagName;
+        if (/^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE|OPTION|OPTGROUP)$/.test(tag)) continue;
+        const cs = getComputedStyle(el);
+        const pos = cs.position;
+        if (pos !== 'fixed' && pos !== 'sticky') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width * r.height < 400) continue;
+        const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        fixedBlocks.push({ type: pos, id: el.id || null, cls: String(el.className || '').slice(0, 80), text: txt.slice(0, 40), w: Math.round(r.width), h: Math.round(r.height) });
+      }
+    } catch (e) {}
     return {
       title: document.title || 'HTML 导入页',
       url: location.href,
@@ -2814,6 +2831,7 @@ async function extractInBrowserDom() {
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
       hiddenBlocks,
+      fixedBlocks,
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
@@ -4163,6 +4181,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         } : null,
         nodeCount: state.nodeCount,
         hiddenBlocks: Array.isArray(extracted.hiddenBlocks) ? extracted.hiddenBlocks : [],
+        fixedBlocks: Array.isArray(extracted.fixedBlocks) ? extracted.fixedBlocks : [],
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,

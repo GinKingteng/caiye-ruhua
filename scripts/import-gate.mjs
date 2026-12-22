@@ -105,6 +105,15 @@ async function main() {
     check(ws.some(w => w.includes('初始隐藏的内容未纳入原生稿')), '隐藏条件区块给出明确告警', ws.join(' | ').slice(0, 160));
   } catch (e) { check(false, 'hidden-conditional 导入', e.message); }
 
+  // 1d. fixed/sticky 定位：静态还原必须如实告知滚动行为限制
+  try {
+    const r = await postImport('fixed-sticky.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'fixed-sticky 导入成功', JSON.stringify(d).slice(0, 160));
+    const ws = Array.isArray(d.warnings) ? d.warnings : [];
+    check(ws.some(w => w.includes('滚动时不会固定在视口')), 'fixed/sticky 定位给出明确告警', ws.join(' | ').slice(0, 160));
+  } catch (e) { check(false, 'fixed-sticky 导入', e.message); }
+
   // 2. 动态浮层综合夹具：右键菜单 + 多类弹窗 + 表单 + 图表，11 不降级
   try {
     const r = await postImport('overlay-form-matrix.html', { rpVersion: '11' });

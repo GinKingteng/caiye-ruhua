@@ -5261,6 +5261,12 @@ const server = http.createServer(async (req, res) => {
           const names = hiddenBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || h.tag || '').slice(0, 12) + '」').join('、');
           srcWarnings.push(`页面有 ${hiddenBlocks.length} 处初始隐藏的内容未纳入原生稿（${names}${hiddenBlocks.length > 3 ? ' 等' : ''}）：需要勾选/切换后才出现的区块不会自动还原，完整行为请用「可交互原页」查看。`);
         }
+        const fixedBlocks = Array.isArray(sm.fixedBlocks) ? sm.fixedBlocks : [];
+        if (fixedBlocks.length) {
+          const names = fixedBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || h.type || '').slice(0, 12) + '」').join('、');
+          const kinds = [...new Set(fixedBlocks.map(h => h.type))].map(t => t === 'fixed' ? 'fixed' : 'sticky').join('/');
+          srcWarnings.push(`页面有 ${fixedBlocks.length} 处 ${kinds} 定位元素（${names}${fixedBlocks.length > 3 ? ' 等' : ''}）：原生稿按初始位置静态还原，滚动时不会固定在视口；需要完整滚动行为请用「可交互原页」。`);
+        }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))
