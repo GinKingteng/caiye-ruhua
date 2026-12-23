@@ -933,19 +933,73 @@ async function extractInBrowserDom() {
       // 首行 = 与最小 top 重叠的那一行（容差 2px）
       const firstLine = rects.filter(b => b.top <= minT + 2);
       firstLeft = Math.min(...firstLine.map(b => b.left));
-      const text = nodes.map(n => n.textContent.trim()).join(' ').replace(/\s+/g, ' ').slice(0, 200);
-      if (!text) return null;
+      const rawText = nodes.map(n => n.textContent.trim()).join(' ').replace(/\s+/g, ' ');
+      const fontSize = Math.round(parseFloat(cs.fontSize) || 13);
+      const fontWeight = Number(cs.fontWeight) || 400;
+      // 容器里的裸文字也可能带 emoji（如通知铃铛：<div class=b ell>🔔<span class=dot>9</span><div class=tooltip>…</div></div>）。
+      // 这类容器因为有非行内子元素不会走 labelText 的混合 emoji 分支；这里单独把 emoji 栅格化成小图片，
+      // 剩下的纯文字仍保留为可编辑 label，避免 Axure/PIL 字体栈里 emoji 变成零墨水缺字。
+      let emojiPieces = [];
+      if (STRIP_EMOJI && EMOJI_TEST.test(rawText)) {
+        try {
+          for (const n of nodes) {
+            const val = n.nodeValue || '';
+            if (!EMOJI_TEST.test(val)) continue;
+            let segs = [];
+            try {
+              if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+                const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                segs = [...seg.segment(val)].map(x => ({ s: x.segment, i: x.index }));
+              }
+            } catch {}
+            if (!segs.length) {
+              let i = 0;
+              for (const g of val) { segs.push({ s: g, i }); i += g.length; }
+            }
+            for (const sg of segs) {
+              if (!EMOJI_TEST.test(sg.s)) continue;
+              const r2 = document.createRange();
+              r2.setStart(n, sg.i); r2.setEnd(n, sg.i + sg.s.length);
+              const pr = r2.getBoundingClientRect();
+              if (pr.width < 1 || pr.height < 1) continue;
+              const dataUrl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+              if (dataUrl) emojiPieces.push({ dataUrl, absX: snapHalf(pr.left + sx), absY: snapHalf(pr.top + sy), w: Math.max(1, Math.round(pr.width)), h: Math.max(1, Math.round(pr.height)) });
+            }
+          }
+        } catch {}
+      }
+      const text = rawText.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      let textLeft = firstLeft;
+      if (emojiPieces.length && text) {
+        // 混合裸文字：label 从第一个非 emoji 字形开始，避免和 emoji 图片重叠
+        try {
+          outer: for (const n of nodes) {
+            const val = n.nodeValue || '';
+            let i = 0;
+            for (const g of val) {
+              const gi = i; i += g.length;
+              if (/\s/.test(g) || EMOJI_TEST.test(g)) continue;
+              const r3 = document.createRange();
+              r3.setStart(n, gi); r3.setEnd(n, gi + g.length);
+              const b = r3.getBoundingClientRect();
+              if (b.width > 0) { textLeft = b.left; break outer; }
+            }
+          }
+        } catch {}
+      }
+      if (!text && !emojiPieces.length) return null;
       const availRight = rect.width > 0 ? Math.min(rect.right, Math.max(...rects.map(b => b.right))) : rect.right;
       return {
         kind: 'label',
         text,
-        x: Math.round(firstLeft + sx - absX),
+        ...(emojiPieces.length ? { emojiPieces } : {}),
+        x: Math.round(textLeft + sx - absX),
         y: Math.round(minT + sy - absY),
-        w: Math.max(8, Math.round(availRight - firstLeft)),
+        w: Math.max(8, Math.round(availRight - textLeft)),
         h: Math.max(8, Math.round(maxB - minT)),
         color: toHex(cs.color) || '#000000',
-        fontSize: Math.round(parseFloat(cs.fontSize) || 13),
-        fontWeight: Number(cs.fontWeight) || 400,
+        fontSize,
+        fontWeight,
         fontFamily: cs.fontFamily,
       };
     };
@@ -1929,13 +1983,15 @@ async function extractInBrowserDom() {
               const tb = t.getBoundingClientRect();
               if (tb.width < 1 || tb.height < 1) continue;
               const tcs = getComputedStyle(t);
+              const tf0 = Math.round(parseFloat(tcs.fontSize) || 12);
               tNodes.push({
                 domId: null, nav: null, tag: 'SPAN', kind: 'label',
                 absX: snapHalf(tb.left + sx), absY: snapHalf(tb.top + sy),
                 x: tb.left - rect.left, y: tb.top - rect.top,
-                w: Math.ceil(tb.width), h: Math.ceil(tb.height),
+                // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽，补 0.3em 防止文字被裁切
+                w: Math.ceil(tb.width) + Math.ceil(tf0 * 0.3), h: Math.ceil(tb.height),
                 text: txt, color: toHex(tcs.fill || t.getAttribute('fill') || 'rgb(17,24,39)'),
-                fontSize: Math.round(parseFloat(tcs.fontSize) || 12),
+                fontSize: tf0,
                 fontWeight: parseInt(tcs.fontWeight, 10) || 400, textPaddingX: 0,
               });
             }
@@ -1953,14 +2009,16 @@ async function extractInBrowserDom() {
             if (tb.width < 1 || tb.height < 1) continue;
             const tcs = getComputedStyle(t);
             const tfill = toHex(tcs.fill || t.getAttribute('fill') || 'rgb(17,24,39)');
+            const tf1 = Math.round(parseFloat(tcs.fontSize) || 12);
             tNodes.push({
               domId: null, nav: null, tag: 'SPAN', kind: 'label',
               absX: snapHalf(tb.left + sx), absY: snapHalf(tb.top + sy),
               x: tb.left - rect.left, y: tb.top - rect.top,
-              w: Math.ceil(tb.width), h: Math.ceil(tb.height),
+              // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽，补 0.3em 防止文字被裁切
+              w: Math.ceil(tb.width) + Math.ceil(tf1 * 0.3), h: Math.ceil(tb.height),
               text: txt,
               color: tfill,
-              fontSize: Math.round(parseFloat(tcs.fontSize) || 12),
+              fontSize: tf1,
               fontWeight: parseInt(tcs.fontWeight, 10) || 400,
               textPaddingX: 0,
             });
@@ -2422,7 +2480,10 @@ async function extractInBrowserDom() {
           const isFlexLike = /flex|grid/.test(cs.display || '');
           const isPara = lt.rows > 1 || (!isFlexLike && ink.height > largestFont * 1.65);
           const distinct = new Set(spans.map(({ fontSize, fontWeight, color }) => [fontSize, fontWeight, color].join('/')));
-          const extraW = !isPara ? Math.max(w, Math.ceil(ink.width + padL + padR + 2)) : w;
+          // SVG <text> 的 getBoundingClientRect/Range 宽度可能小于字体实际墨迹（例如 20px 粗体 100%），
+          // 给它留出 0.3em 余量，避免审计判定文字裁切。
+          const svgTextPad = el.ownerSVGElement ? Math.ceil(fontSize * 0.3) : 0;
+          const extraW = !isPara ? Math.max(w + svgTextPad, Math.ceil(ink.width + padL + padR + 2 + svgTextPad)) : w;
           const parentRect = el.parentElement?.getBoundingClientRect?.();
           const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24);
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
@@ -2480,15 +2541,24 @@ async function extractInBrowserDom() {
       // 容器自己带着裸文字（典型：<a><svg/>工作台</a>）时补一个文字节点，避免文字整体丢失
       if (children.length > 0 && hasOwnText(el)) {
         const own = ownTextLabel(el, rect, cs, absX, absY);
-        if (own) children.push({
-          domId: null, nav: el.getAttribute('data-zi-nav') || null, tag: 'SPAN', kind: 'label',
-          absX: absX + own.x, absY: absY + own.y,
-          x: own.x, y: own.y, w: own.w, h: own.h,
-          text: own.text, color: own.color,
-          fontSize: own.fontSize, fontWeight: own.fontWeight,
-          ...(own.fontFamily ? { fontFamily: own.fontFamily } : {}),
-          textPaddingX: 0,
-        });
+        if (own) {
+          if (own.text) children.push({
+            domId: null, nav: el.getAttribute('data-zi-nav') || null, tag: 'SPAN', kind: 'label',
+            absX: absX + own.x, absY: absY + own.y,
+            x: own.x, y: own.y, w: own.w, h: own.h,
+            text: own.text, color: own.color,
+            fontSize: own.fontSize, fontWeight: own.fontWeight,
+            ...(own.fontFamily ? { fontFamily: own.fontFamily } : {}),
+            textPaddingX: 0,
+          });
+          for (const ep of (own.emojiPieces || [])) {
+            children.push({
+              domId: null, nav: null, tag: 'SPAN', kind: 'image',
+              absX: ep.absX, absY: ep.absY, w: ep.w, h: ep.h,
+              dataUrl: ep.dataUrl, alt: 'emoji-icon',
+            });
+          }
+        }
       }
       if (!children.length && !fill && !borders.stroke && !shadow && !shadows && !gradient) return null;
       // 语义容器（nav/aside/header/main/footer/form/列表）：名字带进组，tableGroup 防塌陷吞名

@@ -223,6 +223,7 @@ async function main() {
     const dir = d.rpPath ? path.dirname(d.rpPath) : '';
     const rp1 = dir ? newestRp1(dir) : '';
     check(!rp1.includes('🔔') && !rp1.includes('📈') && !rp1.includes('✅'), 'emoji 从文本节点中移除（不产生缺字）');
+    check(rp1.includes('容器裸文字铃铛'), '容器裸文字铃铛：同级文字保留');
     check((rp1.match(/emoji-icon|image #/g) || []).length >= 3, '混合 emoji 转成独立图片节点', (rp1.match(/emoji-icon|image #/g) || []).length);
     check(rp1.includes('消息通知') && rp1.includes('负荷分析') && rp1.includes('已完成数据同步'), 'emoji 周边文字完整保留');
     check(rp1.includes('全部区域 · 5 项任务'), '按钮内 emoji 拆分后文字完整保留');
