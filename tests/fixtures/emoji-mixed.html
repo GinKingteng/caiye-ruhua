@@ -7,10 +7,16 @@ body{margin:0;padding:32px;font-family:"Microsoft YaHei",Arial,sans-serif;backgr
 .bell-dot{position:absolute;right:-8px;top:-4px;background:#ef4444;color:#fff;font-size:10px;line-height:14px;padding:0 4px;border-radius:7px}
 .menu{display:flex;align-items:center;gap:6px;font-size:14px;line-height:22px}
 .status{font-size:13px;line-height:22px;margin:0}
+.region-btn{display:flex;align-items:center;justify-content:space-between;width:343px;height:36px;padding:0 12px;border:0;border-radius:8px;background:linear-gradient(135deg,#2A7BFF,#1458D6);color:#fff;font-size:13px;box-shadow:0 4px 12px rgba(42,123,255,.25)}
+.tab-row{display:flex;gap:18px;margin-top:14px;font-size:12px;color:#64748b}
+.tab{position:relative;display:inline-block;padding:4px 2px}
+.tab-badge{position:absolute;right:-12px;top:-6px;background:#ef4444;color:#fff;font-size:9px;line-height:14px;padding:0 4px;border-radius:7px}
 </style></head><body>
 <div class="card">
   <div class="row"><span class="bell">🔔<span class="bell-dot">3</span></span><span>消息通知</span></div>
   <div class="menu"><span class="mi">📈</span><span class="ml">负荷分析</span></div>
   <p class="status">✅ 已完成数据同步</p>
+  <button class="region-btn"><span>📍 全部区域 · 5 项任务</span><span>▾</span></button>
+  <div class="tab-row"><span class="tab">任务<span class="tab-badge">5</span></span><span class="tab">消息<span class="tab-badge">3</span></span></div>
 </div>
 </body></html>

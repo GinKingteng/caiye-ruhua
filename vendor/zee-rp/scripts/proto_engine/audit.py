@@ -86,6 +86,14 @@ def render_flat_children_png(w, h, bg_hex, flat_children, include_modal=False, s
     return img.convert("RGB")
 
 
+def _text_padding_x(child, scale=1):
+    """标签横向内边距：显式 textPaddingX 优先；否则沿用「有底/有边=8px」的默认估算。"""
+    tp = child.get("textPaddingX")
+    if isinstance(tp, (int, float)) and not isinstance(tp, bool):
+        return max(0, tp) * scale
+    return 8 * scale if (child.get("fill") or child.get("stroke")) else 0
+
+
 def text_ink_geometry(child, scale=1):
     """The renderer and audit share placement, while ink is measured from the font."""
     scale = max(1, int(scale))
@@ -97,7 +105,7 @@ def text_ink_geometry(child, scale=1):
     font = load_font(font_size, font_weight)
     spans = child.get("spans")
     dummy_draw = ImageDraw.Draw(Image.new("L", (1, 1)))
-    padding = 8 * scale if (child.get("fill") or child.get("stroke")) else 0
+    padding = _text_padding_x(child, scale)
     if isinstance(spans, list) and spans:
         tot_w = 0
         max_h = 0
@@ -135,7 +143,7 @@ def text_ink_geometry(child, scale=1):
     )
     if can_multiline and (ink_w > avail_w or "\n" in text):
         fsz_1x = max(8, int(child.get("size", 14)))
-        avail_w_1x = max(1, int(round(avail_w / float(scale))) - 2)
+        avail_w_1x = max(1, int(round(avail_w / float(scale))) + 8)
         wrapped_lines = wrap_text(text, avail_w_1x, fsz_1x, font_weight)
         if len(wrapped_lines) > 1:
             line_metrics = []
@@ -343,7 +351,7 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
                 cur_x += sw
         else:
             color_rgba = hex_to_rgba_tuple(ch.get("color", "#1E293B"), 1.0)
-            padding = 8 * s if (ch.get("fill") or ch.get("stroke")) else 0
+            padding = _text_padding_x(ch, s)
             avail_w = max(1, cw - 2 * padding)
             text_str = str(txt)
             can_multiline = (
@@ -358,7 +366,7 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
             # visual-gradient 的「贴图资源 / 直出图片」胶囊标签就是这样被折行的。
             if can_multiline and (ink_rect[2] > avail_w or "\n" in text_str):
                 fsz_1x = max(8, int(ch.get("size", 14)))
-                avail_w_1x = max(1, int(round(avail_w / float(s))) - 2)
+                avail_w_1x = max(1, int(round(avail_w / float(s))) + 8)
                 cand_lines = wrap_text(text_str, avail_w_1x, fsz_1x, font_weight)
                 if len(cand_lines) > 1:
                     wrapped_lines = cand_lines
@@ -488,7 +496,28 @@ def ensure_unique_names(root_node, scope_prefix="", skip_legacy_prefix=False):
 
 
 def _audit_effective_fill(ch):
-    """返回用于对比度合成的底色十六进制：纯色 fill，或渐变的中位/平均色。"""
+    """返回用于对比度合成的底色十六进制：渐变各色平均优先（渐变覆盖在纯色上），否则纯色 fill。"""
+    g = ch.get("gradient") if isinstance(ch, dict) else None
+    if isinstance(g, str):
+        cols = re.findall(r"#[0-9a-fA-F]{6}", g)
+    elif isinstance(g, dict):
+        cols = g.get("colors") or [x.get("color") if isinstance(x, dict) else x for x in (g.get("stops") or [])]
+    else:
+        cols = []
+    rgbs = []
+    for c in cols:
+        if isinstance(c, str) and c.strip().startswith("#") and len(c.strip()) >= 7:
+            h = c.strip().lstrip("#")
+            try:
+                rgbs.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
+            except Exception:
+                pass
+    if rgbs:
+        n = len(rgbs)
+        r = sum(x[0] for x in rgbs) // n
+        g2 = sum(x[1] for x in rgbs) // n
+        b = sum(x[2] for x in rgbs) // n
+        return f"#{r:02X}{g2:02X}{b:02X}"
     f = ch.get("fill") if isinstance(ch, dict) else None
     if isinstance(f, str) and f.strip().startswith("#"):
         fs = f.strip()
@@ -496,23 +525,6 @@ def _audit_effective_fill(ch):
             if len(fs) == 9 and fs[-2:].lower() == "00":
                 return None
             return fs[:7]
-    g = ch.get("gradient") if isinstance(ch, dict) else None
-    if isinstance(g, dict):
-        cols = g.get("colors") or [x.get("color") if isinstance(x, dict) else x for x in (g.get("stops") or [])]
-        rgbs = []
-        for c in cols:
-            if isinstance(c, str) and c.strip().startswith("#") and len(c.strip()) >= 7:
-                h = c.strip().lstrip("#")
-                try:
-                    rgbs.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
-                except Exception:
-                    pass
-        if rgbs:
-            n = len(rgbs)
-            r = sum(x[0] for x in rgbs) // n
-            g2 = sum(x[1] for x in rgbs) // n
-            b = sum(x[2] for x in rgbs) // n
-            return f"#{r:02X}{g2:02X}{b:02X}"
     return None
 
 

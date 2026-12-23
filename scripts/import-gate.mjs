@@ -92,6 +92,9 @@ async function main() {
     check(r.status === 200 && d.ok === true, 'gradient-contrast 导入成功', JSON.stringify(d).slice(0, 160));
     let audit = null;
     try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('开始巡检') && /button\s+#/.test(rp1), '渐变色按钮进入产物');
     const inv = audit ? (audit.failures || []).filter(x => x.gate === 'no_invisible_text') : [];
     check(!!audit && inv.length === 0, '渐变/半透明背景上的白字不误报不可见', inv.map(x => x.widget + ' ' + x.contrastRatio).join(','));
   } catch (e) { check(false, 'gradient-contrast 导入', e.message); }
@@ -169,6 +172,21 @@ async function main() {
     check(rp1.includes('button #') && /label #/.test(rp1), '夹具内按钮与文本保留');
   } catch (e) { check(false, 'overlay-form-matrix 导入', e.message); }
 
+  // 2a. 动态面板状态布局：tab 折叠成 dynamic-panel 后，各 state 内坐标必须相对面板，不能掉到 (0,0)
+  try {
+    const r = await postImport('dynamic-panel-stack.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'dynamic-panel-stack 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(/dynamic-panel\s+#/.test(rp1) && /:state\s+s\d+[^\n]*layout=stack/.test(rp1), 'tab 折叠为动态面板且状态根保持 stack 布局');
+    check(rp1.includes('关键设备实时状态') && rp1.includes('交接班记录') && rp1.includes('冲压机 A1'), '动态面板各状态内容进入产物');
+    let audit = null;
+    try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
+    const af = audit ? (audit.failures || []) : null;
+    check(!!audit && af.length === 0, '动态面板状态内容无溢出/重叠误报', JSON.stringify(af || []).slice(0, 200));
+  } catch (e) { check(false, 'dynamic-panel-stack 导入', e.message); }
+
   // 1h. aria-expanded 手风琴 / 折叠面板：点击切换显隐
   try {
     const r = await postImport('accordion-toggle.html', { rpVersion: '11' });
@@ -207,9 +225,12 @@ async function main() {
     check(!rp1.includes('🔔') && !rp1.includes('📈') && !rp1.includes('✅'), 'emoji 从文本节点中移除（不产生缺字）');
     check((rp1.match(/emoji-icon|image #/g) || []).length >= 3, '混合 emoji 转成独立图片节点', (rp1.match(/emoji-icon|image #/g) || []).length);
     check(rp1.includes('消息通知') && rp1.includes('负荷分析') && rp1.includes('已完成数据同步'), 'emoji 周边文字完整保留');
+    check(rp1.includes('全部区域 · 5 项任务'), '按钮内 emoji 拆分后文字完整保留');
+    check(!/button[^\n]*📍/.test(rp1) && !/label[^\n]*📍/.test(rp1), '按钮内 emoji 不再留在文字节点');
     let audit = null;
     try { audit = JSON.parse(fs.readFileSync(d.auditPath, 'utf8')); } catch {}
-    check(!!audit && (audit.failures || []).length === 0, 'emoji-mixed 审计无缺字/重叠误报', JSON.stringify((audit && audit.failures) || []).slice(0, 160));
+    const auditFails = audit ? (audit.failures || []) : null;
+    check(!!audit && auditFails.length === 0, 'emoji-mixed 审计无缺字/重叠/不可见误报（含角标与渐变按钮）', JSON.stringify(auditFails || []).slice(0, 160));
   } catch (e) { check(false, 'emoji-mixed 导入', e.message); }
 
   // 1h. 行内底色徽标 / 纯勾号图标 / 带 spans 的换行段落：

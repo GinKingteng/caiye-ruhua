@@ -1370,14 +1370,14 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 row_tree = copy.deepcopy(node["template"])
                 _apply_row_idx(row_tree, 0)
                 measure_node(row_tree, base_dir=base_dir, available_w=nw)
-                layout_node(row_tree, nx, ny, nw, row_h)
+                layout_node(row_tree, nx, ny, nw, row_h, _stack_pos=True)
                 first_res = walk(row_tree, cur_modal) if fit or not all_rows else None
                 for r_idx in range(1, fit):
                     ry = ny + r_idx * (row_h + row_gap)
                     extra_tree = copy.deepcopy(node["template"])
                     _apply_row_idx(extra_tree, r_idx)
                     measure_node(extra_tree, base_dir=base_dir, available_w=nw)
-                    layout_node(extra_tree, nx, ry, nw, row_h)
+                    layout_node(extra_tree, nx, ry, nw, row_h, _stack_pos=True)
                     prev_cnt = len(flat_spec_children)
                     walk(extra_tree, cur_modal)
                     for fc in flat_spec_children[prev_cnt:]:
@@ -1400,7 +1400,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             if states:
                 first_tree = states[0]["tree"]
                 measure_node(first_tree, base_dir=base_dir, available_w=nw)
-                layout_node(first_tree, nx, ny, nw, nh)
+                layout_node(first_tree, nx, ny, nw, nh, _stack_pos=True)
                 return walk(first_tree, cur_modal)
             return None
         if ntype in ("icon", "sparkline"):
@@ -1603,7 +1603,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             fwt = snap_token(node.get("fontWeight", node.get("weight", 400)), FONT_WEIGHT_TOKENS)
             aln = node.get("align", "left")
             if (
-                ntype == "label"
+                ntype in ("label", "text")
                 and not lock_font_sizes
                 and not resolved_spans
                 and not isinstance(node.get("worstCase"), dict)
@@ -1626,7 +1626,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                     pad_in = 0
                 tw0, th0 = measure_text(txt, fsz, fwt)
                 tw0_net = max(1, tw0 - 8)
-                if nh >= th0 and nw < tw0_net + pad_in <= int(nw * 1.15) + 4:
+                if nh + 2 >= th0 and nw < tw0_net + pad_in <= int(nw * 1.15) + 4:
                     for cand_fsz in reversed([t for t in FONT_SIZE_TOKENS if 10 <= t < fsz]):
                         if max(1, measure_text(txt, cand_fsz, fwt)[0] - 8) + pad_in <= nw:
                             fsz = cand_fsz
@@ -1653,6 +1653,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         flat_spec_children.append({
                             "kind": "image", "name": bg_box_name, "x": nx, "y": ny, "w": nw, "h": nh,
                             "imageKey": opt_k, "b64": opt_b64, "fill": fill_h, "stroke": stroke_h, "radius": rad, "inModal": cur_modal,
+                            **({"gradient": node["gradient"]} if node.get("gradient") else {}),
                         })
                         bg_shape = make_axvg_image_shape(next_id(), bg_box_name, nx, ny, nw, nh, opt_k)
                     else:
@@ -1747,11 +1748,13 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         s_wt = snap_token(sp.get("fontWeight", sp.get("weight", fwt)), FONT_WEIGHT_TOKENS)
                         s_col = sp.get("_resolved_color") or txt_h
                         tw_s, _ = measure_text(stxt, s_sz, s_wt)
-                        sw_box = max(12, tw_s + 2)
+                        # measure_text 附带 +8 防裁切余量，这里要用净宽；旧实现每段再加 2 并叠加
+                        # 空格启发式 gap，使拆段总宽比原 label 宽 30px+（底部统计条/富文本行互相压字）。
+                        sw_box = max(8, tw_s - 8)
                         sh_box = max(18, min(int(round(line_step)), int(round(s_sz * 1.35))))
                         sy_box = line_y + max(0, int(round((line_step - sh_box) / 2)))
                         sp_count = lead_sp + prev_trail_sp
-                        gap_px = 0 if not line_layout else (max(4, sp_count * max(4, int(round(s_sz * 0.3)))) if sp_count > 0 else 2)
+                        gap_px = 0 if not line_layout else (max(2, int(round(s_sz * 0.28))) if sp_count > 0 else 0)
                         rx = rel_x + gap_px
                         rel_x = rx + sw_box
                         prev_trail_sp = trail_sp
@@ -1802,6 +1805,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 **({"lineHeight": node["lineHeight"]} if node.get("lineHeight") else {}),
                 **({"wrap": True} if node.get("wrap") else {}),
                 **({"spans": resolved_spans} if resolved_spans else {}),
+                **({"textPaddingX": node["textPaddingX"]} if isinstance(node.get("textPaddingX"), (int, float)) else {}),
                 **({"worstCase": node["_worst_case"]} if "_worst_case" in node else {}),
                 **({"textAlignment": 1, "_expectedTextAlignment": 1} if node.get("_text_v_align") == "middle" else {}),
             })
@@ -1848,6 +1852,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             flat_spec_children.append({
                 "kind": "image", "name": bg_name, "_geometryOwner": name, "x": nx, "y": ny, "w": nw, "h": nh,
                 "imageKey": opt_k, "b64": opt_b64, "fill": fill_h, "stroke": stroke_h, "radius": rad, "inModal": cur_modal,
+                **({"gradient": node["gradient"]} if node.get("gradient") else {}),
             })
             child_items.append(make_axvg_image_shape(next_id(), bg_name, nx, ny, nw, nh, opt_k))
         elif fill_h or stroke_h:

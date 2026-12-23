@@ -892,12 +892,19 @@ async function extractInBrowserDom() {
         // 行内元素自带底色/边框/背景图（如 .brand-mark 的橙色徽标）不能并进纯文本 spans，
         // 否则底色和圆角会丢，文字只剩一个颜色（深色字落在深色底上会像消失）。
         const cs = getComputedStyle(ch);
-        // 绝对定位的小角标（红点数字等）仍按行内片段处理，避免父级裸文字（如 emoji）掉出栅格化路径
-        if (cs.position === 'absolute' || cs.position === 'fixed') return true;
         const bg = cs.backgroundColor || '';
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
         const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
+        // 绝对定位的装饰文本（无底色/边框）仍按行内片段处理，避免父级裸 emoji 掉出栅格化路径。
+        // 但带底色的绝对定位角标（如 .tb-badge 红底白字 5）必须保留为独立节点：并进段落 spans
+        // 会丢掉圆角底色，白字合成到白底上就变成「不可见文字」（mobile-canvas 区块 51/53）。
+        if (cs.position === 'absolute' || cs.position === 'fixed') {
+          const decorated = hasBg || hasImg || hasBorder;
+          if (!decorated) return true;
+          const bareEmoji = [...el.childNodes].some(n => n.nodeType === 3 && EMOJI_TEST.test(n.nodeValue || ''));
+          return bareEmoji;
+        }
         return !(hasBg || hasImg || hasBorder);
       });
     };
@@ -906,25 +913,35 @@ async function extractInBrowserDom() {
     const ownTextLabel = (el, rect, cs, absX, absY) => {
       const nodes = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim());
       if (!nodes.length) return null;
-      let minL = Infinity, minT = Infinity, maxR = -Infinity, maxB = -Infinity;
+      // 裸文字夹在行内兄弟（徽标/时间）之后且多行折行时，浏览器第二行会回到容器左缘；
+      // 若按所有行 union 矩形定位，label 从容器左缘开始、首行会盖住前面的徽标/时间（charts/03 告警行）。
+      // 文本元件是矩形排版：以「首行左缘」为 x，宽度限制到容器右缘，让换行在行内兄弟之后发生。
+      let minT = Infinity, maxB = -Infinity, firstLeft = Infinity;
+      const rects = [];
       for (const n of nodes) {
         const r = document.createRange();
         r.selectNodeContents(n);
         for (const b of r.getClientRects()) {
           if (b.width < 1 || b.height < 1) continue;
-          minL = Math.min(minL, b.left); minT = Math.min(minT, b.top);
-          maxR = Math.max(maxR, b.right); maxB = Math.max(maxB, b.bottom);
+          rects.push(b);
+          minT = Math.min(minT, b.top);
+          maxB = Math.max(maxB, b.bottom);
+          firstLeft = Math.min(firstLeft, b.left);
         }
       }
-      if (!isFinite(minL)) return null;
+      if (!isFinite(minT) || !rects.length) return null;
+      // 首行 = 与最小 top 重叠的那一行（容差 2px）
+      const firstLine = rects.filter(b => b.top <= minT + 2);
+      firstLeft = Math.min(...firstLine.map(b => b.left));
       const text = nodes.map(n => n.textContent.trim()).join(' ').replace(/\s+/g, ' ').slice(0, 200);
       if (!text) return null;
+      const availRight = rect.width > 0 ? Math.min(rect.right, Math.max(...rects.map(b => b.right))) : rect.right;
       return {
         kind: 'label',
         text,
-        x: Math.round(minL + sx - absX),
+        x: Math.round(firstLeft + sx - absX),
         y: Math.round(minT + sy - absY),
-        w: Math.max(8, Math.round(maxR - minL)),
+        w: Math.max(8, Math.round(availRight - firstLeft)),
         h: Math.max(8, Math.round(maxB - minT)),
         color: toHex(cs.color) || '#000000',
         fontSize: Math.round(parseFloat(cs.fontSize) || 13),
@@ -1296,9 +1313,11 @@ async function extractInBrowserDom() {
     // 让隐藏面板各自留在文档流里排下去，会让每个面板的坐标整体错开一个面板高。
     const ixStackPanel = (panel, anchorEl) => {
       if (!panel) return;
-      ixShow(panel);
+      // 先量锚点：若先显示隐藏面板，排在锚点前的面板会把锚点挤下一整块面板高，
+      // 随后按被挤后的 top 定位就会让该状态错位（overlays/02 三页里隐藏状态整体下移 313/238px 的根因）。
       const ar = anchorEl ? anchorEl.getBoundingClientRect() : null;
       if (!ar || ar.width < 2) return;
+      ixShow(panel);
       const parent = panel.offsetParent || panel.parentElement || document.body;
       if (getComputedStyle(parent).position === 'static') {
         ixSave(parent);
@@ -2057,6 +2076,55 @@ async function extractInBrowserDom() {
           const dataUrl = iconToImage(el, rect, cs, fontSize, fontWeight);
           if (dataUrl) return iconNode(dataUrl);
         }
+        // 混合按钮（emoji + 文字，如「📍 全部区域 · 5 项任务 ▾」）：button 原生文本走字体，
+        // emoji 在导出端常渲染成空白/方框。把 emoji 拆成小图、其余文字拆成 label 子块装进同尺寸
+        // 的透明/带底 box，保留按钮原背景/圆角/交互（不换 kind 就无需动交互目标）。
+        if (STRIP_EMOJI && EMOJI_TEST.test(lt.text) && !lt.iconOnly) {
+          try {
+            const kids = [];
+            const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let tn;
+            const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+            while ((tn = tw.nextNode())) {
+              const raw = tn.nodeValue || '';
+              if (!raw.trim()) continue;
+              const pcs = getComputedStyle(tn.parentElement || el);
+              const grp = [];
+              let cur = '', cstart = 0, cend = 0, cemoji = false;
+              const flush = () => { if (cur && cur.trim()) grp.push({ text: cur, start: cstart, end: cend, emoji: cemoji }); cur = ''; };
+              for (const it of seg.segment(raw)) {
+                const isE = EMOJI_TEST.test(it.segment);
+                if (cur && isE !== cemoji) flush();
+                if (!cur) { cstart = it.index; cemoji = isE; }
+                cur += it.segment; cend = it.index + it.segment.length;
+              }
+              flush();
+              for (const g of grp) {
+                let s0 = g.start, e0 = g.end;
+                const piece = raw.slice(s0, e0);
+                if (!g.emoji) {
+                  const lead = (piece.match(/^\s+/) || [''])[0].length;
+                  const trail = (piece.match(/\s+$/) || [''])[0].length;
+                  s0 += lead; e0 -= trail;
+                  if (e0 <= s0) continue;
+                }
+                const r = document.createRange(); r.setStart(tn, s0); r.setEnd(tn, e0);
+                const pr = r.getBoundingClientRect();
+                if (pr.width < 1 || pr.height < 1) continue;
+                const ax = snapHalf(pr.left + sx), ay = snapHalf(pr.top + sy);
+                if (g.emoji) {
+                  const du = glyphToImage(raw.slice(s0, e0), pr, pcs, Math.round(parseFloat(pcs.fontSize) || fontSize), Number(pcs.fontWeight) || fontWeight);
+                  if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
+                } else {
+                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: raw.slice(s0, e0), color: toHex(pcs.color) || color || '#333333', fontSize: Math.round(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), textPaddingX: 0 });
+                }
+              }
+            }
+            if (kids.some(k => k.kind === 'image')) {
+              return { ...base, kind: 'box', layout: 'stack', children: kids };
+            }
+          } catch (e) { /* fall through to text button */ }
+        }
         const txt = lt.text.replace(/\n+/g, ' ').slice(0, 120);
         // 完全透明的“按钮”（典型是深色侧边栏里的菜单项）转成文字，否则会渲染成白底块盖住背景
         const bareBtn = !fill && !borders.stroke && !(cs.backgroundImage && cs.backgroundImage !== 'none') && !shadow;
@@ -2071,8 +2139,13 @@ async function extractInBrowserDom() {
         }
         if (txt || el.children.length === 0) {
           if (fakeBtn) semanticWidgets.push({ kind: 'button', via: 'visual-button', tag, domId: base.domId || null, text: txt, x: base.absX, y: base.absY, w: base.w, h: base.h });
+          // 源页 flex 挤压时按钮会被压成比文字还窄（portal-home 搜索按钮只剩 14px），
+          // 原生 button 至少保证单行文字 + 16px 内边距，避免文字被裁。
+          const estBtnW = txt ? Array.from(txt).reduce((acc, ch) => acc + (/[\u2e80-\uffff]/.test(ch) ? fontSize : fontSize * 0.58), 0) : 0;
+          const minBtnW = txt ? Math.ceil(estBtnW) + 16 : base.w;
           return {
             ...base,
+            ...(minBtnW > base.w ? { absX: base.absX + base.w - minBtnW, w: minBtnW } : {}),
             kind: 'button',
             text: txt || '按钮',
             ...(color ? { color } : {}),
@@ -2091,8 +2164,20 @@ async function extractInBrowserDom() {
           const itype = (ci.type || '').toLowerCase();
           const lt = labelText(el, fontSize, cs);
           const text = String(lt.text || '').replace(/^[\s☑☐✓✔✗✕■□●○]+/, '').replace(/\s+/g, ' ').trim();
+          // 内联 label 在容器右缘会换行，getBoundingClientRect 会返回跨行 union（宽接近整行、
+          // 高两行、top 仍是首行）——原样当原生控件会生成一个巨大控件压住同行前两项。
+          // 原生 radio/checkbox 只能单行：按单行固有宽收窄，wrap 时下移到下一行起点。
+          const singleH = 18;
+          const wrapped = base.h > singleH + 8;
+          let wNode = base.w, yNode = base.absY;
+          if (wrapped) {
+            const estW = Array.from(text).reduce((acc, ch) => acc + (/[\u2e80-\uffff]/.test(ch) ? fontSize : fontSize * 0.58), 0);
+            wNode = Math.max(78, Math.ceil(fontSize * 2 + estW));
+            yNode = base.absY + Math.max(0, Math.round(base.h - singleH));
+          }
           return {
             ...base,
+            ...(wrapped ? { absY: yNode, w: wNode, h: singleH } : {}),
             kind: itype,
             checked: Boolean(ci.checked),
             text,
@@ -3613,7 +3698,9 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         const stateId = `s${i + 1}`;
         const kids = (e.targetIds ?? []).map(nodeOf);
         states.push({ id: stateId, name: `状态${i + 1}`, root: {
-          id: `${panelId}_${stateId}_root`, type: 'box', x: 0, y: 0, w, h,
+          // 状态内容坐标相对动态面板左上角，根容器必须用 stack：默认 column 会把带显式 x/y 的子项当页面绝对坐标，
+          // 导致整个面板状态内容渲染到页面 (0,0) 并压住页头/卡片（overlays/02 多视图页的根因）。
+          id: `${panelId}_${stateId}_root`, type: 'box', layout: 'stack', x: 0, y: 0, w, h,
           children: kids.map(n => {
             const copy = { ...n, x: (n.x ?? 0) - minX, y: (n.y ?? 0) - minY };
             delete copy.hidden;
@@ -3624,6 +3711,10 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         } });
         for (const n of kids) panelByTarget.set(n.id, { panelId, stateId });
       });
+      // 多视图拆页时，每页当前激活的标签（aria-expanded=true）应作为动态面板的默认状态；
+      // 否则设备状态/交接班记录页会默认显示「今日计划」状态，切页后内容不对。
+      const activeIdx = entries.findIndex(e => e && e.selected);
+      if (activeIdx > 0) states.unshift(states.splice(activeIdx, 1)[0]);
 
       const at = parent.children.indexOf(all[0]);
       parent.children = parent.children.filter(ch => !all.includes(ch));

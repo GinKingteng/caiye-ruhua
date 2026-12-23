@@ -1,0 +1,52 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>动态面板状态布局</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;background:#f5f7fa;color:#1f2937}
+.tabs{width:760px;background:#fff;border:1px solid #e5eaf1;border-radius:12px;box-shadow:0 2px 8px rgba(15,23,42,.05)}
+.tabbar{display:flex;gap:6px;padding:0 16px;border-bottom:1px solid #e8edf3}
+.tab{border:0;background:transparent;font-size:14px;color:#64748b;padding:13px 16px;cursor:pointer;border-bottom:2px solid transparent;font-family:inherit}
+.tab[aria-expanded="true"]{color:#1d4ed8;font-weight:600;border-bottom-color:#2563eb}
+.panel{padding:18px 18px 22px}
+.panel[hidden],.panel.off{display:none}
+h2{font-size:16px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #e5eaf1;padding:7px 9px;text-align:left}th{background:#f8fafc}
+.cards{display:flex;gap:12px}.card{flex:1;border:1px solid #e5eaf1;border-radius:9px;padding:12px;font-size:12px}
+.card b{display:block;font-size:14px;margin-bottom:6px;color:#0f172a}
+.muted{color:#8a94a6;font-size:12px;margin:10px 0 0}
+.list{margin:0;padding:0;list-style:none;font-size:12px}.list li{padding:9px 0;border-bottom:1px solid #eef2f7}.list b{color:#0f172a}
+</style></head><body>
+<div class="tabs">
+  <div class="tabbar" id="tabbar" role="tablist" aria-label="生产调度视图">
+    <button type="button" class="tab" id="tab-plan" role="tab" aria-controls="panel-plan" aria-expanded="true" aria-selected="true">今日计划</button>
+    <button type="button" class="tab" id="tab-equip" role="tab" aria-controls="panel-equip" aria-expanded="false" aria-selected="false">设备状态</button>
+    <button type="button" class="tab" id="tab-handover" role="tab" aria-controls="panel-handover" aria-expanded="false" aria-selected="false">交接班记录</button>
+  </div>
+  <div class="panel" id="panel-plan" role="tabpanel" aria-labelledby="tab-plan">
+    <h2>今日生产计划（12 张工单）</h2>
+    <table><tr><th>产线</th><th>工单号</th><th>计划量</th></tr>
+      <tr><td>冲压 A 线</td><td>MO-20261222-011</td><td>1,200</td></tr>
+      <tr><td>焊装 B 线</td><td>MO-20261222-013</td><td>360</td></tr></table>
+    <p class="muted">白班优先保障冲压 A 线交付。</p>
+  </div>
+  <div class="panel off" id="panel-equip" role="tabpanel" aria-labelledby="tab-equip" hidden>
+    <h2>关键设备实时状态（数据刷新于 19:40）</h2>
+    <div class="cards">
+      <div class="card"><b>冲压机 A1</b>冲压 A 线 · 800T<br>运行中 · 负荷 76%</div>
+      <div class="card"><b>焊装机械臂 B2</b>焊装 B 线 · 六轴<br>待机 · 负荷 12%</div>
+      <div class="card"><b>涂装线 C3</b>涂装 C 线 · 前处理段<br>检修 · 预计恢复 20:30</div>
+    </div>
+    <p class="muted">检修中的设备不参与自动排产。</p>
+  </div>
+  <div class="panel off" id="panel-handover" role="tabpanel" aria-labelledby="tab-handover" hidden>
+    <h2>交接班记录（最近 3 条）</h2>
+    <ul class="list">
+      <li><b>2026-12-22 08:05 夜班 → 白班</b> 交班人：李强 / 接班人：王敏，焊装 B 线换模未完成。</li>
+      <li><b>2026-12-21 20:02 中班 → 夜班</b> 交班人：赵磊 / 接班人：李强，冲压 A 线 OEE 提升至 87%。</li>
+    </ul>
+  </div>
+</div>
+<script>
+var tabs=[].slice.call(document.querySelectorAll('.tab'));
+var panels=[].slice.call(document.querySelectorAll('.panel'));
+function activate(tab){var id=tab.getAttribute('aria-controls');tabs.forEach(function(t){var on=t===tab;t.setAttribute('aria-expanded',on?'true':'false');t.setAttribute('aria-selected',on?'true':'false');});panels.forEach(function(p){var on=p.id===id;p.hidden=!on;p.classList.toggle('off',!on);});}
+tabs.forEach(function(t){t.addEventListener('click',function(){activate(t);});});
+</script></body></html>
