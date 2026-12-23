@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>源荷配置 · 纯 JS 重渲染标签页</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", sans-serif; color: #17233d; background: #f3f6fb; }
+  #app { width: 1200px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  .tabs { display: inline-flex; background: #fff; border: 1px solid #e3e8f0; border-radius: 8px; overflow: hidden; }
+  .tabs button { height: 38px; padding: 0 24px; border: 0; background: transparent; font-size: 14px; color: #445; cursor: pointer; }
+  .tabs button.active { background: #1d4ed8; color: #fff; font-weight: 600; }
+  .card { margin-top: 16px; padding: 18px; background: #fff; border: 1px solid #e3e8f0; border-radius: 8px; }
+  .card h2 { margin: 0 0 12px; font-size: 16px; }
+  .grid { display: flex; gap: 16px; }
+  .box { flex: 1; padding: 14px; background: #f8fafc; border-radius: 6px; font-size: 13px; line-height: 26px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <h1 id="title">源荷配置</h1>
+  <div id="toolbar"></div>
+  <div id="content"></div>
+</div>
+<script>
+  let tab = 0;
+  const views = [
+    { name: '负荷配置', heading: '负荷配置 · 当前总负荷 1,889.7 MW', title: '负荷对象', detail: '负荷曲线 全天 96 点 · 执行调整' },
+    { name: '发电配置', heading: '发电配置 · 总发电出力 2,552.5 MW', title: '发电对象', detail: '出力曲线 总出力 · 执行调整' },
+  ];
+  function changeTab(k) {
+    if (k !== tab) { tab = k; render(); }
+  }
+  function render() {
+    const cur = views[tab];
+    document.getElementById('toolbar').innerHTML =
+      '<div class="tabs">' +
+      views.map((v, i) =>
+        '<button type="button" data-act="tab:' + i + '" class="' + (i === tab ? 'active' : '') +
+        '" onclick="changeTab(' + i + ')">' + v.name + '</button>'
+      ).join('') +
+      '</div>';
+    document.getElementById('content').innerHTML =
+      '<div class="card"><h2>' + cur.heading + '</h2><div class="grid">' +
+      '<div class="box">' + cur.title + '<br>楚雄全网 1,889.7</div>' +
+      '<div class="box">' + cur.detail + '</div>' +
+      '</div></div>';
+  }
+  render();
+</script>
+</body>
+</html>

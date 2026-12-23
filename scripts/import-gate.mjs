@@ -272,8 +272,23 @@ async function main() {
       const r = await postImport(file, { rpVersion: ver });
       const d = r.data || {};
       check(r.status === 200 && d.ok === true && d.rpBytes > 0, `${file} 回归导入成功`, JSON.stringify(d).slice(0, 160));
-    } catch (e) { check(false, `${file} 回归导入`, e.message); }
+  } catch (e) { check(false, `${file} 回归导入`, e.message); }
   }
+
+  // 3b. 纯 JS 重渲染的 tab 标签页：点击后整组按钮被 innerHTML 重建，
+  //     仍须识别为两个视图、各自生成独立页面，并在页面间注入 goto 跳转。
+  try {
+    const r = await postImport('spa-tabs.html', { rpVersion: '11' });
+    const d = r.data || {};
+    check(r.status === 200 && d.ok === true, 'spa-tabs 导入成功', JSON.stringify(d).slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    const pageNames = [...rp1.matchAll(/^page #page_\d+ \[[^\]]+\] name="([^"]+)"/gm)].map(m => m[1]);
+    check(pageNames.some(n => n.includes('负荷配置')) && pageNames.some(n => n.includes('发电配置')),
+      'SPA 重渲染 tab 生成负荷配置/发电配置两页', pageNames.join(' | '));
+    check((rp1.match(/goto page_\d+/g) || []).length >= 2 && rp1.includes('负荷配置') && rp1.includes('发电配置'),
+      'SPA tab 两页之间注入 goto 跳转', (rp1.match(/goto page_\d+/g) || []).join(','));
+  } catch (e) { check(false, 'spa-tabs 导入', e.message); }
   console.log(`\nimport gate: ${pass} passed, ${fail} failed`);
   cleanup();
   process.exit(fail ? 1 : 0);

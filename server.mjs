@@ -212,7 +212,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.0.10';
+const APP_VERSION = '1.0.11';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -5172,31 +5172,33 @@ const server = http.createServer(async (req, res) => {
             const opts = { ...baseOpts };
             // 整页基准只截第一视图：同一页面 6 张整页图占内存又不增加信息量
             opts.captureFullPageShot = i === 0;
-            if (i > 0) {
+            {
+              // 视图导航：按已保存的稳定路径/文案定位标签并点击；点击后页面可能整个重渲染
+              // （SPA 如 innerHTML 重建工具栏），原来打在旧节点上的 data-zi-nav 会随之消失，
+              // 所以等待渲染后再按同一路径/文案找回新节点补打标记，保证合并页面时能绑上 goto 跳页。
               const vpath = String(v.path || '').replace(/'/g, "\\'");
+              const vkey = String(v.key || ('v' + i)).replace(/'/g, "\\'");
+              const vname = String(v.name || '').replace(/'/g, "\\'");
               opts.beforeExtract = `(() => {
-                let el = null;
-                try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
-                if (!el) {
-                  // 路径失效时退化为按文案找可点击元素
-                  const t = ${JSON.stringify(String(v.name || ''))};
-                  const cands = [...document.querySelectorAll('button,a,[role=tab],li,div')]
-                    .filter(x => (x.innerText || '').trim() === t && x.children.length === 0);
-                  el = cands[0] || null;
-                }
-                if (el) { el.setAttribute('data-zi-nav', '${v.key}'); el.click(); }
-                // 不再固定白等 900ms：紧随其后的 R7 滚动预热会自适应等到网络/DOM 稳定
-                return new Promise(r => setTimeout(r, 260));
-              })()`;
-            }
-            if (i === 0) {
-              const vpath = String(v.path || '').replace(/'/g, "\\'");
-              opts.beforeExtract = `(() => {
-                let el = null;
-                try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
-                if (el) { el.setAttribute('data-zi-nav', 'v0'); el.click(); }
-                // 同上：内容稳定由后面的滚动预热兜底
-                return new Promise(r => setTimeout(r, 240));
+                const locate = () => {
+                  let el = null;
+                  try { el = document.querySelector('${vpath}'); } catch (e) { el = null; }
+                  if (!el) {
+                    const t = ${JSON.stringify(String(v.name || ''))};
+                    const norm = s => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, 24);
+                    const cands = [...document.querySelectorAll('button,a,[role=tab],[onclick]')]
+                      .filter(x => norm(x.innerText || x.getAttribute('aria-label') || '') === norm(t));
+                    el = cands[0] || null;
+                  }
+                  return el;
+                };
+                const first = locate();
+                if (first) { first.setAttribute('data-zi-nav', '${vkey}'); try { first.click(); } catch (e) {} }
+                return new Promise(r => setTimeout(r, 260)).then(() => {
+                  const cur = locate();
+                  if (cur) cur.setAttribute('data-zi-nav', '${vkey}');
+                  return true;
+                });
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
@@ -5839,6 +5841,8 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
   // 通用探测：找同构可点击兄弟组 → 点它 → 看它自己是否变成「选中态」→ 内容是否跟着换。
   // 选中态用 active/selected/aria-selected 等通用标记判断，不依赖任何具体属性名。
   // 多个组都像导航时，取最靠上的那一个（主视图导航通常在页面顶部）。
+  // 注意：不少页面（如纯 JS 渲染的 SPA）点击 tab 后会重建整个工具条节点——不能再靠
+  // 点击前打在旧节点上的 data-zi-* 标记，必须用「稳定路径 + 文案」在每次渲染后重新定位。
   const { launchChrome } = await importPath(join(VENDOR, 'studio', 'cdp.mjs'));
   const { pathToFileURL } = await import('node:url');
   const ownsBrowser = !sharedBrowser;
@@ -5854,6 +5858,19 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
     await sleep(150);
 
     const raw = await page.evaluate(`(() => {
+      const pathOf = (el) => {
+        const parts = [];
+        let cur = el;
+        while (cur && cur !== document.body && parts.length < 8) {
+          if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
+          const parent = cur.parentElement;
+          if (!parent) break;
+          const idx = [...parent.children].indexOf(cur) + 1;
+          parts.unshift(cur.tagName.toLowerCase() + ':nth-child(' + idx + ')');
+          cur = parent;
+        }
+        return parts.join(' > ');
+      };
       const groups = [];
       for (const el of document.querySelectorAll('*')) {
         const kids = [...el.children];
@@ -5874,13 +5891,12 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
       return JSON.stringify(inner.slice(0, 10).map((el, gi) => {
         const r = el.getBoundingClientRect();
         const ks = el.__ziClicky || [...el.children];
-        ks.forEach((k, i) => { k.setAttribute('data-zi-g', String(gi)); k.setAttribute('data-zi-k', String(i)); });
-        return { g: gi, n: ks.length, y: Math.round(r.top), cls: String(el.className || '').slice(0, 40) };
+        return { g: gi, n: ks.length, y: Math.round(r.top), cls: String(el.className || '').slice(0, 40),
+          items: ks.map((k, i) => ({ i, path: pathOf(k), name: String(k.innerText || k.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 24) })) };
       }));
     })()`, { timeoutMs: 30000 });
 
-    const ACTIVE = `(sel) => {
-      const el = document.querySelector(sel);
+    const ACTIVE = `(el) => {
       if (!el) return false;
       const cls = ((el.className || '') + ' ' + ((el.parentElement && el.parentElement.className) || '')).toLowerCase();
       if (/(^|\\s)(active|selected|current|is-active|is-selected|chosen|on)(\\s|$)/.test(cls)) return true;
@@ -5888,37 +5904,50 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
       if (el.getAttribute('aria-current') != null) return true;
       return false;
     }`;
-    const clickSel = sel => page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (el) { el.click(); return true; } return false; })()`, { timeoutMs: 8000 });
-    const isActive = sel => page.evaluate(`(${ACTIVE})(${JSON.stringify(sel)})`, { timeoutMs: 6000 }).catch(() => false);
+    const findExpr = `(info) => {
+      let el = null;
+      try { el = document.querySelector(info.path); } catch (e) { el = null; }
+      if (!el || !el.isConnected) {
+        const norm = s => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, 24);
+        const cands = [...document.querySelectorAll('button,[role="tab"],a,[onclick]')].filter(x => {
+          const r = x.getBoundingClientRect();
+          if (r.width < 24 || r.height < 14) return false;
+          const cs = getComputedStyle(x);
+          const clickable = cs.cursor === 'pointer' || x.tagName === 'BUTTON' || x.tagName === 'A' || x.getAttribute('role') === 'tab';
+          if (!clickable) return false;
+          return norm(x.innerText || x.getAttribute('aria-label') || '') === info.name;
+        });
+        el = cands[0] || null;
+      }
+      return el;
+    }`;
+    const clickItem = info => page.evaluate(`(() => {
+      const find = ${findExpr};
+      const el = find(${JSON.stringify(info)});
+      if (!el) return false;
+      try { el.click(); } catch (e) { return false; }
+      return true;
+    })()`, { timeoutMs: 8000 }).catch(() => false);
+    const inspectItem = info => page.evaluate(`(() => {
+      const find = ${findExpr};
+      const isActive = ${ACTIVE};
+      const el = find(${JSON.stringify(info)});
+      const sig = String(document.body ? (document.body.innerText || '') : '').replace(/\\s+/g, ' ').trim().slice(0, 20000);
+      const norm = s => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, 24);
+      return { found: !!el, active: isActive(el), name: el ? norm(el.innerText || el.getAttribute('aria-label') || '') : '', sig };
+    })()`, { timeoutMs: 6000 }).catch(() => ({ found: false, active: false, name: '', sig: '' }));
 
     let best = null;
     for (const grp of JSON.parse(raw || '[]')) {
       const hits = [];
-      for (let i = 0; i < grp.n; i++) {
-        const sel = `[data-zi-g="${grp.g}"][data-zi-k="${i}"]`;
-        await clickSel(sel).catch(() => {});
-        await sleep(150);
-        const active = await isActive(sel);
-        const info = await page.evaluate(`(() => {
-          const el = document.querySelector(${JSON.stringify(sel)});
-          if (!el) return { name: '', path: '' };
-          const name = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 24);
-          const parts = [];
-          let cur = el;
-          while (cur && cur !== document.body && parts.length < 8) {
-            if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
-            const parent = cur.parentElement;
-            if (!parent) break;
-            const idx = [...parent.children].indexOf(cur) + 1;
-            parts.unshift(cur.tagName.toLowerCase() + ':nth-child(' + idx + ')');
-            cur = parent;
-          }
-          const sig = String(document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim().slice(0, 20000);
-          return { name, path: parts.join(' > '), sig };
-        })()`, { timeoutMs: 6000 }).catch(() => ({ name: '', path: '', sig: '' }));
-        hits.push({ i, active, name: info.name, path: info.path, sig: info.sig || '' });
+      for (const item of grp.items) {
+        const clicked = await clickItem(item);
+        await sleep(160);
+        const info = await inspectItem(item);
+        hits.push({ ...item, clicked, active: !!info.active, name: info.name || item.name, sig: info.sig || '' });
       }
-      await clickSel(`[data-zi-g="${grp.g}"][data-zi-k="0"]`).catch(() => {});
+      // 恢复初始状态：优先首项，找不到按路径/文案重新定位
+      if (grp.items[0]) { await clickItem(grp.items[0]); await sleep(120); }
       const nActive = hits.filter(h => h.active).length;
       const uniqueSigs = new Map();
       hits.forEach(h => { if (h.sig && !uniqueSigs.has(h.sig)) uniqueSigs.set(h.sig, h.i); });
@@ -5933,8 +5962,7 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
     const views = [];
     for (const h of best.hits) {
       const key = 'v' + views.length;
-      await page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(`[data-zi-g="${best.g}"][data-zi-k="${h.i}"]`)}); if (el) el.setAttribute('data-zi-nav', ${JSON.stringify(key)}); })()`, { timeoutMs: 6000 }).catch(() => {});
-      views.push({ key, name: h.name || ('视图 ' + (views.length + 1)), path: h.path || '' });
+      views.push({ key, name: h.name || ('视图 ' + (views.length + 1)), path: h.path || '', text: h.name || '' });
     }
     return views;
   } catch { return []; }
