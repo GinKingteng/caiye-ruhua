@@ -18,6 +18,7 @@ import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename, resolve, sep } from 'node:path';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mountCheckup } from './checkup/http.mjs';
+import { mountScene } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
 import { createUsage } from './usage.mjs';
@@ -4362,6 +4363,25 @@ const checkup = mountCheckup({
   usageAction,
 });
 
+/* ---------- 场景快照 / AI 辅助（新标签页，本地） ---------- */
+const scene = mountScene({
+  send,
+  readBody,
+  JOBS,
+  beginJob,
+  stageOf,
+  jobDetail,
+  throwIfCanceled,
+  compileAndBuild,
+  publishReadable,
+  sanitizeRp1,
+  loadConfig,
+  activeModel,
+  askModelJson,
+  dataDir: () => DATA_DIR,
+  here: () => HERE,
+});
+
 /* ---------- 路由 ---------- */
 try { const n = recoverInterruptedHistory(); if (n) console.log('[history] 恢复了', n, '条中断任务记录'); } catch {}
 const server = http.createServer(async (req, res) => {
@@ -4420,6 +4440,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (path.startsWith('/api/checkup/')) {
       const handled = await checkup.handle(req, res, { pathname: path, url });
+      if (handled !== false) return;
+    }
+    if (path.startsWith('/api/scene/')) {
+      const handled = await scene.handle(req, res, { pathname: path, url });
       if (handled !== false) return;
     }
     if (req.method === 'GET' && (path === '/' || path === '/index.html')) {

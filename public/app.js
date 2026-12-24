@@ -328,7 +328,8 @@ function show(name) {
   const aiP = $('#aiPanel'), doneP = $('#done'), runP = $s('#run'), emptyP = $s('#empty');
   const ntw = $('#newTabs-wrap');
   const ckP = $('#checkupView');
-  // 顶部四个模式标签常驻；历史任务/运行中的任务类型已经固定，标签置灰不可切换
+  const scP = $('#sceneView'), asP = $('#aiAssistView');
+  // 顶部模式标签常驻；历史任务/运行中的任务类型已经固定，标签置灰不可切换
   if (ntw) {
     ntw.hidden = false;
     const nt = $('#newTabs');
@@ -346,6 +347,17 @@ function show(name) {
     }
   }
   if (ckP) ckP.hidden = name !== 'checkup';
+  if (scP) scP.hidden = name !== 'scene';
+  if (asP) asP.hidden = name !== 'aiassist';
+  if (name === 'scene' || name === 'aiassist') {
+    if (aiP) aiP.hidden = true;
+    if (doneP) doneP.hidden = true;
+    if (runP) runP.hidden = true;
+    if (emptyP) emptyP.hidden = true;
+    const qP = $('#queued');
+    if (qP) qP.style.display = 'none';
+    return;
+  }
   if (name === 'checkup') {
     if (aiP) aiP.hidden = true;
     if (doneP) doneP.hidden = true;
@@ -395,9 +407,19 @@ function setWorkspace(kind) {
     if (_c) _c.click();
     if (SET_OPEN) return false;
   }
-  kind = ['file', 'ai', 'checkup', 'spec'].includes(kind) ? kind : 'file';
+  kind = ['file', 'ai', 'checkup', 'spec', 'scene', 'aiassist'].includes(kind) ? kind : 'file';
   CK_OPEN_TOKEN++;
   closeNewMenu();
+  if (window.SceneUI) { try { window.SceneUI.leave(); } catch (e) {} }
+  if (kind === 'scene' || kind === 'aiassist') {
+    if (window.CheckupUI) { try { window.CheckupUI.leave(); } catch (e) {} }
+    WS = kind; CUR = null; CK_CUR = null;
+    try { localStorage.setItem('cyrh.ws.v1', kind); } catch (e) {}
+    try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
+    show(kind); syncTabs(kind); renderTasks();
+    if (window.SceneUI) window.SceneUI.enter(kind);
+    return;
+  }
   if (kind === 'file') {
     WS = 'file'; CUR = null; CK_CUR = null;
     try { localStorage.setItem('cyrh.ws.v1', 'file'); } catch (e) {}
@@ -3670,9 +3692,21 @@ function bind() {
       tick();
     });
   }
+  if ((_wsSaved === 'scene' || _wsSaved === 'aiassist') && !window.SceneUI) {
+    await new Promise(res => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (window.SceneUI) return res(true);
+        if (Date.now() - t0 > 2500) return res(false);
+        setTimeout(tick, 30);
+      };
+      tick();
+    });
+  }
   const _restoreFallback = () => {
     if ((_wsSaved === 'checkup' || _wsSaved === 'spec') && window.CheckupUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
     if (_wsSaved === 'ai') { try { openAiPanel(); return; } catch (e) {} }
+    if ((_wsSaved === 'scene' || _wsSaved === 'aiassist') && window.SceneUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
     if (TASKS.length) {
       let _cur = '';
       try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}

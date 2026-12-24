@@ -766,6 +766,7 @@ body.set-open #body{padding:0}
 @media (max-width:900px){#done{padding:10px}#done .ft .fmeta{width:100%;margin-left:0}}
 
 </style>
+<link rel="stylesheet" href="/static/scene.css?v=20261224a">
 </head>
 <body>
 
@@ -828,6 +829,8 @@ body.set-open #body{padding:0}
           <button data-nt="ai">AI 起草</button>
           <button data-nt="checkup">原型体检</button>
           <button data-nt="spec">提炼设计规范</button>
+          <button data-nt="scene">场景快照</button>
+          <button data-nt="aiassist">AI 辅助</button>
                   </div></div>
       <div id="empty">
         <div id="dz">
@@ -962,6 +965,8 @@ body.set-open #body{padding:0}
         <div id="failPrevWrap" hidden><iframe id="failPrev" title="生成的网页预览"></iframe></div>
       </div>
       <div id="checkupView" class="ck-root" hidden></div>
+      <div id="sceneView" class="sc-root" hidden></div>
+      <div id="aiAssistView" class="sc-root" hidden></div>
       <!-- 设置：主区域内的独立设置页（不是弹窗，不占顶层 Tab） -->
       <div id="setPage" class="set-page" hidden>
         <div class="set-head">
@@ -1138,5 +1143,6 @@ body.set-open #body{padding:0}
 <script src="/static/app.js?v=20261221a"></script>
 <script src="/static/checkup-zip.js"></script>
 <script src="/static/checkup.js?v=20261219d"></script>
+<script src="/static/scene.js?v=20261224a"></script>
 </body>
 </html>

@@ -581,7 +581,7 @@ async function checkOutdirMigration() {
   try {
     // 复制服务端最小运行集（不含 226MB 的 build/，也不带生产产物）
     fs.mkdirSync(srv, { recursive: true });
-    for (const f of ['server.mjs', 'platform.mjs', 'rp1parse.mjs', 'i18n-server.mjs', 'usage.mjs']) {
+    for (const f of ['server.mjs', 'scene-snapshot.mjs', 'platform.mjs', 'rp1parse.mjs', 'i18n-server.mjs', 'usage.mjs']) {
       fs.copyFileSync(path.join(ROOT, f), path.join(srv, f));
     }
     for (const d of ['public', 'prompt', 'vendor', 'checkup']) {
