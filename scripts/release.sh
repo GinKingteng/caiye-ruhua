@@ -43,7 +43,8 @@ echo "== 4.2/5 原型体检回归 =="
 NODE="$NODE" "$NODE" "$HERE/scripts/checkup-size.mjs"
 NODE="$NODE" "$NODE" "$HERE/scripts/checkup-check.mjs"
 # 体检/规范旧顶栏走查由 M0 新壳替代：旧选择器不再适用，改由 ui-check.mjs 的 M0 分支验证设计检查工作区
-"$NODE" "$HERE/scripts/ui-check.mjs" | tail -3
+# 必须测 7799 新源码实例，不能测 7788 旧正式版（新 UI 断言会在同步前失败）
+PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -3
 
 echo "== 4.5/5 重编壳层（Swift）=="
 # 壳层二进制不会随源码同步自动更新：不重编会留下旧壳（曾出现旧壳探 /api/doctor 被令牌校验 401 → 卡在启动页）

@@ -25,3 +25,6 @@ config.json
 # 运行时数据（每次转换都会变，不进仓库）
 history.json
 tests/baseline/*.json
+
+# 本地实验与样本分析（不入库）
+experiments/

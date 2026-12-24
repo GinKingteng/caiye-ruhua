@@ -270,32 +270,23 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>选一种转换方式，把本地 HTML 变成可编辑的 Axure 原型。网页只在本机处理，不会上传到青藤坊主站。</p>
+      <p>把本地 HTML 转换成可编辑的 Axure 原型，文件只在本机处理。</p>
     </div>
-    <div class="m0-sec-t"><span>① 转换方式</span><span class="m0-sp"></span><small>单选 · 随时可改</small></div>
-    <div class="m0-methods" id="m0Methods" role="radiogroup" aria-label="转换方式">
-      <div class="m0-method wide" data-method="local" role="radio" tabindex="0" aria-checked="true">
-        <div class="m0-m-top"><span class="m0-m-no">1</span><span class="m0-m-name">本地转换</span><span class="m0-m-tag">默认 · 推荐</span></div>
-        <div class="m0-m-desc">整页还原为 Axure 原型，纯本地完成、不调用模型。普通整页转换：默认恢复页面的静态外观，不恢复隐藏内容，也不做交互。</div>
-        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>本机处理，几秒出稿</span></div>
-      </div>
-      <div class="m0-method" data-method="ai" role="radio" tabindex="0" aria-checked="false">
-        <div class="m0-m-top"><span class="m0-m-no">2</span><span class="m0-m-name">AI 增强转换</span><span class="m0-m-tag mut">暂未开放</span></div>
-        <div class="m0-m-desc">规划中的能力：先用本地基线产物，再由你配置的模型提出语义修改建议，逐条审阅同意后才生成新产物。当前版本尚未接入，请使用「本地转换」或旧「AI 起草」。</div>
-        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span id="m0AiCardHint">后续版本开放</span></div>
-      </div>
-      <div class="m0-method" data-method="full" role="radio" tabindex="0" aria-checked="false">
-        <div class="m0-m-top"><span class="m0-m-no">3</span><span class="m0-m-name">完整交互版</span><span class="m0-m-tag mut">样例内测 · 暂未开放</span></div>
-        <div class="m0-m-desc">完整交互引擎正在按驭电样例验证（整页快照＋动态面板/热区/变量，见产品讨论交付物）；尚未接入通用上传转换，本入口暂不提交任务。</div>
-        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>当前请用本地转换；样例见产品讨论</span></div>
-      </div>
+    <div class="m0-methods" id="m0Methods" role="tablist" aria-label="转换方式">
+      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">本地转换</button>
+      <button type="button" class="m0-method" data-method="ai" role="tab" aria-selected="false">AI 增强转换</button>
+      <button type="button" class="m0-method" data-method="full" role="tab" aria-selected="false">完整交互版</button>
     </div>
-    <div class="m0-sec-t"><span>② 选择网页</span><span class="m0-sp"></span><small>.html / .htm · 单个文件不超过 8 MB</small></div>
-    <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
-      <span class="m0-dz-icon" aria-hidden="true">⇪</span>
-      <b>把 HTML 拖到这里，或 <span class="m0-link">选择文件…</span></b>
-      <small>本地转换：选好文件立即开始（勾选场景快照则开始扫描）；AI 增强 / 完整交互版：暂未开放，不会提交任务</small>
-      <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
+    <div class="m0-pickcard">
+      <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
+        <span class="m0-dz-icon" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 8h18"/><path d="M12 15.5V11m0 0l-2.2 2.2M12 11l2.2 2.2"/></svg></span>
+        <b class="m0-dz-t1">把网页拖进来</b>
+        <span class="m0-dz-t2">按实际渲染拆成能改的元件，产出一个 Axure 能打开的原型</span>
+        <span class="m0-dz-btn">选择文件…</span>
+        <small>.html / .htm 文件，单个文件不超过 8 MB</small>
+        <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
+      </div>
+      <div class="m0-dz-note" id="m0ModeNote"></div>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
     <div id="m0Opts" class="m0-opts"></div>
@@ -556,7 +547,6 @@ function taskNameOf(fileName) { return String(fileName || '未命名页面').rep
 function bindFileDom() {
   const methods = E('m0Methods');
   methods.addEventListener('click', (e) => { const c = e.target.closest('.m0-method'); if (c) setMethod(c.dataset.method); });
-  methods.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { const c = e.target.closest('.m0-method'); if (c) { e.preventDefault(); setMethod(c.dataset.method); } } });
   const dz = E('m0Dz');
   dz.addEventListener('click', () => E('m0FileIn').click());
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); E('m0FileIn').click(); } });
@@ -582,31 +572,33 @@ function renderFilePage() {
   if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { const w = E('m0SceneWrap'); if (w) w.hidden = false; }
   renderMethods(); renderFileChip(); renderOpts(); renderGo(); renderRunPanel();
 }
+function modeNoteText() {
+  const m = S.opt.method;
+  if (m === 'local') {
+    return S.opt.snapshot
+      ? '已开启场景快照：会把页签、弹窗等状态分别生成 Axure 页面，再整理成多份原型。'
+      : '本地转换：整页还原为可编辑的 Axure 原型，纯本机处理、不调用模型。';
+  }
+  if (m === 'ai') return 'AI 增强转换将在后续版本开放，当前请使用「本地转换」，或从顶部进入「AI 生成原型」。';
+  return '完整交互版正在打磨中，暂未开放通用上传转换，敬请期待。';
+}
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
-  $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === S.opt.method; c.classList.toggle('on', on); c.setAttribute('aria-checked', on ? 'true' : 'false'); });
-  const hint = E('m0AiCardHint');
-  if (hint) { const ms = configuredModels(); const am = activeModel(); hint.textContent = ms.length ? ('将用：' + (am.name || am.model || am.provider || am.id)) : '需要先在设置里配置模型'; hint.classList.toggle('war', !ms.length); }
+  $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === S.opt.method; c.classList.toggle('on', on); c.setAttribute('aria-selected', on ? 'true' : 'false'); });
+  const note = E('m0ModeNote'); if (note) note.textContent = modeNoteText();
 }
 function setMethod(m, silent) {
   if (!['local', 'ai', 'full'].includes(m)) return;
   S.opt.method = m; S.router.saveDraft('web', { method: m });
   renderMethods(); renderOpts(); renderGo(); renderRunHint();
-  if (!silent && m === 'ai' && !configuredModels().length) toast('还没有可用的模型：请先到设置里配置模型', 3200);
+  if (!silent && m === 'ai') toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」', 3200);
 }
 function renderOpts() {
   const host = E('m0Opts'); if (!host) return;
   const m = S.opt.method;
+  if (m !== 'local') { host.innerHTML = ''; return; }
   const rpSel = `<label class="m0-field" for="m0Rp"><span>Axure 版本</span><select id="m0Rp" class="m0-sel"><option value="11"${S.opt.rpVersion === 11 ? ' selected' : ''}>Axure 11（推荐）</option><option value="9"${S.opt.rpVersion === 9 ? ' selected' : ''}>Axure 9</option></select></label>`;
-  if (m === 'local') {
-    host.innerHTML = `<div class="m0-opts-row"><label class="m0-chk m0-snapchk"><input type="checkbox" id="m0Snap"${S.opt.snapshot ? ' checked' : ''}><span><b>场景快照（过渡版）</b>：用于 Axure 动态面板做得多的多页场景网页——扫描后拆成多份 Axure 原型，可选额外再出一份整页版。勾选后重新拖入 / 选择 HTML 即开始扫描。</span></label>${rpSel}</div>`;
-  } else if (m === 'ai') {
-    const ms = configuredModels(); const cur = S.opt.modelId || (activeModel() && activeModel().id) || '';
-    host.innerHTML = `<div class="m0-opts-row"><label class="m0-field" for="m0Model"><span>模型</span><select id="m0Model" class="m0-sel"><option value="">${ms.length ? '请选择模型' : '（尚未配置模型）'}</option>${ms.map((x) => `<option value="${esc(x.id)}"${x.id === cur ? ' selected' : ''}>${esc(x.name || x.model || x.provider || x.id)}</option>`).join('')}</select></label>${rpSel}</div>
-      <div class="m0-note ${ms.length ? '' : 'warn'}">${ms.length ? '模型只在你配置的服务上运行；网页不会发送到青藤坊主站，密钥也不会显示或记录。先生成本地基线产物，随后进入建议审阅。' : '还没有配置可用的模型：<button type="button" class="m0-link" data-open-set="model">去设置配置模型</button>。也可以改用「本地转换」立即出稿。'}</div>`;
-  } else {
-    host.innerHTML = `<div class="m0-opts-row">${rpSel}</div><div class="m0-note">完整交互版由后端完整交互引擎生成，耗时更长；若引擎尚未就绪，页面会明确显示失败或排队原因，不会假装成功。</div>`;
-  }
+  host.innerHTML = `<div class="m0-opts-row"><label class="m0-chk m0-snapchk"><input type="checkbox" id="m0Snap"${S.opt.snapshot ? ' checked' : ''}><span><b>场景快照（过渡版）</b>：用于 Axure 动态面板做得多的多页场景网页——扫描后拆成多份 Axure 原型，可选额外再出一份整页版。勾选后重新拖入 / 选择 HTML 即开始扫描。</span></label>${rpSel}</div>`;
 }
 function renderFileChip() {
   const c = E('m0FileChip'); if (!c) return;
@@ -617,17 +609,20 @@ function renderFileChip() {
 }
 function renderGo() {
   const go = E('m0Go'); if (!go) return;
+  const row = E('m0GoRow');
   const m = S.opt.method; const running = !!S.running;
+  if (row) row.hidden = (m !== 'local');
+  if (m !== 'local') {
+    go.textContent = '暂未开放'; go.disabled = true;
+    const cancel0 = E('m0GoCancel'); if (cancel0) cancel0.hidden = true;
+    return;
+  }
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  const ms = configuredModels();
-  let label = '开始转换';
-  if (m === 'local') label = S.opt.snapshot ? '开始场景扫描' : '开始本地转换';
-  else if (m === 'ai') label = '暂未开放 · 请改用本地转换';
-  else label = '暂未开放 · 请改用本地转换';
+  let label = S.opt.snapshot ? '开始场景扫描' : '开始本地转换';
   if (running) label = '转换中…';
-  else if (m === 'local' && S.opt.snapshot && sceneBusy) label = '场景处理中…';
+  else if (S.opt.snapshot && sceneBusy) label = '场景处理中…';
   go.textContent = label;
-  go.disabled = running || (m === 'local' && S.opt.snapshot && sceneBusy);
+  go.disabled = running || (S.opt.snapshot && sceneBusy);
   const cancel = E('m0GoCancel'); if (cancel) cancel.hidden = !running;
   renderRunHint();
 }
@@ -637,8 +632,8 @@ function renderRunHint() {
   if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
   else if (!S.file) t = m === 'local' ? '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。' : '先选择或拖入一个 HTML 文件。';
   else if (m === 'local') t = S.opt.snapshot ? '将扫描这份网页里的多页场景，默认全选，可逐项调整并生成多份 Axure。' : '本地处理，不调用模型、不上传网页；选好文件即开始，也可点左侧按钮。';
-  else if (m === 'ai') t = 'AI 增强转换尚未在本版本接入，不会提交任务；请选「本地转换」。(旧「AI 起草」仍可从顶栏进入)';
-  else t = '完整交互版尚未接入通用上传转换，不会提交任务；请选「本地转换」。';
+  else if (m === 'ai') t = 'AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」。';
+  else t = '完整交互版正在打磨中，暂未开放通用上传转换。';
   hint.textContent = t;
 }
 function renderRunPanel() {
@@ -693,8 +688,8 @@ function pickFile(file) {
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   const m = S.opt.method;
-  if (m === 'ai') { toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或旧「AI 起草」', 3600); return; }
-  if (m === 'full') { toast('完整交互版目前是驭电样例内测，尚未接入通用上传转换；请使用「本地转换」', 3600); return; }
+  if (m === 'ai') { toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」', 3600); return; }
+  if (m === 'full') { toast('完整交互版暂未开放通用上传转换；请使用「本地转换」', 3600); return; }
   if (!S.file) { E('m0FileIn').click(); return; }
   if (S.opt.snapshot) startScene(S.file.file); else startConvert('local');
 }

@@ -30,8 +30,12 @@ const CHECK_JS = `(async () => {
     const nav = [...document.querySelectorAll('#m0Nav button[data-primary]')];
     log('M0 三入口可见', nav.length === 3 && nav.every(b => vis(b)) && nav.map(b => b.dataset.primary).join(',') === 'web,ai,check', nav.map(b => b.textContent.trim()).join('/'));
     const methods = [...document.querySelectorAll('#m0Methods .m0-method')];
-    log('M0 三种转换方式卡可见', methods.length === 3 && methods.every(vis), methods.map(c => c.dataset.method).join(','));
+    log('M0 三种转换方式标签可见', methods.length === 3 && methods.every(vis) && methods.every(m => m.tagName === 'BUTTON'), methods.map(c => c.dataset.method).join(','));
     log('M0 默认本地转换', !!q('#m0Methods .m0-method.on[data-method="local"]'));
+    const dzBox = q('#m0Dz'); const dzRect = dzBox ? dzBox.getBoundingClientRect() : null;
+    log('M0 大拖入文件框', !!(dzBox && dzRect && dzRect.height >= 220 && dzRect.width >= 700), dzRect ? Math.round(dzRect.width) + 'x' + Math.round(dzRect.height) : '');
+    const note = q('.m0-pickcard #m0ModeNote');
+    log('M0 模式说明在文件框底部', !!(note && vis(note) && (note.textContent || '').trim().length > 0), note ? (note.textContent || '').trim().slice(0, 40) : '');
     log('M0 旧五标签已收拢', !vis(q('#newTabs')));
     const go = document.getElementById('m0Go'); log('M0 开始按钮可见', vis(go));
     const goRow = q('#m0GoRow'); log('M0 按钮行可见', vis(goRow));
