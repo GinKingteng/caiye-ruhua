@@ -270,7 +270,7 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 转换成可编辑的 Axure 原型，文件只在本机处理。</p>
+      <p>拖入本地 HTML 立即进入左右对照：左边原网页马上能看，右边转换成可编辑的 Axure 原型；文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="转换方式">
       <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">本地转换</button>
@@ -805,6 +805,13 @@ async function runNewApi(run, f) {
     run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
     savePending({ cid: run.cid, kind: run.method === 'full' ? 'convert-full' : 'convert-standard', method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
     renderRunPanel();
+    if (run.method === 'local') {
+      // 拖入即见：任务创建后马上进结果工作区的左右对照（左原网页 iframe，右排队/生成中占位），
+      // 转换在后台继续；完成后工作区自己的轮询会把右栏自动换成 Axure 结果。不干等运行面板。
+      try { await refreshTasks(); } catch (e) {}
+      try { await openTask(r.taskId, { fromConvert: true }); } catch (e) {}
+      renderRunPanel();
+    }
     await pollRun(run);
   } catch (e) {
     if (S.running === run) {
@@ -969,7 +976,9 @@ async function openSettings(sec) {
 /* ---------------- 任务打开 / 轮询 ---------------- */
 async function openTask(id, opts = {}) {
   if (!id) return;
-  if (S.running) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
+  // 本地转换拿到 taskId 后会立刻打开它自己的结果工作区：左边原网页马上可预览、右边显示排队/生成中占位，
+  // 后续由工作区轮询自动换成完成的 Axure 对照。只放行这条正在转换的任务；别的任务仍需等它结束。
+  if (S.running && !(opts.fromConvert && S.running.taskId === id)) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
   const my = ++S.curToken;
   captureViewState();
   const taskMeta = S.tasks.find((t) => t.id === id) || null;
@@ -1304,7 +1313,8 @@ function updateBanner() {
   if (active.length) {
     const allQueued = active.every((a) => a.status === 'queued');
     const long = S.poll.since && (Date.now() - S.poll.since > 12000);
-    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「本地转换」先出整页版。' });
+    const anyFull = arts.some((a) => a.method === 'full');
+    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。' + (anyFull ? '如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「本地转换」先出整页版。' : '任务和原网页已保存，转换完成后这里会自动显示 Axure 原型；也可以稍候在左侧任务列表查看。') });
     else notes.push({ kind: 'info', html: '<span class="m0-spin sm"></span> 产物' + (allQueued ? '排队中' : '生成中') + '：' + active.map((a) => esc(artLabel(a) + '（' + artStatusText(a) + '）')).join('、') + '，完成后这里会自动刷新。' });
   }
   const dg = downgradeOf(art);
