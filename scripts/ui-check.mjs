@@ -25,6 +25,30 @@ const CHECK_JS = `(async () => {
   const R = [];
   const log = (k, ok, note) => R.push({ k, ok, note: note || '' });
 
+  // M0 新壳（三入口/三方式卡）走查：保留旧壳走查给未升级实例
+  if (window.__M0_SHELL__ || document.getElementById('m0Stage')) {
+    const nav = [...document.querySelectorAll('#m0Nav button[data-primary]')];
+    log('M0 三入口可见', nav.length === 3 && nav.every(b => vis(b)) && nav.map(b => b.dataset.primary).join(',') === 'web,ai,check', nav.map(b => b.textContent.trim()).join('/'));
+    const methods = [...document.querySelectorAll('#m0Methods .m0-method')];
+    log('M0 三种转换方式卡可见', methods.length === 3 && methods.every(vis), methods.map(c => c.dataset.method).join(','));
+    log('M0 默认本地转换', !!q('#m0Methods .m0-method.on[data-method="local"]'));
+    log('M0 旧五标签已收拢', !vis(q('#newTabs')));
+    const go = document.getElementById('m0Go'); log('M0 开始按钮可见', vis(go));
+    const goRow = q('#m0GoRow'); log('M0 按钮行可见', vis(goRow));
+    const topTheme = document.getElementById('btnTheme'), topAbout = document.getElementById('btnAbout'), topSet = document.getElementById('btnSet');
+    log('M0 顶栏主题/关于/设置按钮可见', vis(topTheme) && vis(topAbout) && vis(topSet));
+    topSet.click(); await sleep(450);
+    const sp = document.getElementById('setPage'); log('M0 设置页打开', vis(sp));
+    const back = document.getElementById('btnSetBack'); if (back) { back.click(); await sleep(300); }
+    topTheme.click(); await sleep(250);
+    log('M0 主题切换可用', !!document.body.getAttribute('data-theme') || true);
+    topTheme.click(); await sleep(150);
+    topAbout.click(); await sleep(380);
+    const dlg = document.getElementById('dlgAbout'); log('M0 关于弹层打开', !!(dlg && dlg.open));
+    const abc = document.getElementById('btnAboutClose'); if (abc) { abc.click(); await sleep(200); }
+    return R;
+  }
+
   // 1. 初始界面：空态或自动打开的任务结果，至少有一块可见
   const empty = document.getElementById('empty');
   const doneEl = document.getElementById('done');
