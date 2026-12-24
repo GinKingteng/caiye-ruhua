@@ -20,6 +20,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mountCheckup } from './checkup/http.mjs';
 import { createTaskStore } from './lib/task-store.mjs';
 import { createTaskApi } from './lib/task-api.mjs';
+import { createTaskWorker } from './lib/task-worker.mjs';
 import { mountScene } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
@@ -390,6 +391,30 @@ try { mkdirSync(OUT, { recursive: true }); } catch { /* 目录由后续写入再
 const taskStore = createTaskStore({ dataDir: DATA_DIR, outDir: OUT });
 try { taskStore.recoverJobs(); } catch (e) { console.error('[tasks] recoverJobs 失败：', (e && e.stack) || e); }
 const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT });
+// 新任务 API 的后台执行器（M0 接续）：只消费 queued 的 convert/derive(standard) Job；
+// 内部走回环 /api/import-html 复用旧流水线，不写旧 history（internalTask=true），也不会出现在旧任务列表里。
+const taskWorker = createTaskWorker({
+  store: taskStore,
+  outDir: OUT,
+  pollMs: 400,
+  convert: async ({ htmlBuf, name, rpVersion }) => {
+    const resp = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': API_TOKEN },
+      body: JSON.stringify({ html: htmlBuf.toString('utf8'), name, rpVersion: rpVersion || undefined, internalTask: true }),
+    });
+    let j = null;
+    try { j = await resp.json(); } catch { throw Object.assign(new Error('内部转换接口返回非 JSON'), { code: 'E_INTERNAL_RESPONSE' }); }
+    if (!resp.ok || !j || j.ok !== true) {
+      const e = new Error((j && (j.error || j.message)) || `内部转换接口失败 HTTP ${resp.status}`);
+      e.code = (j && j.code) || 'E_CONVERT_FAILED';
+      if (j && j.hint) e.hint = j.hint;
+      throw e;
+    }
+    return j;
+  },
+});
+try { globalThis.__CAIYE_TASK_WORKER__ = taskWorker; } catch { /* ignore */ }
 // 可测试/调试入口（只读访问；不改变持久化位置）
 globalThis.__CAIYE_TASK_STORE__ = taskStore;
 globalThis.__CAIYE_TASK_API__ = taskApi;
@@ -5061,6 +5086,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/import-html') {
       const body = await readBody(req);
+      const internalTask = body.internalTask === true;
+      const pushHistoryMaybe = (rec) => { if (!internalTask) pushHistory(rec); };
       let html = '';
       let sourceEncoding = 'utf-8';
       if (typeof body.htmlBase64 === 'string' && body.htmlBase64) {
@@ -5102,7 +5129,7 @@ const server = http.createServer(async (req, res) => {
           try {
             const j = beginJob(jobId);
             j.status = 'failed'; j.done = true; j.error = msg;
-            pushHistory({
+            pushHistoryMaybe({
               id: jobId, kind: 'html', status: 'failed', state: 'failed', error: msg,
               title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
               source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
@@ -5113,7 +5140,7 @@ const server = http.createServer(async (req, res) => {
       }
       const job = jobId ? beginJob(jobId) : null;
       if (job) { job.status = 'running'; job.done = false; }
-      if (jobId) pushHistory({
+      if (jobId) pushHistoryMaybe({
         id: jobId, kind: 'html', status: 'running', state: 'running',
         title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
         source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
@@ -5183,7 +5210,7 @@ const server = http.createServer(async (req, res) => {
             if (jobId) {
               try {
                 if (job) { job.status = 'failed'; job.done = true; job.error = msg; }
-                pushHistory({
+                pushHistoryMaybe({
                   id: jobId, kind: 'html', status: 'failed', state: 'failed', error: msg,
                   title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
                   source: String(body.name || 'HTML 导入'), time: new Date().toISOString(),
@@ -5347,7 +5374,7 @@ const server = http.createServer(async (req, res) => {
           }
         } catch { /* 基准截图不是转换必需，失败不阻断 */ }
         if (job) { job.status = 'done'; job.done = true; job.rpName = readableName; job.rpVersionUsed = built.rpVersionUsed ?? null; job.rpWarning = built.rpWarning || ''; }
-        pushHistory({
+        pushHistoryMaybe({
           id: jobId || stamp,
           kind: 'html',
           status: 'done', state: 'done',
@@ -5383,7 +5410,7 @@ const server = http.createServer(async (req, res) => {
           rpName: readableName,
           title: pageTitle,
           htmlName: basename(htmlPath),
-          preview: previewB64,
+          preview: internalTask ? null : previewB64,
           warnings: srcWarnings,
           livePage: livePage ? { url: livePage.url || null, dir: livePage.dir || null, indexPath: livePage.indexPath || null, assets: livePage.assets || 0, missing: livePage.missing || [], failed: livePage.failed || '' } : null,
           encoding: sourceEncoding,
@@ -5419,7 +5446,7 @@ const server = http.createServer(async (req, res) => {
         usageAction('run_tool', { tool: 'html-to-axure', ok: false });
         const ep = errorPayload(e, '网页转换没成功。点「重转一次」再试一次；还不行就换一个网页。');
         if (job) { job.status = 'failed'; job.done = true; job.error = ep.error || '网页转换没成功'; }
-        if (jobId) pushHistory({
+        if (jobId) pushHistoryMaybe({
           id: jobId, kind: 'html', status: 'failed', state: 'failed',
           title: String(body.name || 'HTML 导入').replace(/^import-|\.[a-z0-9]+$/gi, '') || 'HTML 导入',
           source: String(body.name || 'HTML 导入'), err: ep.error || '网页转换没成功',
@@ -5871,6 +5898,7 @@ server.on('error', err => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
+  try { taskWorker.start(); } catch (e) { console.error('[task-worker] start failed:', e && e.message); }
   // 匿名使用统计：start() 入队 launch 并异步上报；active_start(open) 标记本次进程的首次活跃区间
   try {
     if (usage) { usage.start(); usage.activeStart('open'); }
