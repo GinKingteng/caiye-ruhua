@@ -25,7 +25,7 @@ const CHECK_JS = `(async () => {
   const R = [];
   const log = (k, ok, note) => R.push({ k, ok, note: note || '' });
 
-  // M0 新壳（三入口/三方式卡）走查：保留旧壳走查给未升级实例
+  // M0 新壳（三入口 / 三方式标签）走查：保留旧壳走查给未升级实例
   if (window.__M0_SHELL__ || document.getElementById('m0Stage')) {
     const nav = [...document.querySelectorAll('#m0Nav button[data-primary]')];
     log('M0 三入口可见', nav.length === 3 && nav.every(b => vis(b)) && nav.map(b => b.dataset.primary).join(',') === 'web,ai,check', nav.map(b => b.textContent.trim()).join('/'));
