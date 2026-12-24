@@ -30,6 +30,7 @@ test('共识 v3.1 任务 API：建/查/列/幂等/流转/版本/产物/源/预�
     env: {
       ...process.env, PORT: String(port), PROTO_DATA: dataDir, PROTO_OUT: outDir, PROTO_API_TOKEN: TOKEN,
       PROTO_USAGE_TEST: '1', PROTO_USAGE_ENDPOINT: 'http://127.0.0.1:1/usage',
+      PROTO_DISABLE_TASK_WORKER: '1', // 状态机测试用模拟 worker；真实转换由 task-worker.test.mjs 覆盖
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });

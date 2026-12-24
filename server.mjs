@@ -5898,7 +5898,7 @@ server.on('error', err => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Proto Studio 已启动 → http://127.0.0.1:${PORT}\n`);
-  try { taskWorker.start(); } catch (e) { console.error('[task-worker] start failed:', e && e.message); }
+  try { if (process.env.PROTO_DISABLE_TASK_WORKER !== '1') taskWorker.start(); } catch (e) { console.error('[task-worker] start failed:', e && e.message); }
   // 匿名使用统计：start() 入队 launch 并异步上报；active_start(open) 标记本次进程的首次活跃区间
   try {
     if (usage) { usage.start(); usage.activeStart('open'); }
