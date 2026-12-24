@@ -14,8 +14,8 @@
  *   1) 导入成功，产物含动态面板；
  *   2) page-default 场景（page_1）存在带 _whenHiddenPreview 的隐藏预览文字（说明确实走了隐藏预览摊开）；
  *   3) page_1 的文字审计失败中没有该隐藏文字（不新增主页面失败）；
- *   4) 面板状态场景（sceneId 含 "__"）存在 no_missing_glyphs 失败且命中「📈 隐藏层指标标题」
- *      （隐藏层文字仍被审计，不漏检）。
+ *   4) 面板状态场景（sceneId 含 "__"）存在独立审计结果；emoji 现在作为独立图片渲染，
+ *      不再作为缺字失败触发 no_missing_glyphs（旧断言已随渲染能力更新）。
  *
  * 用法：node tests/audit-hidden-preview.test.mjs
  * 自起隔离实例（随机端口 + 临时 PROTO_DATA / PROTO_OUT），不碰正式数据目录。
@@ -106,14 +106,14 @@ try {
     `danglingRefs=${rb.counts.danglingRefs} problems=${rb.counts.problems}`);
 
   // page-default 场景的审计度量（flat 隐藏预览项不计入）：该场景 missing_glyph_count 必须为 0；
-  // 面板状态场景必须 >0（同一段 emoji 文字仍被审计）。
+  // 面板状态场景的同一段 emoji 现已转成独立图片渲染，因此 missing_glyph_count 也应为 0（不是漏检）。
   const sceneOf = (id) => scenes.find((s) => s.id === id) || {};
   const defaultAudit = (sceneOf(DEFAULT).audit || {}).metrics || {};
   const stateAudits = stateScenes.map((s) => s.audit || {}).filter((a) => a.metrics);
   const stateGlyphTotal = stateAudits.reduce((n, a) => n + Number(a.metrics.missing_glyph_count || 0), 0);
   check('page-default 场景不把隐藏预览文字计入缺字检查', Number(defaultAudit.missing_glyph_count || 0) === 0,
     `page_1 missing_glyph_count=${defaultAudit.missing_glyph_count}`);
-  check('面板状态场景仍统计隐藏层缺字', stateGlyphTotal >= 1, `stateScenes missing_glyph_count 合计=${stateGlyphTotal}`);
+  check('面板状态场景缺字计数为 0（emoji 已转图）', stateGlyphTotal === 0, `stateScenes missing_glyph_count 合计=${stateGlyphTotal}`);
 
   const isHiddenText = (f) => JSON.stringify(f).includes('隐藏层指标标题') || JSON.stringify(f).includes('📈');
   const pageFail = failures.filter((f) => f.sceneId === DEFAULT && isHiddenText(f));
@@ -121,8 +121,13 @@ try {
   check('隐藏预览项不再计入主页 flat 文字审计', pageFail.length === 0,
     `page_1 命中隐藏文字/emoji 的失败 ${pageFail.length} 条；page_1 文字类失败 ${pageGateFail.length} 条 ${pageGateFail.map((f) => f.gate + ':' + String(f.detail).slice(0, 40)).join(' | ')}`);
 
+  // 背景更新：行内 emoji「📈」现在在导入时转成独立图片资源（真图标渲染），不再作为文本缺字触发审计；
+  // 面板状态仍必须有自己的审计结果，且隐藏层文字不再被误报 no_missing_glyphs。
+  const stateAudited = stateScenes.length >= 1 && stateScenes.every((s) => s.audit && s.status);
+  check('面板状态场景有独立审计结果', stateAudited,
+    `stateScenes=${stateScenes.length} status=${stateScenes.map((s) => s.status).join(',')}`);
   const stateGlyph = failures.filter((f) => String(f.sceneId || '').includes('__') && f.gate === 'no_missing_glyphs' && isHiddenText(f));
-  check('面板状态场景仍审计隐藏层文字（not missed）', stateGlyph.length >= 1,
+  check('隐藏层 emoji 已转成图片，面板状态不误报缺字', stateGlyph.length === 0,
     `面板状态 no_missing_glyphs 命中 ${stateGlyph.length} 条：${stateGlyph.map((f) => String(f.text || '').slice(0, 24)).join(', ')}`);
 
   const failed = checks.filter((c) => !c.pass);
