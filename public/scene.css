@@ -106,3 +106,20 @@
   .sc-out .sc-oacts{flex-direction:row;flex-wrap:wrap}
   .sc-out img{width:96px;max-height:72px}
 }
+
+/* 2026-12-24 第二轮：默认全选 / 自动分卷 / AI 并入场景快照 */
+.sc-tools-tip{margin-left:auto;align-self:center;font-size:11.5px;color:var(--muted);line-height:1.5}
+.sc-ai-row .sc-mat-hint{margin-top:0;flex:1 1 240px}
+.sc-goal{border:1px solid var(--line);border-radius:var(--r-md);padding:12px 14px;background:var(--card2)}
+.sc-goal-hd{display:flex;justify-content:space-between;gap:8px 12px;align-items:baseline;flex-wrap:wrap}
+.sc-goal-hd b{font-size:13px;font-weight:650;color:var(--ink)}
+.sc-goal-hd span{font-size:12.5px;color:var(--brand);font-weight:550;line-height:1.55}
+.sc-goal-desc{margin:5px 0 10px;font-size:12px;color:var(--muted);line-height:1.65}
+.sc-opt-mini{padding:8px 10px}
+.sc-reshd{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.sc-oscenes{margin-top:4px;font-size:11.5px;color:var(--ink2);line-height:1.55;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.sc-note{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--muted);line-height:1.65}
+@media (max-width:720px){
+  .sc-tools-tip{margin-left:0;flex:1 1 100%;order:9}
+  .sc-reshd{justify-content:flex-start}
+}

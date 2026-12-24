@@ -697,6 +697,9 @@ html[data-theme="dark"] .task .t-k.ai{background:#2A2440;color:#C3B2FF}
 .ntabs button{height:34px;padding:0 18px;border-radius:999px;font-size:13.5px;color:var(--ink2);font-weight:500;transition:.14s;white-space:nowrap}
 .ntabs button:hover{color:var(--ink)}
 .ntabs button.on{background:var(--card);color:var(--brand);font-weight:650;box-shadow:0 2px 8px rgba(20,30,60,.08)}
+.ntabs .nt-cap{font-size:11px;color:var(--muted);padding:0 4px 0 8px;white-space:nowrap;font-weight:500;letter-spacing:.2px}
+.ntabs .nt-sep{width:1px;height:18px;background:var(--line);margin:0 3px;flex:none}
+@media (max-width:1100px){.ntabs .nt-cap{display:none}}
 #empty{padding:22px 32px 36px}
 #dz{position:relative;overflow:hidden;max-width:920px;border-radius:26px;border:1px solid var(--line);padding:62px 40px 54px;background:linear-gradient(150deg,rgba(255,255,255,.98),rgba(255,255,255,.86));box-shadow:0 22px 64px rgba(40,70,140,.11),inset 0 1px 0 #fff}
 html[data-theme="dark"] #dz{background:linear-gradient(150deg,var(--card),var(--card2));box-shadow:var(--sh-2),inset 0 1px 0 rgba(255,255,255,.04)}
@@ -766,7 +769,7 @@ body.set-open #body{padding:0}
 @media (max-width:900px){#done{padding:10px}#done .ft .fmeta{width:100%;margin-left:0}}
 
 </style>
-<link rel="stylesheet" href="/static/scene.css?v=20261224a">
+<link rel="stylesheet" href="/static/scene.css?v=20261224b">
 </head>
 <body>
 
@@ -823,14 +826,18 @@ body.set-open #body{padding:0}
     </aside>
 
     <main id="main">
-      <!-- 空 -->
-      <div id="newTabs-wrap"><div class="ntabs" id="newTabs">
+      <!-- 空：顶部按三类分组（本地转换 / AI 生成 / 设计检查），沿用单层标签，不增加一层导航 -->
+      <div id="newTabs-wrap"><div class="ntabs" id="newTabs" role="tablist" aria-label="功能分类">
+          <span class="nt-cap">本地转换</span>
           <button data-nt="file" class="on">网页转原型</button>
+          <button data-nt="scene">场景快照</button>
+          <span class="nt-sep" aria-hidden="true"></span>
+          <span class="nt-cap">AI 生成</span>
           <button data-nt="ai">AI 起草</button>
+          <span class="nt-sep" aria-hidden="true"></span>
+          <span class="nt-cap">设计检查</span>
           <button data-nt="checkup">原型体检</button>
           <button data-nt="spec">提炼设计规范</button>
-          <button data-nt="scene">场景快照</button>
-          <button data-nt="aiassist">AI 辅助</button>
                   </div></div>
       <div id="empty">
         <div id="dz">
@@ -966,7 +973,6 @@ body.set-open #body{padding:0}
       </div>
       <div id="checkupView" class="ck-root" hidden></div>
       <div id="sceneView" class="sc-root" hidden></div>
-      <div id="aiAssistView" class="sc-root" hidden></div>
       <!-- 设置：主区域内的独立设置页（不是弹窗，不占顶层 Tab） -->
       <div id="setPage" class="set-page" hidden>
         <div class="set-head">
@@ -1143,6 +1149,6 @@ body.set-open #body{padding:0}
 <script src="/static/app.js?v=20261221a"></script>
 <script src="/static/checkup-zip.js"></script>
 <script src="/static/checkup.js?v=20261219d"></script>
-<script src="/static/scene.js?v=20261224a"></script>
+<script src="/static/scene.js?v=20261224b"></script>
 </body>
 </html>

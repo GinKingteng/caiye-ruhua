@@ -328,14 +328,14 @@ function show(name) {
   const aiP = $('#aiPanel'), doneP = $('#done'), runP = $s('#run'), emptyP = $s('#empty');
   const ntw = $('#newTabs-wrap');
   const ckP = $('#checkupView');
-  const scP = $('#sceneView'), asP = $('#aiAssistView');
+  const scP = $('#sceneView');
   // 顶部模式标签常驻；历史任务/运行中的任务类型已经固定，标签置灰不可切换
   if (ntw) {
     ntw.hidden = false;
     const nt = $('#newTabs');
     if (nt) {
       const locked = !!(CUR || CK_CUR);
-      [...nt.children].forEach(b => {
+      [...nt.querySelectorAll('button[data-nt]')].forEach(b => {
         const active = b.classList.contains('on');
         const dis = locked && !active;
         b.disabled = dis;
@@ -348,8 +348,7 @@ function show(name) {
   }
   if (ckP) ckP.hidden = name !== 'checkup';
   if (scP) scP.hidden = name !== 'scene';
-  if (asP) asP.hidden = name !== 'aiassist';
-  if (name === 'scene' || name === 'aiassist') {
+  if (name === 'scene') {
     if (aiP) aiP.hidden = true;
     if (doneP) doneP.hidden = true;
     if (runP) runP.hidden = true;
@@ -389,7 +388,7 @@ function show(name) {
 
 function syncTabs(kind) {
   const nt = $('#newTabs');
-  if (nt) [...nt.children].forEach(x => x.classList.toggle('on', x.dataset.nt === kind));
+  if (nt) [...nt.querySelectorAll('button[data-nt]')].forEach(x => x.classList.toggle('on', x.dataset.nt === kind));
 }
 
 function closeNewMenu() {
@@ -407,11 +406,12 @@ function setWorkspace(kind) {
     if (_c) _c.click();
     if (SET_OPEN) return false;
   }
-  kind = ['file', 'ai', 'checkup', 'spec', 'scene', 'aiassist'].includes(kind) ? kind : 'file';
+  if (kind === 'aiassist') kind = 'scene'; // 旧版本缓存里的 AI 辅助页已并入场景快照
+  kind = ['file', 'ai', 'checkup', 'spec', 'scene'].includes(kind) ? kind : 'file';
   CK_OPEN_TOKEN++;
   closeNewMenu();
   if (window.SceneUI) { try { window.SceneUI.leave(); } catch (e) {} }
-  if (kind === 'scene' || kind === 'aiassist') {
+  if (kind === 'scene') {
     if (window.CheckupUI) { try { window.CheckupUI.leave(); } catch (e) {} }
     WS = kind; CUR = null; CK_CUR = null;
     try { localStorage.setItem('cyrh.ws.v1', kind); } catch (e) {}
@@ -3680,6 +3680,7 @@ function bind() {
   try { _ckSaved = JSON.parse(localStorage.getItem('cyrh.ckcur.v1') || 'null'); } catch (e) {}
   let _wsSaved = '';
   try { _wsSaved = localStorage.getItem('cyrh.ws.v1') || ''; } catch (e) {}
+  if (_wsSaved === 'aiassist') _wsSaved = 'scene';
   // checkup.js 在本脚本之后加载：要恢复体检/规范视图（含准备页）必须先等 CheckupUI 就绪（SH-164）
   if ((_ckSaved && _ckSaved.id && !window.CheckupUI) || ((_wsSaved === 'checkup' || _wsSaved === 'spec') && !window.CheckupUI)) {
     await new Promise(res => {
@@ -3692,7 +3693,7 @@ function bind() {
       tick();
     });
   }
-  if ((_wsSaved === 'scene' || _wsSaved === 'aiassist') && !window.SceneUI) {
+  if (_wsSaved === 'scene' && !window.SceneUI) {
     await new Promise(res => {
       const t0 = Date.now();
       const tick = () => {
@@ -3706,7 +3707,7 @@ function bind() {
   const _restoreFallback = () => {
     if ((_wsSaved === 'checkup' || _wsSaved === 'spec') && window.CheckupUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
     if (_wsSaved === 'ai') { try { openAiPanel(); return; } catch (e) {} }
-    if ((_wsSaved === 'scene' || _wsSaved === 'aiassist') && window.SceneUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
+    if (_wsSaved === 'scene' && window.SceneUI) { try { setWorkspace(_wsSaved); return; } catch (e) {} }
     if (TASKS.length) {
       let _cur = '';
       try { _cur = localStorage.getItem('cyrh.cur.v1') || ''; } catch (e) {}

@@ -11,8 +11,7 @@ import { importHtmlToRp1Spec } from './vendor/zee-rp/scripts/html-import.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
-const MAX_SELECTED = 20;
-const MAX_SINGLES = 8;
+export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
 
 function decodeHtmlBytes(raw) {
   // 尽量与 server.mjs 的 decodeHtmlBytes 一致：BOM / meta charset / UTF-8 / GB18030 兜底
@@ -278,6 +277,24 @@ function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
   return header + outs.join('\n');
 }
 
+export function planSceneOutputs(baseState, selectedStates, modes, base, perFile = SCENES_PER_RP) {
+  const plans = [];
+  if (modes.includes('whole')) plans.push({ kind: 'whole', label: '整页', states: [baseState], title: `整页-${base}` });
+  if (modes.includes('collection') && selectedStates.length) {
+    const chunks = [];
+    for (let i = 0; i < selectedStates.length; i += perFile) chunks.push(selectedStates.slice(i, i + perFile));
+    if (chunks.length === 1) {
+      plans.push({ kind: 'collection', label: '多页合集', states: [baseState, ...chunks[0]], title: `合集-${base}`, part: 1, parts: 1 });
+    } else {
+      chunks.forEach((ch, idx) => plans.push({
+        kind: 'collection', label: `多页合集 · 第 ${idx + 1}/${chunks.length} 份`,
+        states: [baseState, ...ch], title: `合集${idx + 1}-${base}`, part: idx + 1, parts: chunks.length,
+      }));
+    }
+  }
+  return plans;
+}
+
 export function mountScene(ctx) {
   const {
     send, readBody, JOBS, beginJob, stageOf, jobDetail, throwIfCanceled,
@@ -312,26 +329,11 @@ export function mountScene(ctx) {
     const add = (label, kind, group, steps, sig) => {
       if (seen.has(label)) return;
       seen.add(label);
-      if (raw.length >= 260) return;
       raw.push({ label, kind, group, steps, sig: sig || '' });
     };
     const finalize = () => {
-      // 同类按钮重复十几二十个（例如表格每一行一个「编辑/恢复」）只保留前 3 个代表，避免把候选列表刷满
-      const counts = new Map();
-      for (const x of raw) {
-        if (x.kind === 'tab' || !x.sig || !x.sig.split('|')[1]) continue;
-        counts.set(x.sig, (counts.get(x.sig) || 0) + 1);
-      }
-      const keep = []; const used = new Map(); let collapsed = 0;
-      for (const x of raw) {
-        if (x.kind !== 'tab' && x.sig && (counts.get(x.sig) || 0) > 12) {
-          const n = (used.get(x.sig) || 0) + 1; used.set(x.sig, n);
-          if (n > 3) { collapsed++; continue; }
-        }
-        keep.push(x);
-      }
-      const cands = keep.slice(0, 80).map((x, i) => ({ id: 's' + String(i + 1).padStart(2, '0'), label: x.label, kind: x.kind, group: x.group, steps: x.steps }));
-      return { cands, collapsed, rawCount: raw.length };
+      const cands = raw.map((x, i) => ({ id: 's' + String(i + 1).padStart(2, '0'), label: x.label, kind: x.kind, group: x.group, steps: x.steps }));
+      return { cands, collapsed: 0, rawCount: raw.length };
     };
     try {
       b = await ensureBrowser();
@@ -347,7 +349,7 @@ export function mountScene(ctx) {
       for (const t of tabs) add(t.label, 'tab', '页签（切换后是不同内容）', [{ selector: t.path, label: t.label }], '');
       for (const a of actions) add(a.label, 'action', '页面上的按钮 / 操作', [{ selector: a.path, label: a.label }], a.sig || '');
       // 逐个点开页签，收集切换后才出现的操作
-      for (const t of tabs.slice(0, 6)) {
+      for (const t of tabs) {
         try {
           const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(t.path)},${JSON.stringify(t.label)})`);
           if (r && r.ok) {
@@ -466,14 +468,13 @@ export function mountScene(ctx) {
       try { meta = JSON.parse(readFileSync(metaPath, 'utf8')); } catch {}
       const allCands = Array.isArray(meta.candidates) ? meta.candidates : [];
       const base = cleanBase(body.baseName || meta.title || '页面');
-      let modes = Array.isArray(body.modes) ? body.modes.filter(m => ['whole', 'collection', 'singles'].includes(m)) : [];
-      modes = [...new Set(modes)];
-      if (!modes.length) throw new Error('请至少选择一种输出方式（整页一份 / 多场景合集 / 每场景单独一份）。');
       const selIds = Array.isArray(body.selected) ? [...new Set(body.selected.map(String))] : [];
       const selectedCands = selIds.map(id => allCands.find(c => c.id === id)).filter(Boolean);
-      if (selectedCands.length > MAX_SELECTED) throw new Error(`一次最多勾选 ${MAX_SELECTED} 个场景，先少选一些。`);
-      if (!selIds.length && !modes.includes('whole')) throw new Error('还没有勾选任何场景。先在列表里勾选要生成的交互，或只选「整页一份」。');
-      if (modes.includes('singles') && selectedCands.length > MAX_SINGLES) throw new Error(`「每场景单独一份」最多支持 ${MAX_SINGLES} 个场景（当前勾了 ${selectedCands.length} 个）。请取消它，或减少勾选。`);
+      let modes = Array.isArray(body.modes) ? body.modes.filter(m => ['whole', 'collection'].includes(m)) : [];
+      if (Array.isArray(body.modes) && body.modes.includes('singles') && !modes.includes('collection')) modes.push('collection');
+      modes = [...new Set(modes)];
+      if (!modes.length) modes = [selectedCands.length ? 'collection' : 'whole'];
+      if (!selIds.length && !modes.includes('whole')) throw new Error('还没有勾选任何场景。先在列表里勾选要生成的交互，或只生成整页。');
 
       stageOf(jobId, 'capture');
       jobDetail(jobId, '正在真实浏览器里逐个复现你勾选的场景…');
@@ -484,23 +485,18 @@ export function mountScene(ctx) {
       const cfg = loadConfig();
       const outputs = [];
       j.outputs = outputs;
-      const plans = [];
-      if (modes.includes('whole')) plans.push({ kind: 'whole', label: '整页', states: [baseState], title: `整页-${base}` });
-      if (modes.includes('collection') && selectedStates.length) plans.push({ kind: 'collection', label: '多场景合集', states: [baseState, ...selectedStates], title: `合集-${base}` });
-      if (modes.includes('singles')) {
-        selectedStates.forEach((st, i) => plans.push({ kind: 'single', label: st.label, states: [st], title: `${st.label}-${base}-单独`, index: i + 1 }));
-      }
-      if (!plans.length) throw new Error('当前选择下没有可生成的内容：请勾选场景，或选择「整页一份」。');
+      const plans = planSceneOutputs(baseState, selectedStates, modes, base);
+      if (!plans.length) throw new Error('当前选择下没有可生成的内容：请勾选场景，或勾选“另外再生成一份只含整页的 .rp”。');
       let doneN = 0;
       for (let pi = 0; pi < plans.length; pi++) {
         throwIfCanceled(jobId);
         const plan = plans[pi];
         plan.states.forEach((s, si) => {
-          jobDetail(jobId, `整理第 ${pi + 1}/${plans.length} 份：${plan.kind === 'single' ? plan.label : (s.label)}`);
+          jobDetail(jobId, `整理第 ${pi + 1}/${plans.length} 份：${s.label}`);
         });
         let merged;
         try {
-          merged = mergePagesRp1(plan.states, plan.title, { stripNavAll: plan.kind === 'single' || plan.kind === 'whole' });
+          merged = mergePagesRp1(plan.states, plan.title, { stripNavAll: plan.kind === 'whole' });
         } catch (e) { throw new Error(`整理「${plan.title}」失败：${e.message}`); }
         const specPath = join(dir, `spec-${pi + 1}.rp1`);
         writeFileSync(specPath, merged, 'utf8');
@@ -519,6 +515,9 @@ export function mountScene(ctx) {
           pageCount: plan.states.length,
           kind: plan.kind,
           label: plan.label,
+          part: plan.part || 0,
+          parts: plan.parts || 0,
+          scenarioCount: Math.max(0, plan.states.length - 1),
           states: plan.states.map(s => s.label),
           rpBytes: built.rpBytes || 0,
           rpVersionUsed: built.rpVersionUsed || 11,
@@ -628,7 +627,7 @@ export function mountScene(ctx) {
     const push = (c, reason) => { if (picked.length < 8 && !picked.some(p => p.id === c.id)) picked.push({ id: c.id, reason }); };
     for (const t of tabs.slice(0, 4)) push(t, '页签切换后通常是一块独立内容');
     for (const c of others.slice(0, 8 - picked.length)) push(c, '默认候选：页面上的主要操作');
-    return { summary: `默认规则：先选页签，再选页面上的主要操作（共 ${picked.length} 个）。没有调用模型，可以手动改。`, tip: '如果场景太多，手工取消不需要的，或只选「整页一份 / 多场景合集」。', picked, dropped: 0 };
+    return { summary: `默认规则：先选页签，再选页面上的主要操作（共 ${picked.length} 个）。没有调用模型，可以手动改。`, tip: '如果生成的交互太多，可以在列表里取消勾选不需要的；也可以另外勾选一份只含整页的 .rp。', picked, dropped: 0 };
   }
 
   function progressPayload(jobId, kind) {

@@ -1,5 +1,6 @@
-/* 场景快照 / AI 辅助（本地应用新 tab 的前端）
-   两个独立实例共用同一套交互：A=场景快照（无 AI），B=AI 辅助（用户自配模型，仅从候选里挑场景）。 */
+/* 场景快照（本地应用内新增的标签页）
+   把本地 HTML 的交互逐个拍成 Axure 页；默认全选、不限数量，场景多时由后端自动分卷。
+   AI 只是这个页面里的可选辅助：用用户自己配置的模型从候选里挑一挑，不参与转换。 */
 (function () {
   if (window.SceneUI) return;
   const TOKEN = window.__CAIYE_TOKEN || '';
@@ -19,6 +20,8 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtSize = n => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
   const fmtMs = ms => { ms = Math.max(0, Number(ms) || 0); const s = Math.round(ms / 1000); return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; };
+  // 与后端 scene-snapshot.mjs 的 SCENES_PER_RP 保持一致：每份多页 .rp 放多少场景（另加 1 页初始页）
+  const SCENES_PER_RP = 24;
 
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
@@ -43,7 +46,12 @@
     </section>
 
     <section class="sc-card" data-r="step2" hidden>
-      <div class="sc-card-hd"><b>② 勾选要拍出来的场景</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-card-hd"><b>② 选择要生成的交互场景</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-ai-row">
+        <button class="sc-btn" data-r="aipick" type="button" disabled>让 AI 帮我挑一挑（可选）</button>
+        <span class="sc-mat-hint" data-r="aihint">用「设置」里配置的模型，从候选里推荐值得看的场景；不点也能自己勾选</span>
+        <button class="sc-link" data-r="matToggle" type="button">补充材料…</button>
+      </div>
       <div data-r="aimat" hidden>
         <div class="sc-mat">
           <textarea data-r="matext" placeholder="可选：粘贴需求说明 / 评审意见 / 使用场景文字（纯文本，最多约 12000 字会交给模型；为空也可以）"></textarea>
@@ -54,27 +62,24 @@
           </div>
           <div class="sc-matfiles" data-r="matchips"></div>
         </div>
-        <div class="sc-ai-row">
-          <button class="sc-btn prim" data-r="aipick" type="button" disabled>让 AI 帮我挑选场景</button>
-          <span class="sc-mat-hint" data-r="aihint">用「设置」里配置的模型；只从下方候选里挑，不会生成代码</span>
-        </div>
-        <div class="sc-aibox" data-r="aibox" hidden></div>
       </div>
+      <div class="sc-aibox" data-r="aibox" hidden></div>
       <div class="sc-tools">
+        <button class="sc-mini" data-r="selRec" type="button">全选</button>
         <button class="sc-mini" data-r="selTabs" type="button">只选页签</button>
-        <button class="sc-mini" data-r="selRec" type="button">推荐：页签 + 主要操作</button>
         <button class="sc-mini" data-r="selNone" type="button">清空</button>
+        <span class="sc-tools-tip">已默认全选；想少生成一些，取消勾选即可</span>
       </div>
       <div class="sc-list" data-r="list"></div>
-      <div class="sc-help">每勾一个场景，就会多生成一页（弹窗类会生成一页带遮罩的弹窗）；页签里的操作会归在对应页签下面。最多选 20 个。</div>
+      <div class="sc-help">勾选的每个交互都会变成 Axure 里的一页（弹窗类带遮罩；页签里的操作归在对应页签下）。场景多时会自动分成几份 .rp，每份都带初始页、可单独打开；不限制勾选数量。</div>
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
-      <div class="sc-card-hd"><b>③ 输出方式与生成</b><span>生成后可在这里直接用 Axure 打开，或去文件夹查看</span></div>
-      <div class="sc-opts">
-        <label class="sc-opt"><input type="checkbox" data-r="modeWhole" checked><span><b>整页一份</b><em>只生成初始页面一份 .rp，先把整页完整画出来</em></span></label>
-        <label class="sc-opt"><input type="checkbox" data-r="modeCollection" checked><span><b>多场景合集</b><em>一个 .rp 里包含初始页 + 每个勾选场景，点对应控件可跳到那一页（推荐）</em></span></label>
-        <label class="sc-opt"><input type="checkbox" data-r="modeSingles"><span><b>每场景单独一份</b><em>每个场景各出一个 .rp，最多 8 个场景；单独文件不带场景间跳转</em></span></label>
+      <div class="sc-card-hd"><b>③ 生成原型</b><span>生成后可在这里直接用 Axure 打开，或去文件夹查看</span></div>
+      <div class="sc-goal">
+        <div class="sc-goal-hd"><b>多场景 Axure</b><span data-r="chunkInfo"></span></div>
+        <p class="sc-goal-desc">每个勾选的场景都是 Axure 里的一页，点页面上的控件可跳到对应的页。场景多时自动分成几份 .rp，每份都含初始页、可单独打开。</p>
+        <label class="sc-opt sc-opt-mini"><input type="checkbox" data-r="extraWhole"><span><b>另外再生成一份「只含整页」的 .rp</b><em>1 份 1 页，方便先看整体（不需要可不勾）</em></span></label>
       </div>
       <div class="sc-warn" data-r="warn" hidden></div>
       <div class="sc-go"><button class="sc-primary" data-r="go" type="button" disabled>开始生成</button><span data-r="goHint">先在列表里勾选场景</span></div>
@@ -87,25 +92,22 @@
     </section>
 
     <section class="sc-card" data-r="result" hidden>
-      <div class="sc-card-hd"><b>生成结果</b><span data-r="resMeta"></span></div>
+      <div class="sc-card-hd"><b>生成结果</b><span class="sc-reshd"><span data-r="resMeta"></span><button class="sc-mini" data-r="revealAll" type="button" hidden>打开所在文件夹</button></span></div>
       <div class="sc-outputs" data-r="outputs"></div>
+      <div class="sc-note">说明：这里生成的是可编辑的多页原型（点击跳转到对应状态页，模拟交互）。原网页里需要实时计算、拖拽曲线等「完整交互」后续会作为单独选项提供。</div>
     </section>
   </div></div>`;
 
-  function createApp(kind) {
-    const isAI = kind === 'aiassist';
-    const host = document.getElementById(isAI ? 'aiAssistView' : 'sceneView');
+  function createApp() {
+    const host = document.getElementById('sceneView');
     if (!host) return null;
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    r('title').textContent = isAI ? 'AI 辅助选场景' : '场景快照';
-    r('subtitle').textContent = isAI
-      ? '用你自己配置的模型，从页面候选里帮忙挑选值得看的场景。AI 只“挑”，不写代码、不代替转换；页面依然完全在本地处理。'
-      : '把页面里的页签、弹窗、按钮逐个点开，每个状态拍成一页可编辑的 Axure 原型。纯本地转换，不用 AI，也不改原来的四个标签页。';
-    if (isAI) r('aimat').hidden = false;
+    r('title').textContent = '场景快照';
+    r('subtitle').textContent = '把网页里能点的页签、弹窗、按钮逐个点开，每个交互拍成 Axure 里的一页，多页拼成一份或多份可编辑的 .rp，点控件互相跳转。纯本地转换；需要 AI 帮你挑场景时可选，不配模型也能用。';
 
-    const st = { kind, workId: '', fileName: '', scan: null, selected: new Set(), reasons: {}, aiResult: null, materials: [], scanJob: null, genJob: null, aiJob: null, timer: null, busy: false, running: false, outputs: [] };
+    const st = { workId: '', fileName: '', scan: null, selected: new Set(), reasons: {}, aiResult: null, materials: [], scanJob: null, genJob: null, aiJob: null, timer: null, busy: false, running: false, outputs: [] };
 
     function banner(msg, cls) {
       const b = r('banner');
@@ -157,13 +159,6 @@
       };
       tick();
     }
-    function recommendedSelection(cands) {
-      const sel = [];
-      for (const c of cands) { if (c.kind === 'tab' && sel.length < 4) sel.push(c.id); }
-      for (const c of cands) { if (c.kind !== 'tab' && (c.steps || []).length === 1 && sel.length < 8) sel.push(c.id); }
-      if (!sel.length && cands.length) sel.push(cands[0].id);
-      return sel;
-    }
     function onScanDone(scan) {
       st.scan = scan;
       const cands = scan.candidates || [];
@@ -172,11 +167,7 @@
       r('fstats').textContent = `· ${cands.length} 个可点控件（${cands.filter(c => c.kind === 'tab').length} 个页签）`;
       r('loaded').hidden = false;
       if (!cands.length) { banner('这个页面上没有找到可点击的控件（按钮/页签/可点的链接）。如果页面本身就是静态展示，直接用「网页转原型」即可。', 'warn'); return; }
-      if (!isAI) {
-        st.selected = new Set(recommendedSelection(cands));
-      } else {
-        st.selected = new Set();
-      }
+      st.selected = new Set(cands.map(c => c.id));
       renderAll();
       r('step2').hidden = false; r('step3').hidden = false;
     }
@@ -185,7 +176,7 @@
       if (st.genJob && st.running) { try { post('/api/cancel', { id: st.genJob }); } catch (e) {} }
       st.workId = ''; st.fileName = ''; st.scan = null; st.selected = new Set(); st.reasons = {}; st.aiResult = null; st.materials = []; st.outputs = []; st.genJob = null; st.running = false; st.busy = false;
       r('loaded').hidden = true; r('step2').hidden = true; r('step3').hidden = true; r('step4').hidden = true; r('result').hidden = true; r('scanning').hidden = true;
-      r('aibox').hidden = true; r('matext').value = ''; renderMats();
+      r('aibox').hidden = true; r('matext').value = ''; r('aimat').hidden = true; r('matToggle').textContent = '补充材料…'; r('revealAll').hidden = true; r('extraWhole').checked = false; renderMats();
     }
 
     // ---------- 候选列表 ----------
@@ -215,17 +206,14 @@
       r('list').innerHTML = html;
       r('list').querySelectorAll('input[data-cid]').forEach(cb => {
         cb.addEventListener('change', () => {
-          if (cb.checked) {
-            if (st.selected.size >= 20) { cb.checked = false; banner('一次最多选 20 个场景，先取消一些再勾。', 'warn'); return; }
-            st.selected.add(cb.dataset.cid);
-          } else st.selected.delete(cb.dataset.cid);
+          if (cb.checked) st.selected.add(cb.dataset.cid);
+          else st.selected.delete(cb.dataset.cid);
           updateStep3();
         });
       });
     }
     function renderAIBox() {
       const box = r('aibox');
-      if (!isAI) return;
       if (!st.aiResult) { box.hidden = true; box.innerHTML = ''; return; }
       const a = st.aiResult;
       box.hidden = false;
@@ -237,17 +225,25 @@
     }
     function updateSelCount() {
       const n = st.selected.size;
-      r('selCount').textContent = `已选 ${n} 个场景`;
+      const total = ((st.scan && st.scan.candidates) || []).length;
+      r('selCount').textContent = total ? `已选 ${n} / ${total} 个场景` : `已选 ${n} 个场景`;
     }
     function updateStep3() {
       updateSelCount();
       const n = st.selected.size;
-      const whole = r('modeWhole').checked, coll = r('modeCollection').checked, singles = r('modeSingles').checked;
+      const extraWhole = r('extraWhole').checked;
+      const parts = n ? Math.ceil(n / SCENES_PER_RP) : 0;
+      const ci = r('chunkInfo');
+      if (n) {
+        ci.textContent = parts > 1
+          ? `已选 ${n} 个场景 → 自动分成 ${parts} 份多页 Axure（共 ${n + parts} 页；每份都含初始页）`
+          : `已选 ${n} 个场景 → 1 份多页 Axure（${n + 1} 页）`;
+        if (extraWhole) ci.textContent += '；另加 1 份整页';
+      } else {
+        ci.textContent = extraWhole ? '只生成初始整页（1 份 · 1 页）' : '还没有选场景';
+      }
       const warn = r('warn'); let w = '';
-      if (singles && n > 8) w = `「每场景单独一份」最多支持 8 个场景（当前已选 ${n} 个）。请取消它，或减少勾选。`;
-      if (!whole && !coll && !singles) w = '请至少选择一种输出方式。';
-      if (!n && !whole) w = '还没有勾选任何场景，也没有选「整页一份」。';
-      if (!w && !n && whole) w = '';
+      if (!n && !extraWhole) w = '先在列表里勾选要生成的场景，或勾选下面的“另外再生成一份只含整页的 .rp”。';
       warn.hidden = !w; warn.textContent = w;
       const blocked = !!(w || st.running || st.busy || !st.scan);
       r('go').disabled = blocked;
@@ -255,12 +251,10 @@
       if (st.running) hint.textContent = '正在生成…';
       else if (w) hint.textContent = '';
       else {
-        const parts = [];
-        if (n) parts.push(`已选 ${n} 个场景`);
-        if (coll && n) parts.push('合集 ' + (n + 1) + ' 页');
-        if (whole) parts.push('整页 1 份');
-        if (singles && n) parts.push('单独 ' + n + ' 份');
-        hint.textContent = parts.join(' · ') || '准备生成';
+        const ps = [];
+        if (n) ps.push(`${parts} 份多页（共 ${n + parts} 页）`);
+        if (extraWhole) ps.push('1 份整页');
+        hint.textContent = ps.join(' + ') || '准备生成';
       }
     }
     function renderAll() {
@@ -276,8 +270,13 @@
     });
     r('selRec').addEventListener('click', () => {
       const cands = (st.scan && st.scan.candidates) || [];
-      st.selected = new Set(recommendedSelection(cands));
+      st.selected = new Set(cands.map(c => c.id));
       renderList(); updateStep3();
+    });
+    r('matToggle').addEventListener('click', () => {
+      const box = r('aimat');
+      box.hidden = !box.hidden;
+      r('matToggle').textContent = box.hidden ? '补充材料…' : '收起材料';
     });
     r('selNone').addEventListener('click', () => { st.selected = new Set(); renderList(); updateStep3(); });
 
@@ -301,8 +300,7 @@
       if (!b) return;
       st.materials.splice(Number(b.dataset.rmat), 1); renderMats();
     });
-    if (isAI) {
-      r('aipick').addEventListener('click', async () => {
+    r('aipick').addEventListener('click', async () => {
         if (!st.scan || !st.workId || st.busy || st.running) return;
         const mats = st.materials.slice();
         const ta = r('matext');
@@ -330,7 +328,7 @@
           if (j.state === 'done' && j.aiPick) {
             const a = j.aiPick; st.aiResult = a; st.reasons = {};
             for (const p of (a.picked || [])) if (p && p.id) st.reasons[p.id] = p.reason || '';
-            st.selected = new Set((a.picked || []).map(p => p.id).filter(id => (st.scan.candidates || []).some(c => c.id === id)).slice(0, 20));
+            st.selected = new Set((a.picked || []).map(p => p.id).filter(id => (st.scan.candidates || []).some(c => c.id === id)));
             renderAll();
           } else {
             const box = r('aibox'); box.hidden = false; box.innerHTML = `<div class="sc-warnline">${esc(j.error || 'AI 挑选失败')}</div>`;
@@ -338,15 +336,13 @@
         };
         tick();
       });
-    }
 
     // ---------- 生成 ----------
     r('go').addEventListener('click', async () => {
       if (st.running || st.busy || !st.workId) return;
       const modes = [];
-      if (r('modeWhole').checked) modes.push('whole');
-      if (r('modeCollection').checked) modes.push('collection');
-      if (r('modeSingles').checked) modes.push('singles');
+      if (st.selected.size) modes.push('collection');
+      if (r('extraWhole').checked) modes.push('whole');
       updateStep3();
       if (r('go').disabled) return;
       banner('');
@@ -391,12 +387,20 @@
       if (outs.length) {
         st.outputs = outs;
         r('result').hidden = false;
-        r('resMeta').textContent = (j.state === 'canceled' ? '已取消，已完成 ' : '') + `${outs.length} 份 · 共 ${outs.reduce((a, o) => a + (o.pageCount || 0), 0)} 页`;
+        r('revealAll').hidden = false;
+        const collParts = outs.filter(o => o.kind === 'collection').length;
+        r('resMeta').textContent = (j.state === 'canceled' ? '已取消，已完成 ' : '')
+          + `${outs.length} 份 · 共 ${outs.reduce((a, o) => a + (o.pageCount || 0), 0)} 页`
+          + (collParts > 1 ? `（多页版自动分成 ${collParts} 份）` : '');
         r('outputs').innerHTML = outs.map(o => {
-          const kindLabel = o.kind === 'whole' ? '整页一份' : o.kind === 'collection' ? '多场景合集' : '单场景';
-          const meta = `${o.pageCount} 页 · ${kindLabel} · Axure ${o.rpVersionUsed === 9 ? '9' : (o.rpVersionUsed === 11 ? '11' : '')}${o.rpBytes ? ' · ' + fmtSize(o.rpBytes) : ''}`;
+          const kindLabel = o.kind === 'whole' ? '整页版' : '多页版';
+          const partInfo = (o.kind === 'collection' && o.parts > 1) ? `第 ${o.part} / ${o.parts} 份 · ` : '';
+          const sceneN = o.kind === 'collection' ? Math.max(0, (o.pageCount || 1) - 1) : 0;
+          const meta = `${partInfo}${o.pageCount} 页${o.kind === 'collection' ? `（初始页 + ${sceneN} 个场景）` : ''} · ${kindLabel} · Axure ${o.rpVersionUsed === 9 ? '9' : (o.rpVersionUsed === 11 ? '11' : '')}${o.rpBytes ? ' · ' + fmtSize(o.rpBytes) : ''}`;
           const warn = o.rpWarning ? `<div class="sc-warnline">${esc(o.rpWarning)}</div>` : '';
-          return `<div class="sc-out"><img src="/api/preview?name=${encodeURIComponent(o.previewName)}&t=${Date.now()}" alt="预览" loading="lazy"><div class="sc-oinfo"><div class="sc-oname">${esc(o.rpName)}</div><div class="sc-ometa">${esc(meta)}</div>${warn}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(o.rpName)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(o.rpName)}">在文件夹中显示</button></div></div>`;
+          const names = (o.states || []).slice(1);
+          const scenesLine = names.length ? `<div class="sc-oscenes" title="${esc(names.join('、'))}">含场景：${esc(names.join('、'))}</div>` : '';
+          return `<div class="sc-out"><img src="/api/preview?name=${encodeURIComponent(o.previewName)}&t=${Date.now()}" alt="预览" loading="lazy"><div class="sc-oinfo"><div class="sc-oname">${esc(o.rpName)}</div><div class="sc-ometa">${esc(meta)}</div>${scenesLine}${warn}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(o.rpName)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(o.rpName)}">在文件夹中显示</button></div></div>`;
         }).join('');
         r('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         try { if (window.refreshLive) window.refreshLive(); } catch (e) {}
@@ -405,6 +409,10 @@
       else if (j && j.state === 'canceled') { banner('已取消。前面已经完成的文件仍然保留在结果里。', 'warn'); }
       else if (!outs.length) { banner('没有生成任何文件，请再试一次。', 'bad'); }
     }
+    r('revealAll').addEventListener('click', async () => {
+      const first = st.outputs[0]; if (!first) return;
+      const r2 = await post('/api/reveal', { file: first.rpName }); if (r2 && r2.ok === false) banner(r2.error || '打开文件夹失败', 'bad');
+    });
     r('outputs').addEventListener('click', async e => {
       const op = e.target.closest('button[data-open]');
       if (op) { const r2 = await post('/api/open-rp', { file: op.dataset.open }); if (r2 && r2.ok === false) banner(r2.error || '打开失败', 'bad'); return; }
@@ -427,7 +435,7 @@
       if (!/\.html?$/i.test(f.name || '')) { banner('请拖入 .html 或 .htm 文件。', 'bad'); return; }
       startScan(f);
     });
-    ['modeWhole', 'modeCollection', 'modeSingles'].forEach(n => r(n).addEventListener('change', updateStep3));
+    ['extraWhole'].forEach(n => r(n).addEventListener('change', updateStep3));
 
     // 如果切去别的 tab 再回来，状态都还在（DOM 不销毁）；只要重新关注一下即可
     function enter() { /* no-op */ }
@@ -437,12 +445,11 @@
 
   const apps = {};
   function ensure() {
-    if (!apps.scene) apps.scene = createApp('scene');
-    if (!apps.aiassist) apps.aiassist = createApp('aiassist');
+    if (!apps.scene) apps.scene = createApp();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensure); else ensure();
   window.SceneUI = {
-    enter(kind) { ensure(); const a = apps[kind]; if (a) a.enter(); },
+    enter(kind) { ensure(); const a = apps.scene; if (a) a.enter(); },
     leave() { Object.values(apps).forEach(a => { if (a) a.leave(); }); },
   };
 })();
