@@ -46,6 +46,9 @@ const CHECK_JS = `(async () => {
     topAbout.click(); await sleep(380);
     const dlg = document.getElementById('dlgAbout'); log('M0 关于弹层打开', !!(dlg && dlg.open));
     const abc = document.getElementById('btnAboutClose'); if (abc) { abc.click(); await sleep(200); }
+    const navCheck = document.querySelector('#m0Nav button[data-primary="check"]'); if (navCheck) { navCheck.click(); await sleep(500); }
+    const wsCheck = document.getElementById('wsCheck'); const cv = document.getElementById('checkupView');
+    log('M0 设计检查工作区可见且承载体检验', !!(wsCheck && !wsCheck.hidden && cv && cv.offsetParent !== null));
     return R;
   }
 
