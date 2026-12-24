@@ -280,21 +280,21 @@ function buildFileDom() {
         <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>本机处理，几秒出稿</span></div>
       </div>
       <div class="m0-method" data-method="ai" role="radio" tabindex="0" aria-checked="false">
-        <div class="m0-m-top"><span class="m0-m-no">2</span><span class="m0-m-name">AI 增强转换</span><span class="m0-m-tag mut">语义增强</span></div>
-        <div class="m0-m-desc">先本地转出基线产物，再让你配置的模型提出语义修改建议；逐条同意 / 拒绝后才生成新产物，旧产物保留。</div>
-        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span id="m0AiCardHint">需要先在设置里配置模型</span></div>
+        <div class="m0-m-top"><span class="m0-m-no">2</span><span class="m0-m-name">AI 增强转换</span><span class="m0-m-tag mut">暂未开放</span></div>
+        <div class="m0-m-desc">规划中的能力：先用本地基线产物，再由你配置的模型提出语义修改建议，逐条审阅同意后才生成新产物。当前版本尚未接入，请使用「本地转换」或旧「AI 起草」。</div>
+        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span id="m0AiCardHint">后续版本开放</span></div>
       </div>
       <div class="m0-method" data-method="full" role="radio" tabindex="0" aria-checked="false">
-        <div class="m0-m-top"><span class="m0-m-no">3</span><span class="m0-m-name">完整交互版</span><span class="m0-m-tag mut">完整交互引擎</span></div>
-        <div class="m0-m-desc">调用完整交互引擎，尽量还原点击、输入与跳转。生成时间更长；失败或被降级会明确标出，不会伪造成功。</div>
-        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>适合表单、标签页等有交互的页面</span></div>
+        <div class="m0-m-top"><span class="m0-m-no">3</span><span class="m0-m-name">完整交互版</span><span class="m0-m-tag mut">样例内测 · 暂未开放</span></div>
+        <div class="m0-m-desc">完整交互引擎正在按驭电样例验证（整页快照＋动态面板/热区/变量，见产品讨论交付物）；尚未接入通用上传转换，本入口暂不提交任务。</div>
+        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>当前请用本地转换；样例见产品讨论</span></div>
       </div>
     </div>
     <div class="m0-sec-t"><span>② 选择网页</span><span class="m0-sp"></span><small>.html / .htm · 单个文件不超过 8 MB</small></div>
     <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
       <span class="m0-dz-icon" aria-hidden="true">⇪</span>
       <b>把 HTML 拖到这里，或 <span class="m0-link">选择文件…</span></b>
-      <small>本地转换：选好文件立即开始（勾选场景快照则开始扫描）；AI 增强 / 完整交互版：选好后点下方按钮</small>
+      <small>本地转换：选好文件立即开始（勾选场景快照则开始扫描）；AI 增强 / 完整交互版：暂未开放，不会提交任务</small>
       <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
@@ -622,8 +622,8 @@ function renderGo() {
   const ms = configuredModels();
   let label = '开始转换';
   if (m === 'local') label = S.opt.snapshot ? '开始场景扫描' : '开始本地转换';
-  else if (m === 'ai') label = '开始 AI 增强转换';
-  else label = '开始生成完整交互版';
+  else if (m === 'ai') label = '暂未开放 · 请改用本地转换';
+  else label = '暂未开放 · 请改用本地转换';
   if (running) label = '转换中…';
   else if (m === 'local' && S.opt.snapshot && sceneBusy) label = '场景处理中…';
   go.textContent = label;
@@ -637,8 +637,8 @@ function renderRunHint() {
   if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
   else if (!S.file) t = m === 'local' ? '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。' : '先选择或拖入一个 HTML 文件。';
   else if (m === 'local') t = S.opt.snapshot ? '将扫描这份网页里的多页场景，默认全选，可逐项调整并生成多份 Axure。' : '本地处理，不调用模型、不上传网页；选好文件即开始，也可点左侧按钮。';
-  else if (m === 'ai') t = configuredModels().length ? '先本地生成基线产物，再进入 AI 建议审阅；旧产物始终保留。' : '还没有配置模型：点击按钮会提示并带你去设置。';
-  else t = '将把这份网页提交给本机后端（完整交互引擎）；若引擎未就绪会明确提示。';
+  else if (m === 'ai') t = 'AI 增强转换尚未在本版本接入，不会提交任务；请选「本地转换」。(旧「AI 起草」仍可从顶栏进入)';
+  else t = '完整交互版尚未接入通用上传转换，不会提交任务；请选「本地转换」。';
   hint.textContent = t;
 }
 function renderRunPanel() {
@@ -693,10 +693,10 @@ function pickFile(file) {
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   const m = S.opt.method;
-  if (m === 'ai' && !configuredModels().length) { toast('还没有可用的模型，请先到设置里配置模型', 3200); openSettings('model'); return; }
-  if (!S.file) { if (m === 'local') E('m0FileIn').click(); else toast('先选择或拖入一个 HTML 文件', 3000); return; }
-  if (m === 'local') { if (S.opt.snapshot) startScene(S.file.file); else startConvert('local'); return; }
-  startConvert(m);
+  if (m === 'ai') { toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或旧「AI 起草」', 3600); return; }
+  if (m === 'full') { toast('完整交互版目前是驭电样例内测，尚未接入通用上传转换；请使用「本地转换」', 3600); return; }
+  if (!S.file) { E('m0FileIn').click(); return; }
+  if (S.opt.snapshot) startScene(S.file.file); else startConvert('local');
 }
 function startScene(file) {
   if (S.running) { toast('转换进行中，完成后再扫描场景'); return; }
@@ -1327,7 +1327,7 @@ function updateActions() {
   const canBrowser = !!(ver && ver.source && ver.source.htmlName);
   set('m0OpenBrowser', !canBrowser, canBrowser ? '用默认浏览器打开这个任务的原网页文件' : '没有可打开的原网页文件');
   const legacyArt = !!(art && art.legacy);
-  set('m0EnhBtn', !done || legacyArt, legacyArt ? '旧版产物只读，不能做 AI 增强；请新建任务重新转换' : (!done ? '需要先生成完成的原生产物' : '用配置的模型给这个产物提语义修改建议；旧产物保留'));
+  set('m0EnhBtn', true, 'AI 增强将在后续版本开放；当前产物可本地查看与用 Axure 打开');
   set('m0HomeBtn', !art, '让右侧 Axure 原型回到第 1 页（不动左侧网页）');
   const rn = E('m0HomeBtn'); if (rn) rn.textContent = (curView() && curView().ab) ? '⌂ 回到首页（A|B）' : '⌂ 回到首页';
 }

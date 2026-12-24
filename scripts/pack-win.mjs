@@ -68,7 +68,7 @@ function copyTree(src, dst, filter) {
 // ---------- 1. 服务端 ----------
 // scripts/visual-metrics.py：AI 生成后的视觉对照指标（server.mjs 按 HERE/scripts/ 找它），
 // mac 包整目录 rsync 会自动带上，Windows 白名单漏了它就只能一直「视觉指标没算出来」。
-const SERVER_ITEMS = ['server.mjs', 'platform.mjs', 'rp1parse.mjs', 'i18n-server.mjs', 'usage.mjs', 'public', 'vendor', 'prompt', 'checkup', 'scripts/visual-metrics.py', 'scripts/checkup-image.py', 'scripts/checkup-pdf.py', 'README.md'];
+const SERVER_ITEMS = ['server.mjs', 'platform.mjs', 'rp1parse.mjs', 'i18n-server.mjs', 'usage.mjs', 'public', 'vendor', 'prompt', 'checkup', 'lib', 'scripts/visual-metrics.py', 'scripts/checkup-image.py', 'scripts/checkup-pdf.py', 'README.md'];
 function copyServer() {
   const dst = join(OUT, 'server');
   mkdirSync(dst, { recursive: true });
@@ -185,6 +185,7 @@ function verify() {
   console.log('\n校验：');
   let ok = true;
   ok = must(join(OUT, 'server', 'server.mjs'), '服务端入口') && ok;
+  ok = must(join(OUT, 'server', 'lib', 'task-api.mjs'), '任务API模块') && ok;
   ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'studio', 'cdp.mjs'), 'CDP 模块') && ok;
   ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'scripts', 'proto.py'), 'Python 转换脚本') && ok;
   ok = must(join(OUT, 'server', 'vendor', 'zee-rp', 'scripts', 'native-table.mjs'), '原生表格模块') && ok;
