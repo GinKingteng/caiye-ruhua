@@ -724,14 +724,14 @@ async function startConvert(method) {
   const jobId = 'm0h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: taskNameOf(f.name), rpVersion: rpV, legacyStage: '' };
   // pendingJob 状态机：提交前先落 localStorage；刷新后按 jobId 继续查进度，不重复提交
-  savePending({ cid, kind: method === 'full' ? 'convert-full' : 'local-legacy', method, jobId: method === 'full' ? '' : jobId, taskId: null, name: f.name, startedAt: run.t0 });
-  if (method === 'full') { runNewApi(run, f); return; }
-  runLegacyLocal(run, f);
+  savePending({ cid, kind: method === 'full' ? 'convert-full' : 'convert-standard', method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
+  runNewApi(run, f);
 }
 
-/* 本地转换 / AI 增强的基线产物：走后端已验证的旧流水线 POST /api/import-html（JSON：htmlBase64/name/jobId/rpVersion）。
- * 该接口同步返回 rpName 等结果；过程中用 GET /api/progress?id= 显示阶段；完成后在统一任务视图 GET /api/tasks 里按
- * legacy.legacyId === jobId 找到对应任务再 openTask（后端把 history 适配为只读 legacy 任务）。不依赖尚未接线的 worker。 */
+/* 旧版本地转换：旧版前端页面刷新时 localStorage 里可能还留着 kind=local-legacy 的 pending（jobId）。
+ * 这里只用于续查那一次旧流水线转换：POST /api/import-html（JSON：htmlBase64/name/jobId/rpVersion）已同步返回 rpName 等结果，
+ * 过程中用 GET /api/progress?id= 显示阶段；完成后在统一任务视图 GET /api/tasks 里按 legacy.legacyId === jobId 找到对应任务再 openTask。
+ * 新的本地转换已走新任务 API（POST /api/tasks/convert method=standard），由后台 worker 执行并回写新任务产物。 */
 async function runLegacyLocal(run, f) {
   S.running = run; S.lastRun = null;
   renderGo(); renderRunPanel();
@@ -804,10 +804,11 @@ async function runNewApi(run, f) {
     const htmlBase64 = await fileToBase64(f.file);
     if (S.running !== run) return;
     run.phase = 'submitting'; renderRunPanel();
-    const r = await api('/api/tasks/convert', { method: 'POST', body: { clientRequestId: run.cid, htmlBase64, method: 'full', rpVersionRequested: run.rpVersion, name: run.name } });
+    const bodyMethod = run.method === 'full' ? 'full' : 'standard';
+    const r = await api('/api/tasks/convert', { method: 'POST', body: { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name } });
     if (S.running !== run) return;
     run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
-    savePending({ cid: run.cid, kind: 'convert-full', method: 'full', taskId: r.taskId, name: f.name, startedAt: run.t0 });
+    savePending({ cid: run.cid, kind: run.method === 'full' ? 'convert-full' : 'convert-standard', method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
     renderRunPanel();
     await pollRun(run);
   } catch (e) {
