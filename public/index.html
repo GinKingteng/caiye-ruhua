@@ -770,6 +770,7 @@ body.set-open #body{padding:0}
 
 </style>
 <link rel="stylesheet" href="/static/scene.css?v=20261224b">
+<link rel="stylesheet" href="/static/m0.css?v=20261225a">
 </head>
 <body>
 
@@ -790,12 +791,11 @@ body.set-open #body{padding:0}
       </svg>
       <b>裁页入画</b>
     </div>
-    <div class="newacts">
-      <button id="btnNewTask" class="act pri">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
-        新建
-      </button>
-    </div>
+    <nav id="m0Nav" class="m0-nav" role="tablist" aria-label="一级导航">
+      <button type="button" data-primary="web" class="on" role="tab" aria-selected="true">HTML 转原型</button>
+      <button type="button" data-primary="ai" role="tab" aria-selected="false">AI 生成原型</button>
+      <button type="button" data-primary="check" role="tab" aria-selected="false">设计检查</button>
+    </nav>
     <div class="spacer"></div>
     <div id="live"><i id="dot"></i><span id="liveText">连接中</span></div>
     <button class="iconbtn" id="btnTheme" title="切换深浅色">
@@ -820,25 +820,18 @@ body.set-open #body{padding:0}
   <div id="body">
     <aside id="side">
       <div class="side-hd"><b>任务</b><span class="cnt" id="taskCnt">0</span><button id="btnFold" title="收起 / 展开（⌘\）">‹</button></div>
-      <input id="taskQ" class="tq" placeholder="搜索任务" spellcheck="false">
+      <button id="m0NewTask" class="m0-newtask" type="button" title="新建任务（回到当前入口的新建页）">＋ 新建任务</button>
+      <input id="taskQ" class="tq" placeholder="搜索任务" spellcheck="false" autocomplete="off">
       <div id="taskFilters" class="tf"></div>
       <div id="taskList"></div>
     </aside>
 
     <main id="main">
-      <!-- 空：顶部按三类分组（本地转换 / AI 生成 / 设计检查），沿用单层标签，不增加一层导航 -->
-      <div id="newTabs-wrap"><div class="ntabs" id="newTabs" role="tablist" aria-label="功能分类">
-          <span class="nt-cap">本地转换</span>
-          <button data-nt="file" class="on">网页转原型</button>
-          <button data-nt="scene">场景快照</button>
-          <span class="nt-sep" aria-hidden="true"></span>
-          <span class="nt-cap">AI 生成</span>
-          <button data-nt="ai">AI 起草</button>
-          <span class="nt-sep" aria-hidden="true"></span>
-          <span class="nt-cap">设计检查</span>
-          <button data-nt="checkup">原型体检</button>
-          <button data-nt="spec">提炼设计规范</button>
-                  </div></div>
+      <!-- M0：一级导航 3 入口对应的工作区（HTML 转原型 / AI 生成原型 / 设计检查）+ 结果工作区 -->
+      <section id="wsFile" class="m0-ws" hidden aria-label="HTML 转原型"></section>
+      <section id="wsAi" class="m0-ws" hidden aria-label="AI 生成原型"></section>
+      <section id="wsCheck" class="m0-ws" hidden aria-label="设计检查"></section>
+      <section id="wsResult" class="m0-ws m0-result" hidden aria-label="结果工作区"></section>
       <div id="empty">
         <div id="dz">
           <svg class="ic" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4">
@@ -1146,9 +1139,12 @@ body.set-open #body{padding:0}
 <div id="toast"></div>
 <input type="file" id="fileIn" accept=".html,.htm" hidden>
 
+<div id="newTabs" hidden></div>
+<script>window.__M0_SHELL__ = true;</script>
 <script src="/static/app.js?v=20261221a"></script>
 <script src="/static/checkup-zip.js"></script>
 <script src="/static/checkup.js?v=20261219d"></script>
 <script src="/static/scene.js?v=20261224b"></script>
+<script type="module" src="/static/m0.js?v=20261225a"></script>
 </body>
 </html>

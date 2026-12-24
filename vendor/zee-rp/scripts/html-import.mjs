@@ -989,13 +989,17 @@ async function extractInBrowserDom() {
       }
       if (!text && !emojiPieces.length) return null;
       const availRight = rect.width > 0 ? Math.min(rect.right, Math.max(...rects.map(b => b.right))) : rect.right;
+      // 单行裸文字同样按字号留余量：DOM 量宽偏窄，服务端回退字体会更宽（图例「新能源/储能」等）。
+      // 多行文字沿用容器右缘宽度，避免加宽破坏既有折行。
+      const singleLine = (maxB - minT) <= fontSize * 1.6;
+      const ownWidthPad = singleLine ? Math.ceil(fontSize * 0.6) : 0;
       return {
         kind: 'label',
         text,
         ...(emojiPieces.length ? { emojiPieces } : {}),
         x: Math.round(textLeft + sx - absX),
         y: Math.round(minT + sy - absY),
-        w: Math.max(8, Math.round(availRight - textLeft)),
+        w: Math.max(8, Math.round(availRight - textLeft) + ownWidthPad),
         h: Math.max(8, Math.round(maxB - minT)),
         color: toHex(cs.color) || '#000000',
         fontSize,
@@ -1956,6 +1960,31 @@ async function extractInBrowserDom() {
         return { ...base, kind: 'image', dataUrl, alt: el.alt || '', ...(imgFit ? { fit: imgFit } : {}) };
       }
       if (tag === 'SVG') {
+        // SVG 里的 <text> 是绝对定位的浮动标注：原页同一行两个线路标签可能本身就贴在一起/重叠，
+        // 转换后按同一行、水平重叠最小位移右移后者，避免预览与 Axure 里两行字叠在一起。
+        const deoverlapSvgLabels = (nodes, gap = 2) => {
+          if (!Array.isArray(nodes) || nodes.length < 2) return nodes;
+          for (let pass = 0; pass < 6; pass++) {
+            let moved = false;
+            const order = nodes.map((_, i) => i).sort((ia, ib) => (nodes[ia].absX ?? nodes[ia].x ?? 0) - (nodes[ib].absX ?? nodes[ib].x ?? 0));
+            for (let ai = 0; ai < order.length; ai++) {
+              for (let bi = ai + 1; bi < order.length; bi++) {
+                const a = nodes[order[ai]], b = nodes[order[bi]];
+                if (!a || !b) continue;
+                const oy = Math.min((a.absY ?? 0) + a.h, (b.absY ?? 0) + b.h) - Math.max(a.absY ?? 0, b.absY ?? 0);
+                if (oy <= 0) continue;
+                const ox = Math.min((a.absX ?? 0) + a.w, (b.absX ?? 0) + b.w) - Math.max(a.absX ?? 0, b.absX ?? 0);
+                if (ox <= 0) continue;
+                const dx = ox + gap;
+                b.absX = Math.round(((b.absX ?? 0) + dx) * 2) / 2;
+                if (typeof b.x === 'number') b.x = Math.round((b.x + dx) * 2) / 2;
+                moved = true;
+              }
+            }
+            if (!moved) break;
+          }
+          return nodes;
+        };
         // 默认只直通图表级 SVG（尺寸门槛在 svgToPaths 里）；图标要显式开 ICON_VECTOR 才转路径
         // R2v：stroke-dasharray 不再让整张图退回位图 —— 虚线元素在 Node 侧按真实长度切成
         // 实心短段再轮廓化（见 vector-paths.mjs 的 outlineStrokeSubpaths），
@@ -1988,14 +2017,15 @@ async function extractInBrowserDom() {
                 domId: null, nav: null, tag: 'SPAN', kind: 'label',
                 absX: snapHalf(tb.left + sx), absY: snapHalf(tb.top + sy),
                 x: tb.left - rect.left, y: tb.top - rect.top,
-                // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽，补 0.3em 防止文字被裁切
-                w: Math.ceil(tb.width) + Math.ceil(tf0 * 0.3), h: Math.ceil(tb.height),
+                // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽；服务端回退字体
+                // 下 10px 标签可宽约 1.5em，留足余量避免转换后右缘裁切。
+                w: Math.ceil(tb.width) + Math.ceil(tf0 * 1.5), h: Math.ceil(tb.height),
                 text: txt, color: toHex(tcs.fill || t.getAttribute('fill') || 'rgb(17,24,39)'),
                 fontSize: tf0,
                 fontWeight: parseInt(tcs.fontWeight, 10) || 400, textPaddingX: 0,
               });
             }
-            return tNodes.length ? [...gNodes, ...tNodes] : gNodes;
+            return tNodes.length ? [...gNodes, ...deoverlapSvgLabels(tNodes)] : gNodes;
           }
           const { icon: _icon, groups: _groups, ...vecFields } = vec;
           const vecNode = { ...base, kind: 'vector', ...vecFields };
@@ -2014,8 +2044,9 @@ async function extractInBrowserDom() {
               domId: null, nav: null, tag: 'SPAN', kind: 'label',
               absX: snapHalf(tb.left + sx), absY: snapHalf(tb.top + sy),
               x: tb.left - rect.left, y: tb.top - rect.top,
-              // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽，补 0.3em 防止文字被裁切
-              w: Math.ceil(tb.width) + Math.ceil(tf1 * 0.3), h: Math.ceil(tb.height),
+              // SVG <text> 的 getBoundingClientRect 往往小于实际墨迹宽；服务端回退字体
+              // 下 10px 标签可宽约 1.5em，留足余量避免转换后右缘裁切。
+              w: Math.ceil(tb.width) + Math.ceil(tf1 * 1.5), h: Math.ceil(tb.height),
               text: txt,
               color: tfill,
               fontSize: tf1,
@@ -2023,7 +2054,7 @@ async function extractInBrowserDom() {
               textPaddingX: 0,
             });
           }
-          return tNodes.length ? [vecNode, ...tNodes] : vecNode;
+          return tNodes.length ? [vecNode, ...deoverlapSvgLabels(tNodes)] : vecNode;
         }
         const dataUrl = await svgToDataUrl(el);
         return { ...base, kind: 'image', dataUrl, isSvg: true };
@@ -2183,6 +2214,10 @@ async function extractInBrowserDom() {
             }
           } catch (e) { /* fall through to text button */ }
         }
+        // 卡片式按钮（多行结构：名称 + 图标 + 图例…）：labelText 会把整块文字拼成一行，
+        // 超过按钮宽度压到相邻卡片；让给通用容器分支按子元素位置逐个提取。
+        const layoutButton = lt.rows > 1 && el.children.length > 1;
+        if (!layoutButton) {
         const txt = lt.text.replace(/\n+/g, ' ').slice(0, 120);
         // 完全透明的“按钮”（典型是深色侧边栏里的菜单项）转成文字，否则会渲染成白底块盖住背景
         const bareBtn = !fill && !borders.stroke && !(cs.backgroundImage && cs.backgroundImage !== 'none') && !shadow;
@@ -2213,6 +2248,7 @@ async function extractInBrowserDom() {
             ...(el.disabled ? { disabled: true } : {}),
           };
         }
+        } // !layoutButton
       }
 
       // label 包着隐藏的原生 checkbox/radio（视觉由 CSS 画）：转成原生控件，别当纯文本
@@ -2423,6 +2459,37 @@ async function extractInBrowserDom() {
               }
             } catch {}
           }
+          // emoji 被栅格化成独立小图后，文字标签必须从「第一个非 emoji 字符」起排，
+          // 否则标签仍从容器左缘开始画，开头几个字会被同位置的 emoji 图盖住
+          // （如 About 里「⭐ 128 stars」的星标盖住「12」）。
+          let firstTextLeft = null;
+          if (emojiPieces.length) {
+            try {
+              const tw3 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+              let tn3;
+              outerWalk: while ((tn3 = tw3.nextNode())) {
+                const val = tn3.nodeValue || '';
+                let segs = [];
+                try {
+                  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+                    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                    segs = [...seg.segment(val)].map(x => ({ s: x.segment, i: x.index }));
+                  }
+                } catch {}
+                if (!segs.length) {
+                  let i = 0;
+                  for (const g of val) { segs.push({ s: g, i }); i += g.length; }
+                }
+                for (const sg of segs) {
+                  if (!sg.s.trim() || EMOJI_TEST.test(sg.s)) continue;
+                  const r3 = document.createRange();
+                  r3.setStart(tn3, sg.i); r3.setEnd(tn3, sg.i + sg.s.length);
+                  const pr3 = r3.getBoundingClientRect();
+                  if (pr3.width > 0.5) { firstTextLeft = snapHalf(pr3.left + sx); break outerWalk; }
+                }
+              }
+            } catch {}
+          }
           const cleanTxt = STRIP_EMOJI && emojiPieces.length ? String(txt).replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : txt;
           const range = document.createRange();
           range.selectNodeContents(el);
@@ -2462,7 +2529,12 @@ async function extractInBrowserDom() {
             // 并进相邻文本、跟着正文一起排，位置才不会错开。
             if (STRIP_EMOJI && isIconOnly(span.text)) {
               pendingSpace = '';
-              if (spans.length) spans[spans.length - 1] = { ...spans[spans.length - 1], text: spans[spans.length - 1].text + span.text.trim() };
+              const prevSpan = spans[spans.length - 1];
+              // 只有与前一 run 同样式（同字号/字重/颜色）的图标片段才能并进去；
+              // 像 "97.3<span style=font-size:15px>%</span>" 里的大号 "%" 是正文的一部分，
+              // 并进前一段会丢掉自己的字号，整串按 34px 量宽就会把盒子撑爆/裁切。
+              const sameStyle = prevSpan && prevSpan.fontSize === span.fontSize && prevSpan.fontWeight === span.fontWeight && prevSpan.color === span.color;
+              if (sameStyle) spans[spans.length - 1] = { ...prevSpan, text: prevSpan.text + span.text.trim() };
               else spans.push({ ...span, text: span.text.trim() });
               continue;
             }
@@ -2478,12 +2550,15 @@ async function extractInBrowserDom() {
           // 剥过 emoji 的块按「视觉行数」定段落，别再被 emoji 撑高的行框骗成 paragraph
           // flex 容器里 range 的 ink 高度等于整行框（容易被图标撑高），只有视觉多行才算段落
           const isFlexLike = /flex|grid/.test(cs.display || '');
-          const isPara = lt.rows > 1 || (!isFlexLike && ink.height > largestFont * 1.65);
+          // SVG <text> 不会像 HTML 段落那样折行，不能套用「多行段落」判据，否则会跳过宽度余量；
+          // 否则短标签（如坐标轴 10px 的「短路电流 (kA)」）会被按 DOM 原始窄宽输出而裁切。
+          const isPara = !(el.ownerSVGElement || (el.closest && el.closest('svg'))) && (lt.rows > 1 || (!isFlexLike && ink.height > largestFont * 1.65));
           const distinct = new Set(spans.map(({ fontSize, fontWeight, color }) => [fontSize, fontWeight, color].join('/')));
-          // SVG <text> 的 getBoundingClientRect/Range 宽度可能小于字体实际墨迹（例如 20px 粗体 100%），
-          // 给它留出 0.3em 余量，避免审计判定文字裁切。
-          const svgTextPad = el.ownerSVGElement ? Math.ceil(fontSize * 0.3) : 0;
-          const extraW = !isPara ? Math.max(w + svgTextPad, Math.ceil(ink.width + padL + padR + 2 + svgTextPad)) : w;
+          // DOM/Range 量出的文字宽度是 Chrome 字体回退下的结果，服务端渲染（Axure/预览）用的
+          // 回退字体会更宽：SVG <text> 尤其明显（10px 标签可宽约 1.2em），HTML 标签也会宽
+          // 约 0.4~0.6em。按字号留出余量，否则转换后文字墨迹超出声明盒子会在右缘被裁。
+          const textWidthPad = el.ownerSVGElement ? Math.ceil(fontSize * 1.5) : Math.ceil(fontSize * 0.6);
+          const extraW = !isPara ? Math.max(w + textWidthPad, Math.ceil(ink.width + padL + padR + 2 + textWidthPad)) : w;
           const parentRect = el.parentElement?.getBoundingClientRect?.();
           const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24);
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
@@ -2517,6 +2592,11 @@ async function extractInBrowserDom() {
             }
             // 去掉子标签继承的盒子样式，背景/描边留给外层 box，避免叠两层
             const { fill: _f, stroke: _s, strokeWidth: _sw, borderSides: _bs, shadow: _sh, shadows: _shs, gradient: _g, radius: _r, opacity: _op, domId: _d, nav: _n, ...labelBare } = labelNode;
+            if (firstTextLeft != null && firstTextLeft > labelBare.absX + 0.5) {
+              const _shift = firstTextLeft - labelBare.absX;
+              labelBare.absX = firstTextLeft;
+              labelBare.w = Math.max(1, labelBare.w - _shift);
+            }
             return {
               ...base,
               kind: 'box',

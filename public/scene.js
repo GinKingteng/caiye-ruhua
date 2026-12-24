@@ -440,7 +440,7 @@
     // 如果切去别的 tab 再回来，状态都还在（DOM 不销毁）；只要重新关注一下即可
     function enter() { /* no-op */ }
     function leave() { /* 不主动取消任务；轮询继续在后台完成，回到本 tab 即可看到结果 */ }
-    return { enter, leave };
+    return { enter, leave, scanFile: startScan, getBusy: () => !!st.busy || !!st.running };
   }
 
   const apps = {};
@@ -451,5 +451,8 @@
   window.SceneUI = {
     enter(kind) { ensure(); const a = apps.scene; if (a) a.enter(); },
     leave() { Object.values(apps).forEach(a => { if (a) a.leave(); }); },
+    // M0：HTML 转原型页勾选「场景快照（过渡版）」后，把同一个拖入/选择的文件直接交给场景扫描（复用本页 ①②③ 流程）
+    scanFile(file) { ensure(); const a = apps.scene; if (!a) return; try { a.enter(); a.scanFile(file); } catch (e) {} },
+    isBusy() { const a = apps.scene; return !!(a && a.getBusy && a.getBusy()); },
   };
 })();

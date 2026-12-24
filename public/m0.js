@@ -1,0 +1,1914 @@
+/* 裁页入画 · M0 前端壳
+ * 一级导航：HTML 转原型 / AI 生成原型 / 设计检查；结果工作区（对照 / 网页 / 结果图）。
+ * 复用纯模块：lib/router.mjs、lib/keepalive.mjs、lib/view-store.mjs、lib/reset-policy.mjs。
+ * 旧 app.js 的 boot() 在 window.__M0_SHELL__ 为真时直接返回，只保留其 bind()/initUsageLifecycle() 与设置/检查/场景子模块。
+ */
+/* 纯模块来自 public/lib/*.mjs（唯一源码）。
+ * 本地 server.mjs 的 /static 目前把 .mjs 按 application/octet-stream 返回，浏览器会以 MIME 不对拒绝直接 import；
+ * 因此取同一份源码用 text/javascript 的 Blob URL 动态导入（不复制、不改写模块）。 */
+async function loadLib(name) {
+  const url = '/static/lib/' + name + '.mjs';
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error('无法加载纯模块 ' + url + '（HTTP ' + r.status + '）');
+  const code = await r.text();
+  // 始终走 text/javascript Blob：与 server.mjs 当前对 .mjs 的 MIME 处理无关，也不产生控制台报错
+  const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  return await import(blobUrl);
+}
+const { createRouter, PRIMARY_IDS, CHECK_PANELS, VIEW_KINDS } = await loadLib('router');
+const { createStagePool } = await loadLib('keepalive');
+const {
+  VIEW_STORE_KEY, MAX_ARTIFACTS_PER_TASK, pagesOf, pageCountOf, validateMemory,
+  resolveLanding, homeMemory, setArtifactMemory,
+} = await loadLib('view-store');
+const {
+  DEFAULT_RESET_STATE, RESET_RELOAD_TIMEOUT_MS, requestReset, confirmReset, cancelReset,
+  resetFailed, retryReset, dismissResetError, resetSucceeded, exitFullscreen, setLink,
+  setViewContext, markInteracted,
+} = await loadLib('reset-policy');
+
+const TOKEN = (typeof window.__CAIYE_TOKEN === 'string' && window.__CAIYE_TOKEN) || '';
+const MAX_HTML_BYTES = 8 * 1024 * 1024;
+const LS_ROUTE = 'cyrh.m0.route.v1';
+const LS_VIEWS = 'cyrh.m0.views.v1';
+const LS_PENDING = 'cyrh.m0.pending.v1';
+const LS_LINK = 'cyrh.m0.resetLink.v1';
+const LS_ZOOM = 'cyrh.m0.zoom.v1';
+
+const E = (id) => document.getElementById(id);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function fmtBytes(n) { n = Number(n) || 0; if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(2) + ' MB'; }
+function fmtTime(d) { const dt = d instanceof Date ? d : new Date(d); if (isNaN(dt)) return ''; const n = new Date(); const p = (x) => String(x).padStart(2, '0'); return (dt.getFullYear() === n.getFullYear() ? '' : dt.getFullYear() + '-') + (dt.getMonth() + 1) + '-' + dt.getDate() + ' ' + p(dt.getHours()) + ':' + p(dt.getMinutes()); }
+function lsGet(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+
+/* ---------------- 状态 ---------------- */
+const router = createRouter();
+const S = {
+  router,
+  tasks: [], tasksLoaded: false, tasksError: null, filter: 'all', q: '',
+  cur: null, curLoading: false, curToken: 0, curError: null, curSig: '',
+  views: lsGet(LS_VIEWS, {}) || {},
+  memStore: lsGet(VIEW_STORE_KEY, {}) || {},
+  pending: lsGet(LS_PENDING, null),
+  pool: createStagePool({ maxTasks: 3, maxSourceBytes: 40 * 1024 * 1024 }),
+  slots: new Map(),
+  shots: new Map(), shotTick: 0,
+  file: null,
+  opt: { method: 'local', rpVersion: 11, snapshot: false, modelId: '' },
+  running: null, lastRun: null, aiClock: 0,
+  full: false, rst: { ...DEFAULT_RESET_STATE, link: lsGet(LS_LINK, 'on') === 'off' ? 'off' : 'on' },
+  resetAt: null, resetTimer: 0,
+  zoomByTask: lsGet(LS_ZOOM, {}) || {},
+  interactedTasks: new Set(),
+  leaveCheck: false,
+  enh: null, enhNote: null, bannerNote: null,
+  poll: { timer: 0, taskId: null, since: 0 },
+};
+let CFG_LAST = {};
+if (S.pending && S.pending.link) { /* noop */ }
+
+function getCfg() { try { return (typeof CFG !== 'undefined' && CFG) || CFG_LAST; } catch (e) { return CFG_LAST; } }
+async function refreshConfig() { try { const c = await api('/api/config'); CFG_LAST = c || {}; try { CFG = CFG_LAST; } catch (e) {} return CFG_LAST; } catch (e) { return getCfg(); } }
+function configuredModels() { const ms = getCfg().models; return (Array.isArray(ms) ? ms : []).filter((m) => m && m.hasKey && m.id); }
+function activeModel() { const c = getCfg(); const ms = configuredModels(); return ms.find((m) => m.id === c.activeModelId) || ms[0] || null; }
+
+/* ---------------- 网络 ---------------- */
+function mkErr(payload, status) {
+  const e = new Error((payload && (payload.error || payload.message)) || ('HTTP ' + (status || '?')));
+  if (payload && typeof payload === 'object') { e.code = payload.code; e.hint = payload.hint; e.payload = payload; }
+  e.status = status;
+  return e;
+}
+async function api(path, opt = {}) {
+  const { method = 'GET', body, signal } = opt;
+  const headers = {};
+  if (TOKEN) headers['X-Caiye-Token'] = TOKEN;
+  const init = { method, headers, credentials: 'same-origin', cache: 'no-store' };
+  if (signal) init.signal = signal;
+  if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  const res = await fetch(path, init);
+  const ct = res.headers.get('content-type') || '';
+  let data = null;
+  try { data = ct.includes('json') ? await res.json() : await res.text(); } catch (e) {}
+  if (!res.ok || (data && typeof data === 'object' && data.ok === false)) throw mkErr(typeof data === 'object' && data ? data : { error: String(data || '') }, res.status);
+  return data;
+}
+function friendly(e) {
+  if (!e) return '未知错误';
+  let m = e.message || String(e);
+  if (e.hint && !m.includes(e.hint)) m += '（' + e.hint + '）';
+  if (e.code && !m.includes(e.code)) m += ' [' + e.code + ']';
+  return m;
+}
+let toastTimer = 0;
+function toast(msg, ms = 2600) {
+  let t = E('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), ms);
+}
+
+/* ---------------- 任务视图辅助 ---------------- */
+function curTask() { return S.cur && S.cur.task ? S.cur.task : null; }
+function curView() { const t = curTask(); if (!t) return null; if (!S.views[t.id]) S.views[t.id] = { view: 'cmp', page: 1 }; return S.views[t.id]; }
+function versionsOfCur() { return (S.cur && S.cur.versions) || []; }
+function curVersion() {
+  const d = S.cur; if (!d) return null;
+  const vs = d.versions || []; if (!vs.length) return null;
+  const task = d.task || {}; const v = S.views[task.id] || {};
+  const want = v.versionId || task.viewedVersionId || task.currentVersionId;
+  let ver = vs.find((x) => x.id === want);
+  if (!ver) ver = vs.find((x) => x.id === task.currentVersionId) || vs.slice().sort((a, b) => (a.n || 0) - (b.n || 0)).pop();
+  return ver || null;
+}
+function artById(aid) { return ((S.cur && S.cur.artifacts) || []).find((a) => a.id === aid) || null; }
+function rawArts() { return (S.cur && S.cur.artifacts) || []; }
+function isRuntimeArt(a) { return a && (a.method === 'runtime' || a.group === 'runtime'); }
+function isLegacyArt(a) { return !!(a && a.legacy && (a.legacy.isLegacy || a.legacy.source || a.legacy.legacyId)); }
+function nativeArts() {
+  if (!S.cur) return [];
+  const ver = curVersion(); const vid = ver && ver.id;
+  const all = rawArts().filter((a) => !isRuntimeArt(a) && a.status !== 'retired' && a.status !== 'superseded');
+  const inVer = vid ? all.filter((a) => !a.versionId || a.versionId === vid) : all;
+  return inVer.length ? inVer : all;
+}
+function runtimeArts() {
+  if (!S.cur) return [];
+  const ver = curVersion(); const vid = ver && ver.id;
+  return rawArts().filter((a) => isRuntimeArt(a) && a.status !== 'retired' && (!vid || !a.versionId || a.versionId === vid));
+}
+function curArtifact() { const v = curView(); const arts = nativeArts(); return arts.find((a) => a.id === (v && v.artifactId)) || null; }
+function bArtifactOf() { const v = curView(); const arts = nativeArts(); return arts.find((a) => a.id === (v && v.bArtifactId)) || null; }
+function canAB() { return nativeArts().filter((a) => a.status === 'done').length >= 2 || nativeArts().length >= 2; }
+function kindOfTask(t) {
+  if (!t) return 'web';
+  const k = t.kind || 'web'; const ok = t.legacy && t.legacy.originalKind;
+  if (k === 'checkup' || k === 'spec') return k;
+  if (ok === 'checkup' || ok === 'spec') return ok;
+  if (k === 'ai' || k === 'prompt' || ok === 'ai' || ok === 'prompt') return 'ai';
+  return 'web';
+}
+function primaryOfTask(t) { const k = kindOfTask(t); return k === 'ai' ? 'ai' : (k === 'checkup' || k === 'spec' ? 'check' : 'web'); }
+function kindLabel(k) { return k === 'ai' ? 'AI 生成' : k === 'checkup' ? '原型体检' : k === 'spec' ? '设计规范' : 'HTML 转原型'; }
+function kindIcon(t) { const k = kindOfTask(t); if (k === 'ai') return '✦'; if (k === 'checkup') return '✓'; if (k === 'spec') return '◈'; const ok = t.legacy && t.legacy.originalKind; if (ok === 'scene' || t.subkind === 'scene') return '▤'; return '▣'; }
+function isLegacyTask(t) { return !!(t && (t.legacy || t.legacyId)); }
+function taskArtCount(t) {
+  if (Number.isFinite(t.artifactCount)) return t.artifactCount;
+  if (Array.isArray(t.artifacts)) return t.artifacts.filter((a) => !isRuntimeArt(a) && a.status !== 'retired' && a.status !== 'superseded').length;
+  return null;
+}
+function taskSubText(t) {
+  const st = t.status || ''; const map = { running: '进行中', queued: '排队中', failed: '失败', canceled: '已取消', interrupted: '已中断', draft: '草稿', pending: '等待中' };
+  const parts = [];
+  if (st && st !== 'done' && map[st]) parts.push(map[st]);
+  const n = taskArtCount(t); if (n) parts.push(n + ' 个产物');
+  if (t.legacy) parts.push('旧版只读');
+  const d = t.updatedAt || t.createdAt || t.time; if (d) { const s = fmtTime(d); if (s) parts.push(s); }
+  return parts.join(' · ') || '已完成';
+}
+
+/* ---------------- 产物显示辅助 ---------------- */
+function artLabel(a) { if (!a) return '产物'; if (a.rpName) return String(a.rpName).replace(/\.rp$/i, ''); return a.artifactName || a.label || '产物'; }
+function artType(a) {
+  if (isRuntimeArt(a)) return { cls: 'runtime', text: '运行时' };
+  if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '场景快照' }; return { cls: 'standard', text: '旧版转换' }; }
+  if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.parts > 1 ? `结构快照 ${s.part}/${s.parts}` : '结构快照' }; }
+  if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
+  if (a.method === 'standard') return { cls: 'standard', text: '整页版' };
+  if (a.method === 'full') return { cls: 'full', text: '完整交互' };
+  return { cls: 'standard', text: '产物' };
+}
+function artStatusText(a) {
+  const st = a.status || 'done';
+  if (st === 'done') return '已完成';
+  if (st === 'queued') return '排队中';
+  if (st === 'running') return a.stage ? ('生成中 · ' + a.stage) : '生成中';
+  if (st === 'failed') return '失败';
+  if (st === 'canceled') return '已取消';
+  if (st === 'interrupted') return '已中断';
+  if (st === 'superseded') return '已被替换';
+  if (st === 'retired') return '已下架';
+  return st;
+}
+function downgradeOf(a) {
+  if (!a) return '';
+  if (a.downgraded) return a.downgraded.message || '已按 Axure 9 生成（11 不支持表单控件）';
+  if (a.downgradeMessage) return a.downgradeMessage;
+  if (Number(a.rpVersionRequested) === 11 && Number(a.rpVersionUsed) === 9) return '已按 Axure 9 生成（11 不支持表单控件）';
+  return '';
+}
+function pageTitleOf(a, page) {
+  const p = pagesOf(a).find((x) => x.index === page);
+  if (p) return p.title || p.name || '';
+  return '';
+}
+function errTextOf(a) {
+  if (!a) return '';
+  const e = a.error;
+  if (!e) return '';
+  if (typeof e === 'string') return e;
+  return e.message || e.error || e.code || JSON.stringify(e);
+}
+function emptyRightHtml() {
+  return '<div class="m0-shot-ph"><b>还没有原生产物</b><span>这个版本还在转换或生成时，结果图会显示在这里；也可以看上方产物切换条里的状态。</span></div>';
+}
+function pendingArtHtml(a) {
+  if (isRuntimeArt(a)) return '<div class="m0-shot-ph"><b>运行时产物</b><span>运行时产物没有结果图，会在浏览器里直接打开页面。</span></div>';
+  const st = a.status || '';
+  if (st === 'queued') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物排队中</b><span>等待后端引擎处理；完成后这里会自动显示结果图。</span></div>';
+  if (st === 'running') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物生成中</b><span>' + esc((a.stage ? a.stage + ' · ' : '') + (a.progress && a.progress.label ? a.progress.label : '完成前这里不会有截图。')) + '</span></div>';
+  if (st === 'failed') return '<div class="m0-shot-ph err"><b>产物生成失败</b><span>' + esc(errTextOf(a) || '后端没有给出失败原因。') + '</span></div>';
+  if (st === 'canceled') return '<div class="m0-shot-ph"><b>已取消</b><span>这个产物已被取消，可以重新转换生成新产物。</span></div>';
+  if (st === 'interrupted') return '<div class="m0-shot-ph err"><b>已中断</b><span>生成过程中断（可能是应用退出），可以重新转换。</span></div>';
+  return '<div class="m0-shot-ph"><b>产物不可用</b><span>状态：' + esc(st) + '</span></div>';
+}
+
+/* ---------------- 记忆 / 视图持久化 ---------------- */
+function saveViews() { lsSet(LS_VIEWS, S.views); }
+function saveZoom() { lsSet(LS_ZOOM, S.zoomByTask); }
+function zoomNumOf(taskId) { const z = S.zoomByTask[taskId]; return (z === 'fit' || z == null || !Number.isFinite(Number(z))) ? 1 : clamp(Number(z), 0.3, 2); }
+function writeMem(art, entry) {
+  if (!art) return;
+  const r = setArtifactMemory(S.memStore, art.id, { ...entry, taskId: art.taskId || (curTask() && curTask().id) }, { now: Date.now() });
+  S.memStore = r.store; lsSet(VIEW_STORE_KEY, S.memStore);
+  if (r.evicted && r.evicted.length) toast(`每个任务最多记住 ${MAX_ARTIFACTS_PER_TASK} 个产物的查看位置，已淘汰最早的 ${r.evicted.length} 个`, 3200);
+}
+function interact() { S.rst = markInteracted(S.rst); const t = curTask(); if (t) S.interactedTasks.add(t.id); }
+function saveRoute() { lsSet(LS_ROUTE, { primary: S.router.state.primary, taskId: S.router.state.taskId || null, checkPanel: S.router.state.checkPanel || null }); }
+function savePending(p) { S.pending = p; if (p) lsSet(LS_PENDING, p); else { try { localStorage.removeItem(LS_PENDING); } catch (e) {} } }
+function clearPending() { S.pending = null; try { localStorage.removeItem(LS_PENDING); } catch (e) {} }
+
+/** 离开任务前：把当前页/滚动写入记忆 */
+function captureViewState() {
+  const t = curTask(); if (!t) return;
+  const v = S.views[t.id]; if (!v) return;
+  const ver = curVersion(); if (ver) v.versionId = ver.id;
+  const art = curArtifact();
+  if (art) {
+    const entry = S.slots.get(t.id);
+    const top = entry && entry.loaded ? (entry.slot.scrollTop || 0) : null;
+    const r = setArtifactMemory(S.memStore, art.id, { page: v.page || 1, ...(top != null ? { scrollTop: Math.round(top) } : {}), taskId: t.id }, { now: Date.now() });
+    S.memStore = r.store; lsSet(VIEW_STORE_KEY, S.memStore);
+  }
+  saveViews();
+}
+
+/* ---------------- 壳 DOM ---------------- */
+let stageEl = null;
+function stage() {
+  if (!stageEl) { stageEl = document.createElement('div'); stageEl.id = 'm0Stage'; if (!stageEl.parentNode) document.body.appendChild(stageEl); }
+  return stageEl;
+}
+function buildFileDom() {
+  const host = E('wsFile');
+  host.innerHTML = `
+  <div class="m0-page">
+    <div class="m0-page-hd">
+      <h1>HTML 转原型</h1>
+      <p>选一种转换方式，把本地 HTML 变成可编辑的 Axure 原型。网页只在本机处理，不会上传到青藤坊主站。</p>
+    </div>
+    <div class="m0-sec-t"><span>① 转换方式</span><span class="m0-sp"></span><small>单选 · 随时可改</small></div>
+    <div class="m0-methods" id="m0Methods" role="radiogroup" aria-label="转换方式">
+      <div class="m0-method wide" data-method="local" role="radio" tabindex="0" aria-checked="true">
+        <div class="m0-m-top"><span class="m0-m-no">1</span><span class="m0-m-name">本地转换</span><span class="m0-m-tag">默认 · 推荐</span></div>
+        <div class="m0-m-desc">整页还原为 Axure 原型，纯本地完成、不调用模型。普通整页转换：默认恢复页面的静态外观，不恢复隐藏内容，也不做交互。</div>
+        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>本机处理，几秒出稿</span></div>
+      </div>
+      <div class="m0-method" data-method="ai" role="radio" tabindex="0" aria-checked="false">
+        <div class="m0-m-top"><span class="m0-m-no">2</span><span class="m0-m-name">AI 增强转换</span><span class="m0-m-tag mut">语义增强</span></div>
+        <div class="m0-m-desc">先本地转出基线产物，再让你配置的模型提出语义修改建议；逐条同意 / 拒绝后才生成新产物，旧产物保留。</div>
+        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span id="m0AiCardHint">需要先在设置里配置模型</span></div>
+      </div>
+      <div class="m0-method" data-method="full" role="radio" tabindex="0" aria-checked="false">
+        <div class="m0-m-top"><span class="m0-m-no">3</span><span class="m0-m-name">完整交互版</span><span class="m0-m-tag mut">完整交互引擎</span></div>
+        <div class="m0-m-desc">调用完整交互引擎，尽量还原点击、输入与跳转。生成时间更长；失败或被降级会明确标出，不会伪造成功。</div>
+        <div class="m0-m-ft"><span class="m0-m-radio" aria-hidden="true"></span><span>适合表单、标签页等有交互的页面</span></div>
+      </div>
+    </div>
+    <div class="m0-sec-t"><span>② 选择网页</span><span class="m0-sp"></span><small>.html / .htm · 单个文件不超过 8 MB</small></div>
+    <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
+      <span class="m0-dz-icon" aria-hidden="true">⇪</span>
+      <b>把 HTML 拖到这里，或 <span class="m0-link">选择文件…</span></b>
+      <small>本地转换：选好文件立即开始（勾选场景快照则开始扫描）；AI 增强 / 完整交互版：选好后点下方按钮</small>
+      <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
+    </div>
+    <div id="m0FileChip" class="m0-filechip" hidden></div>
+    <div id="m0Opts" class="m0-opts"></div>
+    <div class="m0-goRow" id="m0GoRow">
+      <button type="button" class="m0-btn pri" id="m0Go">开始转换</button>
+      <button type="button" class="m0-btn ghost" id="m0GoCancel" hidden>取消</button>
+      <span class="m0-goHint" id="m0GoHint"></span>
+    </div>
+    <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
+    <div id="m0SceneWrap" class="m0-scene" hidden>
+      <div class="m0-sec-t"><span>场景快照（过渡版）</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
+      <div id="m0SceneSlot"></div>
+    </div>
+  </div>`;
+  bindFileDom();
+}
+function buildAiDom() {
+  const host = E('wsAi');
+  host.innerHTML = `<div class="m0-ai-host">
+    <div class="m0-page-hd"><h1>AI 生成原型</h1><p>说一句要什么页面，让配置好的模型起草成网页或原型。旧版「AI 起草」面板的功能都在这里：设计设定、Axure 版本、模型选择。</p></div>
+    <div id="m0AiRun" class="m0-run" hidden aria-live="polite"></div>
+    <div id="m0AiHost"></div>
+    <div class="m0-note">模型调用使用你在「设置」里配置的服务与密钥；密钥只保存在本机设置里，页面不会显示或记录它。</div>
+  </div>`;
+}
+function buildCheckDom() {
+  const host = E('wsCheck');
+  host.innerHTML = `<div class="m0-check-bar">
+      <div class="m0-seg2" id="m0CheckSeg" role="tablist" aria-label="设计检查">
+        <button type="button" data-panel="checkup" role="tab" class="on" aria-selected="true">原型体检</button>
+        <button type="button" data-panel="spec" role="tab" aria-selected="false">提炼设计规范</button>
+      </div>
+      <span class="m0-sp"></span><span class="m0-note">体检单份原型或整包 .rp 的还原度与可改性问题；设计规范把已确认的手法沉淀成可复用规范。历史记录与细项同旧版。</span>
+    </div>
+    <div id="m0CheckSlot" class="m0-check-slot"></div>`;
+  E('m0CheckSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-panel]'); if (b) switchCheckPanel(b.dataset.panel); });
+}
+function buildResultDom() {
+  const host = E('wsResult');
+  host.innerHTML = `<div id="m0Res" class="m0-res" data-view="cmp">
+    <div class="m0-res-head">
+      <div class="m0-res-title"><h1 id="m0ResName">—</h1><span class="m0-badge brand" id="m0ResKind">HTML 转原型</span><span class="m0-badge warn" id="m0ResLegacy" hidden>旧版任务 · 只读兼容</span><span class="m0-badge" id="m0ResVer" hidden></span></div>
+      <div class="m0-vt" id="m0Vt" role="tablist" aria-label="结果视图">
+        <button type="button" data-v="cmp" role="tab" class="on" aria-selected="true">对照</button>
+        <button type="button" data-v="web" role="tab" aria-selected="false">网页</button>
+        <button type="button" data-v="shot" role="tab" aria-selected="false">结果图</button>
+      </div>
+      <div class="m0-res-head-r"><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
+    </div>
+    <div class="m0-artbar" id="m0ArtBar" role="tablist" aria-label="产物切换"></div>
+    <div class="m0-pagebar" id="m0PageBar"></div>
+    <div class="m0-banner" id="m0Banner" hidden></div>
+    <div class="m0-stagewrap">
+      <div class="m0-pane m0-pane-src" id="m0PaneSrc">
+        <div class="m0-pane-hd">
+          <span class="m0-dot" aria-hidden="true"></span><b>原网页</b><code id="m0SrcName"></code>
+          <span class="m0-sp"></span>
+          <div class="m0-zoom" role="group" aria-label="网页缩放">
+            <button type="button" id="m0ZoomOut" title="缩小网页" aria-label="缩小网页">−</button>
+            <button type="button" id="m0ZoomVal" title="恢复原始比例（100%）">100%</button>
+            <button type="button" id="m0ZoomIn" title="放大网页" aria-label="放大网页">＋</button>
+          </div>
+          <button type="button" class="m0-reset-btn" id="m0ResetBtn1" title="把原网页重置到初始页面">↺ 重置</button>
+        </div>
+        <div class="m0-slotph" id="m0SlotPh"><div class="m0-ph-msg" id="m0PhMsg"></div></div>
+      </div>
+      <div class="m0-pane m0-pane-right" id="m0PaneRight">
+        <div class="m0-rhd" id="m0RhdSingle">
+          <span class="m0-dot b" aria-hidden="true"></span><b>Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
+        </div>
+        <div class="m0-single" id="m0Single"><div class="m0-shot" id="m0ShotSingle"></div></div>
+        <div class="m0-ab" id="m0Ab" hidden>
+          <div class="m0-ab-col"><div class="m0-rhd"><span class="m0-abtag a">A</span><b id="m0HdA"></b><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0HdAHint"></span></div><div class="m0-shot" id="m0ShotA"></div></div>
+          <div class="m0-ab-col"><div class="m0-rhd"><span class="m0-abtag b">B</span><b id="m0HdB"></b><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0HdBHint"></span></div><div class="m0-shot" id="m0ShotB"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="m0-actions" id="m0Actions">
+      <button type="button" class="m0-btn pri" id="m0OpenAxure">用 Axure 打开</button>
+      <button type="button" class="m0-btn" id="m0Reveal">在文件夹中显示</button>
+      <button type="button" class="m0-btn" id="m0OpenBrowser">在浏览器打开原网页</button>
+      <button type="button" class="m0-btn" id="m0EnhBtn">✦ AI 增强</button>
+      <span class="m0-sp"></span>
+      <label class="m0-chk m0-linkchk" title="开启后：重置原网页时联动右侧当前产物一起回到首页；关闭则只重置左侧网页"><input type="checkbox" id="m0Link" checked><span>重置联动</span></label>
+      <button type="button" class="m0-btn" id="m0HomeBtn" title="让右侧 Axure 原型回到第 1 页（不动左侧网页）">⌂ 回到首页</button>
+      <span class="m0-rst-hint" id="m0RstHint"></span>
+    </div>
+    <div class="m0-enh" id="m0Enh" hidden></div>
+    <div class="m0-fs-reset"><button type="button" class="m0-reset-btn" id="m0ResetBtn2" title="把原网页重置到初始页面">↺ 重置</button></div>
+    <div class="m0-reset-pop" id="m0ResetPop" hidden role="alertdialog" aria-live="assertive"></div>
+  </div>`;
+  bindResultDom();
+}
+
+/* ---------------- 任务列表 ---------------- */
+function renderTaskFilters() {
+  const f = E('taskFilters'); if (!f) return;
+  const items = [['all', '全部'], ['web', '网页转原型'], ['ai', 'AI 生成'], ['check', '设计检查']];
+  f.innerHTML = items.map(([v, l]) => `<button type="button" data-f="${v}" class="${S.filter === v ? 'on' : ''}" aria-pressed="${S.filter === v}">${l}</button>`).join('');
+}
+function renderPoolLine() {
+  const pool = E('m0Pool'); if (!pool) return;
+  const st = S.pool.stats();
+  pool.textContent = `预览保活 ${S.slots.size}/${st.maxTasks} · ${fmtBytes(st.totalBytes)} / ${fmtBytes(st.maxSourceBytes)}`;
+  pool.title = '切任务时最多保留 3 个源网页 iframe、源 HTML 总量不超过 40 MB；超过时按最近最少使用淘汰较早的任务（只回收预览，不删任务与产物）。';
+}
+function renderTaskList() {
+  const list = E('taskList'); if (!list) return;
+  renderTaskFilters(); renderPoolLine();
+  const cntEl = E('taskCnt'); if (cntEl) cntEl.textContent = String(S.tasks.length);
+  if (!S.tasksLoaded) { list.innerHTML = '<div class="m0-empty">正在加载任务…</div>'; return; }
+  const q = (S.q || '').trim().toLowerCase();
+  let items = S.tasks.slice();
+  if (S.filter !== 'all') items = items.filter((t) => primaryOfTask(t) === S.filter);
+  if (q) items = items.filter((t) => ((t.name || '') + ' ' + (t.kind || '') + ' ' + ((t.legacy && t.legacy.originalKind) || '')).toLowerCase().includes(q));
+  items.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  const curId = S.router.state.taskId;
+  if (!items.length) {
+    list.innerHTML = `<div class="m0-empty">${S.tasksError ? '任务列表加载失败：' + esc(S.tasksError) : (S.tasks.length ? '没有匹配的任务' : '还没有任务：从右侧新建一个吧')}</div>`;
+    return;
+  }
+  list.innerHTML = items.map((t) => {
+    const on = t.id === curId; const ic = kindIcon(t);
+    return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}" title="${esc(t.name || '')}">
+      <span class="ic" aria-hidden="true">${ic}</span>
+      <span class="tt"><span class="nm">${esc(t.name || '未命名任务')}</span>
+        <span class="sub"><span class="m0-badge">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i><span>${esc(taskSubText(t))}</span></span></span>
+      <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
+    </div>`;
+  }).join('');
+}
+async function refreshTasks() {
+  try {
+    const r = await api('/api/tasks');
+    S.tasks = Array.isArray(r && r.tasks) ? r.tasks : [];
+    S.tasksError = null;
+  } catch (e) { S.tasksError = friendly(e); }
+  S.tasksLoaded = true;
+  renderTaskList();
+}
+async function deleteTask(id) {
+  const t = S.tasks.find((x) => x.id === id);
+  if (!window.confirm(`删除任务「${(t && t.name) || id}」？\n只删除任务记录与产物，本机原网页文件不受影响。`)) return;
+  try {
+    await api('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' });
+    toast('已删除任务');
+    if (S.router.state.taskId === id) {
+      captureViewState();
+      const p = S.router.state.primary;
+      S.router.setPrimary(p === 'check' ? 'web' : p);
+      S.cur = null; stopPolling(); S.full = false;
+      destroySlot(id);
+      if (p === 'check') { S.router.state.checkPanel = 'checkup'; }
+      renderChrome(); if (p === 'web') renderFilePage(); else if (p === 'ai') enterAiFresh(); else enterCheck(S.router.state.checkPanel || 'checkup');
+    }
+    await refreshTasks(); syncStage();
+  } catch (e) { toast('删除失败：' + friendly(e), 3600); }
+}
+async function openTaskFromList(id) {
+  const t = S.tasks.find((x) => x.id === id);
+  const k = kindOfTask(t);
+  if (k === 'checkup' || k === 'spec') return openCheckTask(t || { id, name: '', kind: k }, k);
+  await openTask(id);
+}
+async function openCheckTask(t, kind) {
+  if (S.running) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
+  captureViewState();
+  S.cur = null; S.curError = null; stopPolling(); S.full = false; document.body.classList.remove('m0-full');
+  hideResetPop(); closeEnhPanel(); S.enhNote = null; S.bannerNote = null;
+  S.router.openTask(t.id, kind);
+  renderChrome(); renderTaskList();
+  const ok = (window.CheckupUI && typeof window.CheckupUI.enter === 'function') ? window.CheckupUI.enter(kind) : false;
+  renderCheckBar();
+  if (!ok) { toast('检查组件还没准备好（可能正在运行），请稍后再试', 3200); return; }
+  try { if (window.CheckupUI.openItem) await window.CheckupUI.openItem(t.id, kind); } catch (e) { toast('打开检查记录失败：' + friendly(e), 3600); }
+  syncStage();
+}
+
+/* ---------------- 壳渲染 ---------------- */
+function renderChrome() {
+  const r = S.router.state; const p = r.primary; const tid = r.taskId;
+  $$('#m0Nav button').forEach((b) => { const on = b.dataset.primary === p; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+  const showWeb = p === 'web' && !tid; const showAi = p === 'ai' && !tid; const showCheck = p === 'check'; const showRes = !!tid && p !== 'check';
+  E('wsFile').hidden = !showWeb; E('wsAi').hidden = !showAi; E('wsCheck').hidden = !showCheck; E('wsResult').hidden = !showRes;
+  document.body.classList.toggle('m0-task', !!tid);
+  saveRoute();
+}
+function openPrimary(p) {
+  if (!PRIMARY_IDS.includes(p)) return;
+  if (S.running && p !== 'web') { toast('转换还在进行中：完成或取消后再切到别的入口', 3000); return; }
+  captureViewState();
+  S.router.setPrimary(p);
+  if (p === 'check' && !CHECK_PANELS.includes(S.router.state.checkPanel)) S.router.state.checkPanel = 'checkup';
+  S.full = false; document.body.classList.remove('m0-full');
+  hideResetPop(); closeResetPop(false); closeEnhPanel(); S.enhNote = null; S.bannerNote = null;
+  if (p !== 'check') {
+    try { if (window.CheckupUI && window.CheckupUI.leave) { S.leaveCheck = true; window.CheckupUI.leave(); S.leaveCheck = false; } } catch (e) { S.leaveCheck = false; }
+  }
+  if (p !== 'web') {
+    const busy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+    if (!busy) { try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {} const sw = E('m0SceneWrap'); if (sw) sw.hidden = true; }
+  }
+  if (S.cur && S.cur.task && S.cur.task.id !== S.router.state.taskId) { S.cur = null; S.curSig = ''; }
+  if (p !== 'web' && p !== 'ai') { S.cur = null; S.curSig = ''; }
+  S.curError = null; stopPolling();
+  if (p === 'web') S.lastRun = null;
+  renderChrome();
+  if (p === 'web') renderFilePage();
+  else if (p === 'ai') enterAiFresh();
+  else enterCheck(S.router.state.checkPanel || 'checkup');
+  renderTaskList(); syncStage();
+}
+function openNewTask() {
+  if (S.running) { toast('还有转换在进行中：完成或取消后再新建', 3000); return; }
+  const p = S.router.state.primary;
+  openPrimary(p === 'check' ? 'check' : p);
+}
+function ourWorkspace(kind) {
+  if (S.leaveCheck) return;
+  if (kind === 'ai' || kind === 'aiassist') { openPrimary('ai'); return; }
+  if (kind === 'checkup' || kind === 'spec') { S.router.state.checkPanel = kind; openPrimary('check'); return; }
+  if (kind === 'scene') {
+    openPrimary('web');
+    setTimeout(() => { if (S.file && S.file.file) startScene(S.file.file); }, 40);
+    return;
+  }
+  if (kind === 'file') { if (S.router.state.primary === 'web' && !S.router.state.taskId) return; openPrimary('web'); }
+}
+
+/* ---------------- 设计检查 ---------------- */
+function renderCheckBar() {
+  const mode = (window.CheckupUI && window.CheckupUI.getMode && window.CheckupUI.getMode()) || S.router.state.checkPanel || 'checkup';
+  const inDetail = !!S.router.state.taskId;
+  $$('#m0CheckSeg button').forEach((b) => {
+    const on = !inDetail && b.dataset.panel === mode; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+function enterCheck(panel) {
+  panel = CHECK_PANELS.includes(panel) ? panel : 'checkup';
+  const ok = (window.CheckupUI && typeof window.CheckupUI.enter === 'function') ? window.CheckupUI.enter(panel) : false;
+  if (!ok) {
+    const slot = E('m0CheckSlot');
+    if (slot) slot.innerHTML = '<div class="m0-err"><b>设计检查组件没能打开</b><span>' + (window.CheckupUI ? '它可能正在运行；请稍后再试。' : '检查组件（checkup.js）没有加载成功，请刷新页面重试。') + '</span></div>';
+  }
+  renderCheckBar();
+}
+function switchCheckPanel(panel) {
+  if (!CHECK_PANELS.includes(panel)) return;
+  if (S.router.state.taskId) { /* 从检查任务详情切回列表 */ }
+  const ok = (window.CheckupUI && typeof window.CheckupUI.enter === 'function') ? window.CheckupUI.enter(panel) : false;
+  if (!ok) { toast('检查还在进行中，完成或取消后才能切换', 3000); renderCheckBar(); return; }
+  S.router.openCheck(panel);
+  renderChrome(); renderCheckBar(); renderTaskList();
+}
+
+/* ---------------- HTML 转原型 ---------------- */
+function taskNameOf(fileName) { return String(fileName || '未命名页面').replace(/\.html?$/i, '') || '未命名页面'; }
+function bindFileDom() {
+  const methods = E('m0Methods');
+  methods.addEventListener('click', (e) => { const c = e.target.closest('.m0-method'); if (c) setMethod(c.dataset.method); });
+  methods.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { const c = e.target.closest('.m0-method'); if (c) { e.preventDefault(); setMethod(c.dataset.method); } } });
+  const dz = E('m0Dz');
+  dz.addEventListener('click', () => E('m0FileIn').click());
+  dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); E('m0FileIn').click(); } });
+  E('m0FileIn').addEventListener('change', () => { const f = E('m0FileIn').files && E('m0FileIn').files[0]; E('m0FileIn').value = ''; if (f) pickFile(f); });
+  E('m0Go').addEventListener('click', onGoClick);
+  E('m0GoCancel').addEventListener('click', cancelConvert);
+  E('m0Opts').addEventListener('click', (e) => { const b = e.target.closest('[data-open-set]'); if (b) { e.preventDefault(); openSettings(b.dataset.openSet || 'model'); } });
+  E('m0Opts').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.id === 'm0Snap') { S.opt.snapshot = !!t.checked; S.router.saveDraft('web', { snapshot: S.opt.snapshot }); renderGo(); renderRunHint(); }
+    else if (t.id === 'm0Rp') { S.opt.rpVersion = Number(t.value) === 9 ? 9 : 11; S.router.saveDraft('web', { rpVersion: S.opt.rpVersion }); }
+    else if (t.id === 'm0Model') { S.opt.modelId = t.value || ''; S.router.saveDraft('web', { modelId: S.opt.modelId }); }
+  });
+  const sh = E('m0SceneHide');
+  if (sh) sh.addEventListener('click', () => {
+    if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('场景正在扫描或生成，完成后再收起'); return; }
+    try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
+    E('m0SceneWrap').hidden = true;
+  });
+}
+function renderFilePage() {
+  if (!E('m0Methods')) return;
+  if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { const w = E('m0SceneWrap'); if (w) w.hidden = false; }
+  renderMethods(); renderFileChip(); renderOpts(); renderGo(); renderRunPanel();
+}
+function renderMethods() {
+  const wrap = E('m0Methods'); if (!wrap) return;
+  $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === S.opt.method; c.classList.toggle('on', on); c.setAttribute('aria-checked', on ? 'true' : 'false'); });
+  const hint = E('m0AiCardHint');
+  if (hint) { const ms = configuredModels(); const am = activeModel(); hint.textContent = ms.length ? ('将用：' + (am.name || am.model || am.provider || am.id)) : '需要先在设置里配置模型'; hint.classList.toggle('war', !ms.length); }
+}
+function setMethod(m, silent) {
+  if (!['local', 'ai', 'full'].includes(m)) return;
+  S.opt.method = m; S.router.saveDraft('web', { method: m });
+  renderMethods(); renderOpts(); renderGo(); renderRunHint();
+  if (!silent && m === 'ai' && !configuredModels().length) toast('还没有可用的模型：请先到设置里配置模型', 3200);
+}
+function renderOpts() {
+  const host = E('m0Opts'); if (!host) return;
+  const m = S.opt.method;
+  const rpSel = `<label class="m0-field" for="m0Rp"><span>Axure 版本</span><select id="m0Rp" class="m0-sel"><option value="11"${S.opt.rpVersion === 11 ? ' selected' : ''}>Axure 11（推荐）</option><option value="9"${S.opt.rpVersion === 9 ? ' selected' : ''}>Axure 9</option></select></label>`;
+  if (m === 'local') {
+    host.innerHTML = `<div class="m0-opts-row"><label class="m0-chk m0-snapchk"><input type="checkbox" id="m0Snap"${S.opt.snapshot ? ' checked' : ''}><span><b>场景快照（过渡版）</b>：用于 Axure 动态面板做得多的多页场景网页——扫描后拆成多份 Axure 原型，可选额外再出一份整页版。勾选后重新拖入 / 选择 HTML 即开始扫描。</span></label>${rpSel}</div>`;
+  } else if (m === 'ai') {
+    const ms = configuredModels(); const cur = S.opt.modelId || (activeModel() && activeModel().id) || '';
+    host.innerHTML = `<div class="m0-opts-row"><label class="m0-field" for="m0Model"><span>模型</span><select id="m0Model" class="m0-sel"><option value="">${ms.length ? '请选择模型' : '（尚未配置模型）'}</option>${ms.map((x) => `<option value="${esc(x.id)}"${x.id === cur ? ' selected' : ''}>${esc(x.name || x.model || x.provider || x.id)}</option>`).join('')}</select></label>${rpSel}</div>
+      <div class="m0-note ${ms.length ? '' : 'warn'}">${ms.length ? '模型只在你配置的服务上运行；网页不会发送到青藤坊主站，密钥也不会显示或记录。先生成本地基线产物，随后进入建议审阅。' : '还没有配置可用的模型：<button type="button" class="m0-link" data-open-set="model">去设置配置模型</button>。也可以改用「本地转换」立即出稿。'}</div>`;
+  } else {
+    host.innerHTML = `<div class="m0-opts-row">${rpSel}</div><div class="m0-note">完整交互版由后端完整交互引擎生成，耗时更长；若引擎尚未就绪，页面会明确显示失败或排队原因，不会假装成功。</div>`;
+  }
+}
+function renderFileChip() {
+  const c = E('m0FileChip'); if (!c) return;
+  if (!S.file) { c.hidden = true; c.innerHTML = ''; return; }
+  c.hidden = false;
+  c.innerHTML = `<span aria-hidden="true">▤</span><span class="nm">${esc(S.file.name)}</span><span class="sz">${fmtBytes(S.file.size)}</span><span class="m0-sp"></span><button type="button" class="x" id="m0FileX" title="移除文件" aria-label="移除文件">✕</button>`;
+  E('m0FileX').onclick = () => { if (S.running) { toast('转换进行中，不能移除文件'); return; } S.file = null; renderFilePage(); };
+}
+function renderGo() {
+  const go = E('m0Go'); if (!go) return;
+  const m = S.opt.method; const running = !!S.running;
+  const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+  const ms = configuredModels();
+  let label = '开始转换';
+  if (m === 'local') label = S.opt.snapshot ? '开始场景扫描' : '开始本地转换';
+  else if (m === 'ai') label = '开始 AI 增强转换';
+  else label = '开始生成完整交互版';
+  if (running) label = '转换中…';
+  else if (m === 'local' && S.opt.snapshot && sceneBusy) label = '场景处理中…';
+  go.textContent = label;
+  go.disabled = running || (m === 'local' && S.opt.snapshot && sceneBusy);
+  const cancel = E('m0GoCancel'); if (cancel) cancel.hidden = !running;
+  renderRunHint();
+}
+function renderRunHint() {
+  const hint = E('m0GoHint'); if (!hint) return;
+  const m = S.opt.method; let t = '';
+  if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
+  else if (!S.file) t = m === 'local' ? '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。' : '先选择或拖入一个 HTML 文件。';
+  else if (m === 'local') t = S.opt.snapshot ? '将扫描这份网页里的多页场景，默认全选，可逐项调整并生成多份 Axure。' : '本地处理，不调用模型、不上传网页；选好文件即开始，也可点左侧按钮。';
+  else if (m === 'ai') t = configuredModels().length ? '先本地生成基线产物，再进入 AI 建议审阅；旧产物始终保留。' : '还没有配置模型：点击按钮会提示并带你去设置。';
+  else t = '将把这份网页提交给本机后端（完整交互引擎）；若引擎未就绪会明确提示。';
+  hint.textContent = t;
+}
+function renderRunPanel() {
+  const el = E('m0Run'); if (!el) return;
+  const run = S.running || S.lastRun;
+  if (!run) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const step = (label, state) => `<span class="m0-step ${state}">${state === 'done' ? '✓' : state === 'on' ? '<span class="m0-spin sm"></span>' : '○'} ${esc(label)}</span>`;
+  let h = '';
+  if (run.error) {
+    h = `<div class="m0-err" style="padding:18px 10px"><b style="font-size:13.5px">转换没有完成</b><span style="max-width:560px">${esc(friendly(run.error))}</span><div class="m0-row"><button type="button" class="m0-btn sm pri" id="m0RunRetry">重试</button><button type="button" class="m0-btn sm ghost" id="m0RunPick">换一个文件</button></div></div>`;
+  } else if (run.phase === 'done') {
+    h = `<div class="m0-note ok">✓ 转换完成，已生成 ${run.doneCount || 1} 个产物。</div>`;
+  } else {
+    const arts = run.detail ? (run.detail.artifacts || []).filter((a) => !run.artifactIds || !run.artifactIds.length || run.artifactIds.includes(a.id)) : [];
+    const a = arts[0]; const stg = a ? (a.status || '') : '';
+    const wait = Math.round((Date.now() - run.t0) / 1000);
+    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${run.method === 'full' ? '正在生成完整交互版' : '正在本机转换'}</b><span class="m0-run-t" id="m0RunClock">已等待 ${wait} 秒</span><span class="m0-sp"></span>${run.method !== 'ai' ? '<button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button>' : ''}</div>
+      <div class="m0-bar ind"><i></i></div>
+      <div class="m0-steps">${step('提交网页', (run.phase === 'reading' || run.phase === 'encoding' || run.phase === 'submitting') ? 'on' : 'done')}${step('本机解析与转换', stg === 'done' ? 'done' : (run.phase === 'waiting' ? 'on' : ''))}${step('写出 Axure 文件', stg === 'done' ? 'done' : '')}</div>
+      <div class="m0-note">${a ? `后端状态：${esc(artStatusText(a))}${run.queuedWait ? '（已等待 ' + run.queuedWait + ' 秒，执行器还没开始）' : ''}${a.stage ? '（' + esc(a.stage) + '）' : ''}` : (run.legacyStage ? '本机解析中：' + esc(run.legacyStage) : (run.method === 'full' ? '正在创建任务并等待执行器…' : '正在上传并解析网页…'))} · 完成后会自动打开结果工作区。</div>`;
+  }
+  el.innerHTML = h;
+  const rb = E('m0RunRetry'); if (rb) rb.onclick = () => { const f = S.file; S.lastRun = null; if (f) startConvert(run.method); else { renderRunPanel(); E('m0FileIn').click(); } };
+  const pb = E('m0RunPick'); if (pb) pb.onclick = () => E('m0FileIn').click();
+  const cb = E('m0RunCancel'); if (cb) cb.onclick = cancelConvert;
+}
+function canDropHere() { return S.router.state.primary === 'web' && !S.router.state.taskId; }
+function bindDrop() {
+  let depth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e) || !canDropHere()) return; depth++; const dz = E('m0Dz'); if (dz) dz.classList.add('over'); });
+  window.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; if (canDropHere()) e.preventDefault(); });
+  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) { const dz = E('m0Dz'); if (dz) dz.classList.remove('over'); } });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return; depth = 0; const dz = E('m0Dz'); if (dz) dz.classList.remove('over');
+    if (!canDropHere()) return; e.preventDefault();
+    const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) pickFile(f);
+  });
+}
+function pickFile(file) {
+  if (S.running) { toast('当前转换还没结束，完成后再换文件'); return; }
+  const name = file.name || 'page.html';
+  if (!/\.html?$/i.test(name) && file.type !== 'text/html') { toast('只支持 .html / .htm 文件', 3000); return; }
+  if (file.size > MAX_HTML_BYTES) { toast('文件超过 8 MB 上限，请换一个不超过 8 MB 的 HTML 文件', 3600); return; }
+  if (file.size === 0) { toast('这个文件是空的', 3000); return; }
+  S.file = { file, name, size: file.size, cid: newId('m0c') };
+  S.lastRun = null;
+  renderFilePage();
+  if (S.opt.method === 'local') { if (S.opt.snapshot) startScene(file); else startConvert('local'); }
+}
+function onGoClick() {
+  if (S.running) { toast('还有转换在进行中，稍候'); return; }
+  const m = S.opt.method;
+  if (m === 'ai' && !configuredModels().length) { toast('还没有可用的模型，请先到设置里配置模型', 3200); openSettings('model'); return; }
+  if (!S.file) { if (m === 'local') E('m0FileIn').click(); else toast('先选择或拖入一个 HTML 文件', 3000); return; }
+  if (m === 'local') { if (S.opt.snapshot) startScene(S.file.file); else startConvert('local'); return; }
+  startConvert(m);
+}
+function startScene(file) {
+  if (S.running) { toast('转换进行中，完成后再扫描场景'); return; }
+  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('场景快照组件没有加载（/static/scene.js），无法扫描', 3400); return; }
+  const wrap = E('m0SceneWrap'); if (!wrap) return;
+  wrap.hidden = false;
+  try { window.SceneUI.scanFile(file); } catch (e) { toast('场景扫描启动失败：' + friendly(e), 3600); }
+  renderGo();
+  setTimeout(() => { const r = E('m0SceneSlot'); if (r && r.scrollIntoView) r.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 120);
+}
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => { const s = String(fr.result || ''); const i = s.indexOf(','); res(i >= 0 ? s.slice(i + 1) : ''); };
+    fr.onerror = () => rej(new Error('读取文件失败'));
+    fr.readAsDataURL(file);
+  });
+}
+async function startConvert(method) {
+  if (S.running) return;
+  const f = S.file; if (!f) return;
+  const cid = f.cid || (f.cid = newId('m0c'));
+  const rpV = S.opt.rpVersion === 9 ? 9 : 11;
+  const ms = configuredModels();
+  const jobId = 'm0h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: taskNameOf(f.name), rpVersion: rpV, legacyStage: '' };
+  // pendingJob 状态机：提交前先落 localStorage；刷新后按 jobId 继续查进度，不重复提交
+  savePending({ cid, kind: method === 'full' ? 'convert-full' : 'local-legacy', method, jobId: method === 'full' ? '' : jobId, taskId: null, name: f.name, startedAt: run.t0 });
+  if (method === 'full') { runNewApi(run, f); return; }
+  runLegacyLocal(run, f);
+}
+
+/* 本地转换 / AI 增强的基线产物：走后端已验证的旧流水线 POST /api/import-html（JSON：htmlBase64/name/jobId/rpVersion）。
+ * 该接口同步返回 rpName 等结果；过程中用 GET /api/progress?id= 显示阶段；完成后在统一任务视图 GET /api/tasks 里按
+ * legacy.legacyId === jobId 找到对应任务再 openTask（后端把 history 适配为只读 legacy 任务）。不依赖尚未接线的 worker。 */
+async function runLegacyLocal(run, f) {
+  S.running = run; S.lastRun = null;
+  renderGo(); renderRunPanel();
+  let stop = false;
+  const tick = async () => {
+    while (!stop && S.running === run) {
+      try {
+        const p = await api('/api/progress?id=' + encodeURIComponent(run.jobId));
+        if (S.running !== run) return;
+        const lbl = [p.label ? String(p.label) : '', p.step && p.total ? (p.step + '/' + p.total) : ''].filter(Boolean).join(' · ');
+        if (lbl) run.legacyStage = lbl;
+        run.phase = 'waiting';
+        renderRunPanel();
+      } catch (e) { /* 进度接口只是显示用，拿不到不影响转换 */ }
+      await sleep(900);
+    }
+  };
+  setTimeout(() => { if (S.running === run) tick(); }, 600);
+  try {
+    run.phase = 'encoding'; renderRunPanel();
+    const htmlBase64 = await fileToBase64(f.file);
+    if (S.running !== run) { stop = true; return; }
+    run.phase = 'submitting'; renderRunPanel();
+    const r = await api('/api/import-html', { method: 'POST', body: { htmlBase64, name: f.name, jobId: run.jobId, rpVersion: run.rpVersion } });
+    stop = true;
+    if (S.running !== run) { renderRunPanel(); return; }
+    if (!r || r.ok === false) {
+      run.error = (r && r.canceled) ? mkErr({ error: '已取消转换', code: 'E_CANCELED' }, 499) : mkErr({ error: (r && r.error) || '网页转换没成功', code: r && r.code }, 500);
+      run.phase = 'failed'; S.running = null; clearPending(); renderGo(); renderRunPanel(); refreshTasks(); return;
+    }
+    run.phase = 'done'; run.doneCount = 1; run.legacyResult = r; run.legacyStage = '';
+    S.running = null; clearPending(); renderGo(); renderRunPanel();
+    const taskId = await findLegacyTaskByJob(run.jobId);
+    renderTaskList();
+    if (taskId) {
+      try { await openTask(taskId, { fromConvert: true, thenEnhance: run.method === 'ai' }); } catch (e) {}
+    } else {
+      run.phase = 'failed';
+      run.error = mkErr({ error: '网页已转换完成，但统一任务列表里暂时没找到这次结果（可能刚写入还没同步）。请稍候点左侧任务，或刷新任务列表。', code: 'E_TASK_SYNC' }, 404);
+      renderRunPanel();
+      await refreshTasks();
+    }
+  } catch (e) {
+    stop = true;
+    if (S.running === run) {
+      run.error = e; run.phase = 'failed'; S.running = null; clearPending(); renderGo(); renderRunPanel(); refreshTasks();
+    }
+  } finally { stop = true; }
+}
+async function findLegacyTaskByJob(jobId) {
+  if (!jobId) return null;
+  for (let i = 0; i < 16; i++) {
+    try {
+      const lr = await api('/api/tasks');
+      if (lr && Array.isArray(lr.tasks)) S.tasks = lr.tasks;
+    } catch (e) {}
+    const hit = S.tasks.find((t) => (t.legacy && t.legacy.legacyId === jobId) || t.legacyId === jobId);
+    if (hit) return hit.id;
+    await sleep(300);
+  }
+  return null;
+}
+
+/* 完整交互版：走新 API POST /api/tasks/convert（method=full）。后端执行器尚未接线时作业会停在 queued，这里超时后如实报错，不伪造成功。 */
+async function runNewApi(run, f) {
+  S.running = run; S.lastRun = null;
+  renderGo(); renderRunPanel();
+  try {
+    run.phase = 'encoding'; renderRunPanel();
+    const htmlBase64 = await fileToBase64(f.file);
+    if (S.running !== run) return;
+    run.phase = 'submitting'; renderRunPanel();
+    const r = await api('/api/tasks/convert', { method: 'POST', body: { clientRequestId: run.cid, htmlBase64, method: 'full', rpVersionRequested: run.rpVersion, name: run.name } });
+    if (S.running !== run) return;
+    run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
+    savePending({ cid: run.cid, kind: 'convert-full', method: 'full', taskId: r.taskId, name: f.name, startedAt: run.t0 });
+    renderRunPanel();
+    await pollRun(run);
+  } catch (e) {
+    if (S.running === run) {
+      run.error = e; run.phase = 'failed'; S.running = null; clearPending(); renderGo(); renderRunPanel();
+    }
+  }
+}
+async function pollRun(run) {
+  const t0 = Date.now();
+  let queuedSince = 0;
+  while (S.running === run) {
+    let d = null;
+    try { d = await api('/api/tasks/' + encodeURIComponent(run.taskId)); }
+    catch (e) { if (e.status === 404) { run.error = mkErr({ error: '任务创建后没有找到（' + run.taskId + '）', code: 'E_TASK_GONE' }, 404); break; } await sleep(900); continue; }
+    if (S.running !== run) return;
+    run.detail = d;
+    const arts = (d.artifacts || []).filter((a) => !run.artifactIds.length || run.artifactIds.includes(a.id));
+    const pool = arts.length ? arts : (d.artifacts || []);
+    const failed = pool.find((a) => ['failed', 'canceled', 'interrupted'].includes(a.status));
+    const done = pool.length > 0 && pool.every((a) => ['done', 'failed', 'canceled', 'interrupted', 'superseded'].includes(a.status));
+    renderRunPanel();
+    if (done) {
+      run.doneCount = pool.filter((a) => a.status === 'done').length;
+      S.running = null; renderGo();
+      if (failed && !run.doneCount) {
+        run.error = mkErr({ error: errTextOf(failed) || ('转换失败（' + artStatusText(failed) + '）'), code: failed.error && failed.error.code }, 500);
+        run.phase = 'failed'; clearPending(); renderRunPanel(); refreshTasks();
+        return;
+      }
+      run.phase = 'done';
+      clearPending();
+      renderRunPanel();
+      const okIds = pool.filter((a) => a.status === 'done').map((a) => a.id);
+      try {
+        await openTask(run.taskId, { fromConvert: true, thenEnhance: run.method === 'ai', baselineArtIds: okIds });
+      } catch (e) {}
+      refreshTasks();
+      return;
+    }
+    // 一直 queued / 无任何阶段进展：多半是执行器没接线（或后端繁忙）。如实告知，不伪造成功。
+    const noProgress = pool.length > 0 && pool.every((a) => ['queued', 'running'].includes(a.status) && !a.stage && !(a.progress && Number(a.progress.completed || 0) > 0 && Number(a.progress.total || 0) > 0));
+    if (noProgress) {
+      if (!queuedSince) queuedSince = Date.now();
+      const waitMs = Date.now() - queuedSince;
+      run.queuedWait = Math.round(waitMs / 1000);
+      if (waitMs > 15000) {
+        run.error = mkErr({ error: '后端还没有开始执行这个作业：任务与源网页已保存，但完整交互执行器可能尚未接入（作业一直停在排队中）。请回到「HTML 转原型」用「本地转换」先出整页版；等后端接入后再打开这个任务重试。', code: 'E_WORKER_NOT_READY' }, 503);
+        break;
+      }
+    } else { queuedSince = 0; run.queuedWait = 0; }
+    if (Date.now() - t0 > 8 * 60 * 1000) { run.error = mkErr({ error: '超过 8 分钟仍未完成，已停止等待（任务可能仍在后端处理，可到左侧任务列表查看）', code: 'E_TIMEOUT' }, 504); break; }
+    await sleep(700);
+  }
+  if (S.running === run) {
+    S.running = null; if (!run.error) run.error = mkErr({ error: '等待被中断' }, 500);
+    run.phase = 'failed'; clearPending(); renderGo(); renderRunPanel(); refreshTasks();
+  }
+}
+async function cancelConvert() {
+  const run = S.running; if (!run) return;
+  run.canceled = true; S.running = null; clearPending();
+  if (run.method === 'full' && run.taskId && run.jobIds && run.jobIds.length) {
+    for (const j of run.jobIds) { try { await api('/api/jobs/' + encodeURIComponent(j) + '/cancel', { method: 'POST', body: {} }); } catch (e) {} }
+  } else if (run.jobId) {
+    try { await api('/api/cancel', { method: 'POST', body: { id: run.jobId } }); } catch (e) {}
+  }
+  S.lastRun = null; renderGo(); renderRunPanel();
+  toast('已取消等待；如果后端已开始处理，任务仍会留在左侧任务列表里', 3200);
+  refreshTasks();
+}
+
+/* ---------------- AI 生成原型 ---------------- */
+function renderAiModelSelect() {
+  const sel = E('aiModel'); if (!sel) return;
+  const ms = configuredModels(); const cur = activeModel();
+  sel.innerHTML = ms.length ? ms.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.model || m.provider || m.id)}</option>`).join('') : '<option value="">（还没有配置模型）</option>';
+  sel.disabled = !ms.length;
+  if (cur) sel.value = cur.id;
+}
+async function enterAiFresh() {
+  await refreshConfig();
+  renderAiModelSelect();
+  const ap = E('aiPanel'); if (ap) ap.hidden = false;
+  if (!S.running) renderAiRun('idle');
+  renderAiHint();
+}
+function renderAiHint() {
+  const go = E('btnAiGo'); if (go) { go.disabled = false; go.title = configuredModels().length ? '' : '还没有配置模型：点击会引导去设置'; }
+  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（或到「HTML 转原型」用本地转换，不需要模型）。'; }
+}
+function renderAiRun(state, msg) {
+  const el = E('m0AiRun'); if (!el) return;
+  clearInterval(S.aiClock); S.aiClock = 0;
+  if (!state || state === 'idle') { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  if (state === 'running') {
+    el.innerHTML = `<div class="m0-run-hd"><span class="m0-spin"></span><b>正在生成</b><span class="m0-run-t" id="m0AiClock">已等待 0 秒</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0AiCancel">取消</button></div><div class="m0-bar ind"><i></i></div><div class="m0-note">已提交给本机后端，等待模型输出；完成后会自动打开结果工作区。</div>`;
+    E('m0AiCancel').onclick = cancelAi;
+    S.aiClock = setInterval(() => { const c = E('m0AiClock'); if (c && S.running) c.textContent = '已等待 ' + Math.round((Date.now() - S.running.t0) / 1000) + ' 秒'; }, 500);
+  } else if (state === 'canceled') {
+    el.innerHTML = '<div class="m0-note">已取消生成；如果后端已经生成了结果，它仍会出现在左侧任务列表里。</div>';
+  } else if (state === 'failed') {
+    el.innerHTML = `<div class="m0-err" style="padding:18px 10px"><b style="font-size:13.5px">生成没有完成</b><span style="max-width:560px">${esc(msg || '未知错误')}</span><div class="m0-row"><button type="button" class="m0-btn sm pri" id="m0AiRetry">再试一次</button></div></div>`;
+    E('m0AiRetry').onclick = () => aiGenerate();
+  }
+}
+async function aiGenerate() {
+  if (S.running) { toast('还有生成在进行中，请稍候', 3000); return; }
+  const ta = E('ta'); const prompt = ta ? String(ta.value || '').trim() : '';
+  if (!prompt) { toast('先写一句要什么页面', 2600); if (ta) ta.focus(); return; }
+  await refreshConfig(); renderAiModelSelect();
+  const ms = configuredModels();
+  if (!ms.length) { toast('还没有可用的模型：请先到设置里配置模型', 3200); openSettings('model'); return; }
+  if (!ta) return;
+  const sel = E('aiModel'); const modelId = (sel && sel.value) || (activeModel() && activeModel().id) || '';
+  if (modelId && modelId !== getCfg().activeModelId) { try { await api('/api/config', { method: 'POST', body: { activeModelId: modelId } }); await refreshConfig(); } catch (e) { toast('切换模型失败：' + friendly(e), 3200); return; } }
+  const modeBtn = document.querySelector('#mode button.on'); const mode = (modeBtn && modeBtn.dataset.mode) === 'rp' ? 'rp' : 'html';
+  const rpBtn = document.querySelector('#genSeg button.on'); const rpVersion = (rpBtn && Number(rpBtn.dataset.rp) === 11) ? 11 : 9;
+  const jobId = newId('m0a');
+  const run = { kind: 'ai', method: 'ai', jobId, cid: jobId, t0: Date.now(), controller: new AbortController(), name: prompt.slice(0, 24) };
+  S.running = run; S.lastRun = null;
+  savePending({ cid: jobId, kind: 'ai', jobId, taskId: null, name: run.name, startedAt: run.t0 });
+  renderAiRun('running');
+  try {
+    const body = { prompt, mode, rpVersion, jobId, aiMode: (mode === 'html' ? undefined : undefined), designOverrides: (typeof window._designPref === 'function' ? window._designPref() : undefined), stage: mode === 'html' ? 'html' : undefined };
+    const r = await api('/api/generate', { method: 'POST', body, signal: run.controller.signal });
+    if (S.running !== run) return;
+    if (!r || r.ok === false || r.canceled) throw mkErr(r && typeof r === 'object' ? Object.assign({ ok: false }, r) : { error: String(r || '生成失败') }, 500);
+    S.running = null; clearPending(); renderAiRun('idle');
+    await refreshTasks();
+    let tid = findLegacyTask(jobId);
+    if (!tid) { await sleep(1200); await refreshTasks(); tid = findLegacyTask(jobId); }
+    if (tid) await openTask(tid);
+    else { renderAiRun('failed', '生成完成了，但任务列表里暂时没找到这条记录；稍等几秒刷新左侧列表即可（如果仍没有，请查看设置 → 日志）。'); }
+  } catch (e) {
+    if (S.running !== run) return;
+    S.running = null; clearPending();
+    const aborted = e && (e.name === 'AbortError' || e.canceled || /已取消/.test(e.message || ''));
+    if (aborted || run.canceled) { renderAiRun('canceled'); toast('已取消生成'); }
+    else { renderAiRun('failed', friendly(e)); }
+  }
+}
+async function cancelAi() {
+  const run = S.running; if (!run || run.kind !== 'ai') return;
+  run.canceled = true;
+  try { await api('/api/cancel', { method: 'POST', body: { id: run.jobId } }); } catch (e) {}
+  try { run.controller.abort(); } catch (e) {}
+}
+function findLegacyTask(jobId) {
+  const t = S.tasks.find((x) => x.id === jobId || (x.legacy && (x.legacy.legacyId === jobId || x.legacy.legacyId === 'legacy-' + jobId || String(x.legacy.legacyId || '').includes(jobId))));
+  return t ? t.id : null;
+}
+async function openSettings(sec) {
+  if (typeof window.openSet === 'function') { try { await window.openSet(); } catch (e) {} }
+  else if (E('setPage')) E('setPage').hidden = false;
+  if (sec) setTimeout(() => { const n = document.querySelector('#setNav [data-sec="' + sec + '"]'); if (n) n.click(); }, 80);
+}
+
+/* ---------------- 任务打开 / 轮询 ---------------- */
+async function openTask(id, opts = {}) {
+  if (!id) return;
+  if (S.running) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
+  const my = ++S.curToken;
+  captureViewState();
+  const taskMeta = S.tasks.find((t) => t.id === id) || null;
+  const kind = kindOfTask(taskMeta || { id });
+  if (kind === 'checkup' || kind === 'spec') return openCheckTask(taskMeta || { id, name: '' }, kind);
+  S.router.openTask(id, kind);
+  S.full = false; document.body.classList.remove('m0-full');
+  hideResetPop(); closeResetPop(false); closeEnhPanel();
+  S.cur = null; S.curLoading = true; S.curError = null; S.curSig = ''; S.enh = null; S.enhNote = null; S.bannerNote = null; stopPolling();
+  S.rst = { ...DEFAULT_RESET_STATE, link: S.rst.link, view: 'cmp' };
+  if (S.interactedTasks.has(id)) S.rst.interacted = true;
+  if (kind === 'web') S.lastRun = null;
+  renderChrome(); renderTaskList(); renderResult();
+  try {
+    const d = await api('/api/tasks/' + encodeURIComponent(id));
+    if (my !== S.curToken) return;
+    S.cur = d; S.curLoading = false; S.curSig = taskSig(d);
+    normalizeViewForCur(true, opts);
+    const v = curView();
+    S.rst = setViewContext(S.rst, { view: v.view, full: false, ab: !!v.ab, rightAvailable: !!curArtifact() && v.view !== 'shot', link: S.rst.link });
+    renderChrome(); renderTaskList(); renderResult();
+    if (opts.thenEnhance) { if (curArtifact()) openEnhPanel(true); }
+  } catch (e) {
+    if (my !== S.curToken) return;
+    S.curLoading = false;
+    if (e.status === 404) {
+      S.cur = null; S.curError = null;
+      toast('这个任务已经不存在了（可能被删除）', 3200);
+      S.router.setPrimary(S.router.state.primary === 'check' ? 'web' : S.router.state.primary);
+      if (S.router.state.primary === 'web') { renderChrome(); renderFilePage(); } else if (S.router.state.primary === 'ai') { renderChrome(); enterAiFresh(); } else { S.router.state.checkPanel = 'checkup'; renderChrome(); enterCheck('checkup'); }
+      renderTaskList(); refreshTasks();
+    } else {
+      S.curError = e; renderChrome(); renderResult();
+    }
+  }
+}
+function taskSig(d) {
+  const arts = d.artifacts || [];
+  return JSON.stringify([
+    arts.map((a) => [a.id, a.status, a.pageCount, a.aiEnhanced, downgradeOf(a), a.stage || '', a.rpName || '']),
+    (d.versions || []).map((v) => [v.id, v.status, v.source && v.source.sourceMissing ? 1 : 0]),
+    (d.activeJobIds || []).join(','),
+    Object.keys(d.drafts || {}).join(','),
+  ]);
+}
+function normalizeViewForCur(initial, opts = {}) {
+  const t = curTask(); if (!t) return;
+  const v = S.views[t.id] || (S.views[t.id] = { view: 'cmp', page: 1 });
+  if (!VIEW_KINDS.includes(v.view)) v.view = 'cmp';
+  v.page = Math.max(1, Number(v.page) || 1); v.bPage = Math.max(1, Number(v.bPage) || 1);
+  const ver = curVersion(); if (ver) v.versionId = ver.id;
+  const arts = nativeArts(); const ids = arts.map((a) => a.id);
+  if (!ids.includes(v.artifactId)) {
+    let pick = null;
+    if (opts.baselineArtIds && opts.baselineArtIds.length) pick = arts.find((a) => opts.baselineArtIds.includes(a.id) && a.status === 'done') || null;
+    if (!pick) pick = arts.find((a) => a.status === 'done') || arts[0] || null;
+    if (pick) {
+      v.artifactId = pick.id;
+      const landing = resolveLanding({ artifact: pick, version: ver, memory: S.memStore[pick.id] });
+      v.page = landing.page || 1;
+      if (landing.memory) writeMem(pick, { ...landing.memory });
+      const initialName = ver && ver.source && ver.source.initialPageName;
+      if (landing.shouldToast && initialName && pageCountOf(pick) > 1) setTimeout(() => toast(landing.toast, 3000), 80);
+    } else { v.artifactId = null; v.page = 1; }
+  }
+  if (v.ab) {
+    if (!ids.includes(v.bArtifactId) || v.bArtifactId === v.artifactId) {
+      const other = arts.find((a) => a.id !== v.artifactId);
+      if (other) { v.bArtifactId = other.id; const lb = resolveLanding({ artifact: other, version: ver, memory: S.memStore[other.id] }); v.bPage = lb.page || 1; if (lb.memory) writeMem(other, { ...lb.memory }); }
+      else { v.ab = false; v.bArtifactId = null; }
+    }
+  }
+  if (!v.ab) v.bArtifactId = (v.bArtifactId && ids.includes(v.bArtifactId) && v.bArtifactId !== v.artifactId) ? v.bArtifactId : null;
+  v.page = Math.min(v.page, Math.max(1, pageCountOf(curArtifact()) || 1));
+  v.bPage = Math.min(v.bPage, Math.max(1, pageCountOf(bArtifactOf()) || 1));
+  saveViews();
+}
+function ensurePolling() {
+  const t = curTask();
+  const active = !!t && (nativeArts().some((a) => ['queued', 'running'].includes(a.status)) || ((S.cur.activeJobIds || []).length > 0));
+  if (!active) { stopPolling(); return; }
+  if (S.poll.timer && S.poll.taskId === t.id) return;
+  stopPolling();
+  S.poll.taskId = t.id; S.poll.since = Date.now();
+  S.poll.timer = setInterval(pollCur, 2000);
+}
+function stopPolling() { clearInterval(S.poll.timer); S.poll.timer = 0; S.poll.taskId = null; S.poll.since = 0; }
+async function pollCur() {
+  const t = curTask(); if (!t || S.poll.taskId !== t.id) { stopPolling(); return; }
+  try {
+    const my = S.curToken; const d = await api('/api/tasks/' + encodeURIComponent(t.id));
+    if (my !== S.curToken || !S.cur) return;
+    const sig = taskSig(d);
+    if (sig !== S.curSig) { S.cur = d; S.curSig = sig; normalizeViewForCur(false); renderResult(); }
+    else updateBanner();
+    ensurePolling();
+    if (!S.poll || !S.poll.timer) return;
+  } catch (e) { /* 轮询失败不打断页面 */ }
+}
+
+/* ---------------- 结果工作区 ---------------- */
+function sourceUrl(t, ver) { return '/api/tasks/' + encodeURIComponent(t.id) + '/versions/' + encodeURIComponent(ver.id) + '/source'; }
+function sourceAvailable() {
+  if (!S.cur) return false;
+  const ver = curVersion();
+  return !!(ver && ver.source && !ver.source.sourceMissing);
+}
+function ensureSlot(t, ver) {
+  if (!t || !ver || !ver.source || ver.source.sourceMissing) return null;
+  const r = S.pool.touch(t.id, { sourceBytes: Number(ver.source.bytes) || 0 });
+  const victims = r.victims || [];
+  for (const vid of victims) { if (vid !== t.id) destroySlot(vid); }
+  if (victims.length) toast(`最多保留 3 个任务的源网页预览（源 HTML 总量 ≤ 40 MB），已按最近最少使用淘汰 ${victims.length} 个较早的任务；切回时会重新加载`, 3800);
+  const url = sourceUrl(t, ver);
+  let entry = S.slots.get(t.id);
+  if (entry) {
+    if (entry.url !== url) { entry.url = url; entry.loaded = false; entry.reloading = 0; entry.iframe.src = url; }
+    return entry;
+  }
+  const slot = document.createElement('div'); slot.className = 'm0-slot'; slot.dataset.task = t.id;
+  const ifr = document.createElement('iframe'); ifr.className = 'm0-frame'; ifr.title = '原网页预览'; ifr.src = url;
+  slot.appendChild(ifr); stage().appendChild(slot);
+  entry = { slot, iframe: ifr, url, loaded: false, bytes: Number(ver.source.bytes) || 0, reloading: 0 };
+  S.slots.set(t.id, entry);
+  S.pool.markIframe(t.id, true);
+  ifr.addEventListener('load', () => onFrameLoad(t.id, ifr));
+  ifr.addEventListener('error', () => onFrameError(t.id, ifr));
+  renderPoolLine();
+  return entry;
+}
+function destroySlot(taskId) {
+  const entry = S.slots.get(taskId); if (!entry) return;
+  try { entry.slot.remove(); } catch (e) {}
+  S.slots.delete(taskId); S.pool.drop(taskId);
+  renderPoolLine();
+}
+function onFrameLoad(taskId, ifr) {
+  const entry = S.slots.get(taskId); if (!entry || entry.iframe !== ifr) return;
+  entry.loaded = true;
+  const cur = curTask();
+  if (cur && cur.id === taskId) {
+    if (S.rst.status === 'loading' && entry.reloading && entry.reloading === S.rst.resetToken) {
+      clearTimeout(S.resetTimer); const token = entry.reloading; entry.reloading = 0;
+      try { entry.slot.scrollTop = 0; } catch (e) {}
+      const r = resetSucceeded(S.rst, token);
+      if (r.applied) { S.rst = r.state; hideResetPop(); applyResetEffects(r.effects); }
+      updateResetUI();
+    } else if (S.rst.status !== 'loading') {
+      // 冷启动/恢复：还原上次的滚动位置
+      const art = curArtifact(); const v = curView();
+      const mem = art ? validateMemory(S.memStore[art.id], art) : null;
+      if (mem && mem.scrollTop > 0) { try { entry.slot.scrollTop = mem.scrollTop; } catch (e) {} }
+      updateResetUI();
+    }
+  }
+  syncStage();
+}
+function onFrameError(taskId, ifr) {
+  const entry = S.slots.get(taskId); if (!entry || entry.iframe !== ifr) return;
+  if (curTask() && curTask().id === taskId && S.rst.status === 'loading' && entry.reloading) failReset(entry.reloading);
+}
+function applyZoom() {
+  const t = curTask(); const z = t ? zoomNumOf(t.id) : 1;
+  const val = E('m0ZoomVal'); if (val) val.textContent = Math.round(z * 100) + '%';
+  const entry = t && S.slots.get(t.id);
+  if (entry) {
+    if (z === 1) { entry.iframe.style.width = '100%'; entry.iframe.style.height = '100%'; entry.iframe.style.transform = ''; }
+    else { entry.iframe.style.width = (100 / z) + '%'; entry.iframe.style.height = (100 / z) + '%'; entry.iframe.style.transform = 'scale(' + z + ')'; entry.iframe.style.transformOrigin = '0 0'; }
+  }
+}
+function syncStage() {
+  stage();
+  const t = curTask(); const ws = E('wsResult'); const v = curView();
+  const active = !!(S.cur && t && ws && !ws.hidden && v && v.view !== 'shot');
+  let rect = null;
+  if (active) { const ph = E('m0SlotPh'); if (ph) rect = ph.getBoundingClientRect(); }
+  const show = !!(active && rect && rect.width > 20 && rect.height > 20);
+  for (const [tid, entry] of S.slots) {
+    const on = !!(show && tid === t.id);
+    entry.slot.classList.toggle('on', on);
+    if (on) {
+      entry.slot.style.left = Math.round(rect.left) + 'px'; entry.slot.style.top = Math.round(rect.top) + 'px';
+      entry.slot.style.width = Math.round(rect.width) + 'px'; entry.slot.style.height = Math.round(rect.height) + 'px';
+    } else { entry.slot.style.left = '-30000px'; entry.slot.style.top = '0px'; }
+    try { entry.slot.inert = !on; } catch (e) {}
+    entry.slot.setAttribute('aria-hidden', on ? 'false' : 'true');
+  }
+  applyZoom();
+}
+function zoomStep(delta) {
+  const t = curTask(); if (!t || !S.cur) return;
+  const cur = zoomNumOf(t.id); let z = delta === 0 ? 1 : clamp(Math.round((cur + delta) * 20) / 20, 0.3, 2);
+  S.zoomByTask[t.id] = z === 1 ? 'fit' : z; saveZoom(); applyZoom(); interact();
+}
+function renderShotInto(el, art, page) {
+  if (!el) return;
+  const req = (el.__req = (el.__req || 0) + 1);
+  if (isRuntimeArt(art)) { el.innerHTML = pendingArtHtml(art); return; }
+  if (art.status && art.status !== 'done') { el.innerHTML = pendingArtHtml(art); return; }
+  const key = art.id + ':' + page;
+  const cached = S.shots.get(key);
+  if (cached) { S.shots.delete(key); cached.used = ++S.shotTick; S.shots.set(key, cached); setShotImg(el, cached.url, art, page); return; }
+  el.innerHTML = '<div class="m0-shot-ph"><span class="m0-spin"></span>正在加载结果图…</div>';
+  loadShotBlob(art.id, page).then((url) => { if (el.__req !== req) return; setShotImg(el, url, art, page); }).catch((e) => {
+    if (el.__req !== req) return;
+    el.innerHTML = '<div class="m0-shot-ph err"><b>结果图暂不可用</b><span>' + esc(shotErrText(e, art, page)) + '</span><button type="button" class="m0-btn sm" data-retry-shot>重试</button></div>';
+  });
+}
+function setShotImg(el, url, art, page) {
+  el.innerHTML = '';
+  const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.src = url; img.draggable = false;
+  el.appendChild(img);
+}
+function loadShotBlob(aid, page) {
+  const key = aid + ':' + page;
+  return fetch('/api/artifacts/' + encodeURIComponent(aid) + '/preview?page=' + page, { headers: TOKEN ? { 'X-Caiye-Token': TOKEN } : {}, credentials: 'same-origin', cache: 'no-store' }).then(async (res) => {
+    if (!res.ok) {
+      let d = null; try { d = await res.json(); } catch (e) {}
+      throw mkErr(d && typeof d === 'object' ? d : { error: '结果图加载失败（HTTP ' + res.status + '）' }, res.status);
+    }
+    return res.blob();
+  }).then((blob) => {
+    const url = URL.createObjectURL(blob);
+    S.shots.set(key, { url, used: ++S.shotTick });
+    while (S.shots.size > 8) { const oldest = S.shots.keys().next().value; const o = S.shots.get(oldest); try { URL.revokeObjectURL(o.url); } catch (e) {} S.shots.delete(oldest); }
+    return url;
+  });
+}
+function shotErrText(e, art, page) {
+  const code = e && e.code;
+  if (code === 'E_NO_PAGE_PREVIEW' || code === 'E_NO_STRUCTURE') return `这个旧任务只保存了整份结果图，没有第 ${page} 页的单独截图（共 ${Math.max(1, pageCountOf(art))} 页）。`;
+  if (code === 'E_PAGE_NOT_FOUND') return `页码超出范围（共 ${Math.max(1, pageCountOf(art))} 页）。`;
+  if (code === 'E_ARTIFACT_NOT_FOUND') return '产物记录已不存在，可能已被删除或下架。';
+  return friendly(e);
+}
+function renderShots() {
+  const v = curView(); if (!v || !S.cur) return;
+  const single = E('m0Single'), abBox = E('m0Ab');
+  single.hidden = !!v.ab; abBox.hidden = !v.ab;
+  if (v.ab) {
+    const a = curArtifact(), b = bArtifactOf();
+    E('m0HdA').textContent = a ? artLabel(a) + ' · 第 ' + (v.page || 1) + ' 页' : 'A 未选择';
+    E('m0HdB').textContent = b ? artLabel(b) + ' · 第 ' + (v.bPage || 1) + ' 页' : 'B 未选择';
+    E('m0HdAHint').textContent = a ? (pageTitleOf(a, v.page || 1) || (artType(a).text)) : '';
+    E('m0HdBHint').textContent = b ? (pageTitleOf(b, v.bPage || 1) || (artType(b).text)) : '';
+    if (a) renderShotInto(E('m0ShotA'), a, v.page || 1); else E('m0ShotA').innerHTML = emptyRightHtml();
+    if (b) renderShotInto(E('m0ShotB'), b, v.bPage || 1); else E('m0ShotB').innerHTML = emptyRightHtml();
+    E('m0RhdName').textContent = '';
+    return;
+  }
+  const art = curArtifact(); const el = E('m0ShotSingle');
+  if (!art) { E('m0RhdName').textContent = ''; el.innerHTML = emptyRightHtml(); return; }
+  E('m0RhdName').textContent = isLegacyArt(art) ? artLabel(art) + ' · 整份结果图（旧版）' : artLabel(art) + ' · 第 ' + (v.page || 1) + ' 页 / 共 ' + Math.max(1, pageCountOf(art)) + ' 页';
+  renderShotInto(el, art, v.page || 1);
+}
+function pageBtnHtml(p, cur, side) {
+  const nm = p.title || p.name || ''; const txt = nm ? (p.index + ' ' + nm) : ('第 ' + p.index + ' 页');
+  return `<button type="button" class="m0-pg${p.index === cur ? ' on' : ''}" data-side="${side}" data-page="${p.index}" aria-pressed="${p.index === cur}" title="${esc((p.name ? 'name: ' + p.name + ' · ' : '') + (p.title ? 'title: ' + p.title : '第 ' + p.index + ' 页'))}">${esc(txt)}</button>`;
+}
+function renderPageBar() {
+  const bar = E('m0PageBar'); if (!bar) return;
+  const v = curView(); const art = curArtifact(); if (!v || !art) { bar.innerHTML = ''; return; }
+  const legA = isLegacyArt(art);
+  const n = legA ? 1 : Math.max(1, pageCountOf(art));
+  if (n <= 1 && !canAB() && !v.ab && !legA) { bar.innerHTML = ''; return; }
+  const listOf = (a) => { const pages = pagesOf(a); const cnt = Math.max(1, pageCountOf(a)); return pages.length ? pages : Array.from({ length: cnt }, (_, i) => ({ index: i + 1, name: '', title: '' })); };
+  let h = '';
+  if (n > 1) {
+    h += `<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag a">A</i><span class="m0-pgs-nm" title="${esc(artLabel(art))}">${esc(artLabel(art))}</span></span><span class="m0-pglist">${listOf(art).map((p) => pageBtnHtml(p, v.page || 1, 'a')).join('')}</span></span>`;
+  }
+  if (v.ab) {
+    const b = bArtifactOf();
+    if (b) {
+      const bn = isLegacyArt(b) ? 1 : Math.max(1, pageCountOf(b));
+      h += `${n > 1 ? '<span class="m0-pgs-sep"></span>' : ''}<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag b">B</i><span class="m0-pgs-nm" title="${esc(artLabel(b))}">${esc(artLabel(b))}</span></span><span class="m0-pglist">${bn > 1 ? listOf(b).map((p) => pageBtnHtml(p, v.bPage || 1, 'b')).join('') : `<span class="m0-pg-hint">单页</span>`}</span>${canAB() ? '<button type="button" class="m0-btn sm ghost" id="m0SwapAB" title="交换 A 与 B">⇄ 交换</button>' : ''}</span>`;
+    }
+  }
+  h += '<span class="m0-sp"></span>';
+  if (legA) h += '<span class="m0-pg-hint" title="旧版任务只保存了整份结果图；分卷、整页版与完整交互版等多产物需在新任务里重新转换">旧版任务：只保留整份结果图，不支持逐页预览</span>';
+  else if (canAB()) h += `<button type="button" class="m0-btn sm${v.ab ? ' pri' : ''}" id="m0AB" aria-pressed="${!!v.ab}" title="并排对比两个原生产物；左右各自选产物与页码">${v.ab ? '✓ 正在 A|B 对比' : 'A|B 并排对比'}</button>`;
+  else h += '<span class="m0-pg-hint" title="需要同一版本里至少两个原生产物（如整页版 + 完整交互版）">A|B 对比需要 2 个原生产物</span>';
+  bar.innerHTML = h;
+}
+function renderArtBar() {
+  const bar = E('m0ArtBar'); if (!bar) return;
+  const v = curView(); if (!v) return;
+  const arts = nativeArts(), rts = runtimeArts();
+  let h = '';
+  if (arts.length) {
+    h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">原生产物</span>${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
+  } else h += '<div class="m0-artgroup"><span class="m0-artgroup-cap">原生产物</span><span class="m0-art-empty">还没有原生产物</span></div>';
+  if (rts.length) h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">运行时</span>${rts.map((a) => runtimeChipHtml(a)).join('')}</div>`;
+  bar.innerHTML = h;
+}
+function artChipHtml(a, active) {
+  const type = artType(a); const n = Math.max(1, pageCountOf(a)); const st = artStatusText(a); const dg = downgradeOf(a);
+  const s = a.snapshot || {}; const partTxt = (s.parts > 1) ? ` · 第 ${s.part}/${s.parts} 卷` : '';
+  const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
+  const isA = curView() && curView().artifactId === a.id; const isB = curView() && curView().ab && curView().bArtifactId === a.id;
+  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc((a.label || '') + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
+    <span class="m0-tb ${type.cls}">${esc(type.text)}</span>
+    <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
+    <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span> · <span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? ' · <span class="ai">✦ AI 增强</span>' : ''}${dg ? ' · <span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
+  </button>`;
+}
+function runtimeChipHtml(a) {
+  const n = Math.max(1, pageCountOf(a)); const st = artStatusText(a);
+  return `<button type="button" class="m0-art" data-runtime="1" data-aid="${esc(a.id)}" title="运行时产物：在浏览器里直接打开，不参与 A|B 与结果图">
+    <span class="m0-tb runtime">运行时</span><span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span></span><span class="mt"><span class="pg">${n} 页</span> · <span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(statusShort(a))}</span> · 点击在浏览器打开</span></span>
+  </button>`;
+}
+function statusShort(a) { const st = a.status || 'done'; return st === 'done' ? '可打开' : artStatusText(a); }
+function renderSourceDecor() {
+  const ver = curVersion(); const src = (ver && ver.source) || {};
+  const nameEl = E('m0SrcName'); if (nameEl) { nameEl.textContent = src.htmlName || (src.htmlPath ? String(src.htmlPath).split(/[\\/]/).pop() : '原网页'); nameEl.title = src.htmlPath || ''; }
+  const msg = E('m0PhMsg'); if (!msg) return;
+  const avail = !!(ver && ver.source && !src.sourceMissing);
+  if (avail) { msg.style.display = 'none'; msg.innerHTML = ''; }
+  else {
+    msg.style.display = 'flex';
+    let text = '还没有可预览的源网页。';
+    if (ver && src.sourceMissing) text = '源网页文件已不在磁盘上（可能被移动或删除）；右侧产物与结果图仍可查看。';
+    msg.innerHTML = '<b>' + esc(text) + '</b>';
+  }
+}
+function updateBanner() {
+  const b = E('m0Banner'); if (!b) return;
+  if (!S.cur) { b.hidden = true; b.innerHTML = ''; return; }
+  const notes = [];
+  const arts = nativeArts(); const task = curTask(); const art = curArtifact();
+  const active = arts.filter((a) => ['queued', 'running'].includes(a.status));
+  if (active.length) {
+    const allQueued = active.every((a) => a.status === 'queued');
+    const long = S.poll.since && (Date.now() - S.poll.since > 12000);
+    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「本地转换」先出整页版。' });
+    else notes.push({ kind: 'info', html: '<span class="m0-spin sm"></span> 产物' + (allQueued ? '排队中' : '生成中') + '：' + active.map((a) => esc(artLabel(a) + '（' + artStatusText(a) + '）')).join('、') + '，完成后这里会自动刷新。' });
+  }
+  const dg = downgradeOf(art);
+  if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
+  if (S.enhNote) notes.push({ kind: S.enhNote.kind || 'warn', html: esc(S.enhNote.text) });
+  if (S.bannerNote) notes.push(S.bannerNote);
+  if (task && isLegacyTask(task)) notes.push({ kind: 'info', html: '旧版任务：以只读方式打开，旧数据保持原样；要得到新格式产物请新建任务重新转换。' });
+  if (!notes.length) { b.hidden = true; b.innerHTML = ''; return; }
+  const order = { bad: 3, warn: 2, info: 1, ok: 1 };
+  const worst = notes.slice().sort((x, y) => (order[y.kind] || 0) - (order[x.kind] || 0))[0].kind;
+  b.hidden = false; b.className = 'm0-banner ' + (worst === 'info' ? '' : worst);
+  b.innerHTML = notes.map((n) => '<div class="m0-note ' + (n.kind === 'info' ? '' : n.kind) + '">' + n.html + '</div>').join('');
+}
+function updateActions() {
+  const art = curArtifact(); const done = !!(art && art.status === 'done' && !isRuntimeArt(art)); const ver = curVersion();
+  const set = (id, dis, title) => { const bE = E(id); if (!bE) return; bE.disabled = !!dis; if (title != null) bE.title = title; };
+  set('m0OpenAxure', !done, done ? '用本机 Axure 打开当前产物' : '需要先生成完成的原生产物');
+  set('m0Reveal', !done, done ? '在访达 / 资源管理器中显示当前产物文件' : '需要先生成完成的原生产物');
+  const canBrowser = !!(ver && ver.source && ver.source.htmlName);
+  set('m0OpenBrowser', !canBrowser, canBrowser ? '用默认浏览器打开这个任务的原网页文件' : '没有可打开的原网页文件');
+  const legacyArt = !!(art && art.legacy);
+  set('m0EnhBtn', !done || legacyArt, legacyArt ? '旧版产物只读，不能做 AI 增强；请新建任务重新转换' : (!done ? '需要先生成完成的原生产物' : '用配置的模型给这个产物提语义修改建议；旧产物保留'));
+  set('m0HomeBtn', !art, '让右侧 Axure 原型回到第 1 页（不动左侧网页）');
+  const rn = E('m0HomeBtn'); if (rn) rn.textContent = (curView() && curView().ab) ? '⌂ 回到首页（A|B）' : '⌂ 回到首页';
+}
+function updateResetUI() {
+  const ok = !!(S.cur && sourceAvailable());
+  const loading = S.rst.status === 'loading';
+  $$('.m0-reset-btn').forEach((b) => {
+    b.disabled = !ok || loading;
+    b.innerHTML = loading ? '<span class="m0-spin sm"></span> 重置中' : '↺ 重置';
+    b.title = !ok ? '左侧没有可重置的原网页' : (loading ? '正在重置原网页…' : '把原网页重置到初始页面（重载网页并滚到顶部）；不影响产物');
+    b.setAttribute('aria-label', '重置网页');
+  });
+  const hint = E('m0RstHint'); if (hint) hint.textContent = loading ? '正在重置网页…' : (S.rst.confirming ? '请确认是否重置' : '');
+}
+function renderResult() {
+  const res = E('m0Res'); if (!res) return;
+  if (!S.cur) {
+    if (S.curLoading) { E('m0ResName').textContent = '正在打开任务…'; E('m0ResKind').textContent = '加载中'; E('m0ResLegacy').hidden = true; E('m0ResVer').hidden = true; E('m0ArtBar').innerHTML = ''; E('m0PageBar').innerHTML = ''; E('m0Banner').hidden = true; E('m0ShotSingle').innerHTML = '<div class="m0-shot-ph"><span class="m0-spin"></span>正在打开任务…</div>'; E('m0RhdName').textContent = ''; updateResetUI(); updateActions(); return; }
+    E('m0ResName').textContent = '无法打开任务'; E('m0ResKind').textContent = 'HTML 转原型'; E('m0ResLegacy').hidden = true; E('m0ResVer').hidden = true; E('m0ArtBar').innerHTML = ''; E('m0PageBar').innerHTML = '';
+    const bn = E('m0Banner'); bn.hidden = false; bn.className = 'm0-banner bad'; bn.innerHTML = `<div class="m0-note bad">打开任务失败：${esc(friendly(S.curError))} <button type="button" class="m0-link" data-go="retry-open">重试</button></div>`;
+    E('m0ShotSingle').innerHTML = '<div class="m0-shot-ph err"><b>没有打开任务</b><span>请重试，或回到左侧选择别的任务。</span></div>';
+    return;
+  }
+  const task = curTask(); const ver = curVersion(); const v = curView();
+  if (!v) return;
+  E('m0ResName').textContent = task.name || '未命名任务';
+  E('m0ResKind').textContent = kindLabel(kindOfTask(task));
+  E('m0ResLegacy').hidden = !isLegacyTask(task);
+  const vs = versionsOfCur();
+  E('m0ResVer').hidden = vs.length < 2;
+  if (vs.length > 1) E('m0ResVer').textContent = '版本 v' + ((ver && ver.n) || 1) + ' · 共 ' + vs.length + ' 版';
+  res.dataset.view = v.view;
+  $$('#m0Vt button').forEach((b) => { const on = b.dataset.v === v.view; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+  E('m0FullBtn').textContent = S.full ? '⤡ 退出全屏' : '⛶ 全屏';
+  res.classList.toggle('is-full', !!S.full);
+  // 全屏时 #m0Res 是 fixed + z-index 的层叠上下文；把源 iframe 舞台挂进去，保证在全屏里盖在面板之上、又被悬浮重置按钮与确认气泡盖住
+  const stg = E('m0Stage'); if (stg) { const host = S.full ? res : document.body; if (stg.parentElement !== host) host.appendChild(stg); }
+  E('m0Link').checked = S.rst.link !== 'off';
+  ensureSlot(task, ver);
+  renderArtBar(); renderPageBar(); renderShots(); renderSourceDecor();
+  updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
+}
+
+/* ---------------- 切换 / A|B ---------------- */
+function setView(view) {
+  if (!VIEW_KINDS.includes(view)) return;
+  const v = curView(); if (!v || !S.cur) return;
+  if (v.view === view) return;
+  v.view = view; saveViews();
+  S.rst = setViewContext(S.rst, { view, full: S.full, ab: !!v.ab, rightAvailable: !!curArtifact() && view !== 'shot', link: S.rst.link });
+  if (S.rst.confirming && (view === 'shot' || S.full)) { S.rst = cancelReset(S.rst); hideResetPop(); }
+  renderResult();
+}
+function setArtifact(aid) {
+  const v = curView(); const arts = nativeArts(); const art = arts.find((a) => a.id === aid); if (!v || !art || !S.cur) return;
+  if (v.artifactId === aid) return;
+  const ver = curVersion();
+  v.artifactId = aid;
+  const landing = resolveLanding({ artifact: art, version: ver, memory: S.memStore[art.id] });
+  v.page = landing.page || 1;
+  if (landing.memory) writeMem(art, { ...landing.memory });
+  if (landing.shouldToast && pageCountOf(art) > 1) toast(landing.toast, 3200);
+  if (v.ab && v.bArtifactId === aid) {
+    const other = arts.find((a) => a.id !== aid && a.status === 'done') || arts.find((a) => a.id !== aid);
+    if (other) { v.bArtifactId = other.id; const lb = resolveLanding({ artifact: other, version: ver, memory: S.memStore[other.id] }); v.bPage = lb.page || 1; } else { v.ab = false; v.bArtifactId = null; }
+  }
+  S.enh = null; S.enhNote = null; closeEnhPanel();
+  interact(); saveViews();
+  renderArtBar(); renderPageBar(); renderShots(); renderSourceDecor(); updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
+}
+function setPage(side, page) {
+  const v = curView(); if (!v) return;
+  const art = side === 'b' ? bArtifactOf() : curArtifact(); if (!art) return;
+  const n = Math.max(1, pageCountOf(art)); page = clamp(Math.round(Number(page) || 1), 1, n);
+  if (side === 'b') { if (v.bPage === page) return; v.bPage = page; } else { if (v.page === page) return; v.page = page; }
+  const prev = S.memStore[art.id] || {};
+  const memNow = validateMemory(S.memStore[art.id], art);
+  writeMem(art, { page, scrollTop: memNow ? memNow.scrollTop : 0, zoom: prev.zoom === undefined ? 'fit' : prev.zoom });
+  interact(); saveViews();
+  renderPageBar(); renderShots(); updateResetUI(); updateBanner();
+}
+function toggleAB() {
+  const v = curView(); if (!v) return;
+  if (v.ab) { v.ab = false; saveViews(); renderResult(); return; }
+  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如整页版 + 完整交互版）', 3200); return; }
+  const arts = nativeArts(); const cur = curArtifact();
+  let other = arts.find((a) => a.id === v.bArtifactId && a.id !== (cur && cur.id)) || arts.find((a) => a.id !== (cur && cur.id));
+  if (!other) { toast('没有可以和当前产物对比的第二个原生产物', 3000); return; }
+  v.ab = true; v.bArtifactId = other.id;
+  const lb = resolveLanding({ artifact: other, version: curVersion(), memory: S.memStore[other.id] });
+  v.bPage = lb.page || 1; if (lb.memory) writeMem(other, { ...lb.memory });
+  interact(); saveViews(); renderResult();
+}
+function swapAB() {
+  const v = curView(); if (!v || !v.ab) return;
+  const b = bArtifactOf(); if (!b) return;
+  const oldA = v.artifactId, oldPage = v.page;
+  v.artifactId = v.bArtifactId; v.page = v.bPage; v.bArtifactId = oldA; v.bPage = oldPage;
+  saveViews(); renderResult();
+}
+
+/* ---------------- 重置 ---------------- */
+function closeResetPop(cancel) {
+  const pop = E('m0ResetPop'); if (!pop || pop.hidden) return;
+  pop.hidden = true;
+  if (cancel && S.rst) { S.rst = S.rst.status === 'error' ? dismissResetError(S.rst) : cancelReset(S.rst); }
+  updateResetUI();
+}
+function hideResetPop() { const pop = E('m0ResetPop'); if (pop) pop.hidden = true; }
+function showResetPop(text, isError) {
+  const pop = E('m0ResetPop'); if (!pop) return;
+  pop.hidden = false;
+  pop.innerHTML = `<p>${esc(text)}</p><div class="acts">${isError ? '<button type="button" class="m0-btn sm ghost" id="m0ResetCancel">关闭</button><button type="button" class="m0-btn sm pri" id="m0ResetOk">再试一次</button>' : '<button type="button" class="m0-btn sm ghost" id="m0ResetCancel">取消</button><button type="button" class="m0-btn sm pri" id="m0ResetOk">重置</button>'}</div>`;
+  const btn = S.resetAt && S.resetAt.getBoundingClientRect ? S.resetAt.getBoundingClientRect() : null;
+  const w = pop.offsetWidth || 340, h = pop.offsetHeight || 130;
+  let left = btn ? btn.right - w : (window.innerWidth - w) / 2;
+  left = clamp(left, 8, Math.max(8, window.innerWidth - w - 8));
+  let top = btn ? btn.bottom + 8 : 120;
+  if (top + h > window.innerHeight - 8) top = btn ? Math.max(8, btn.top - h - 8) : Math.max(8, window.innerHeight - h - 8);
+  pop.style.left = Math.round(left) + 'px'; pop.style.top = Math.round(top) + 'px';
+  E('m0ResetCancel').onclick = () => { closeResetPop(true); };
+  E('m0ResetOk').onclick = () => {
+    if (S.rst.status === 'error') { const r = retryReset(S.rst); S.rst = r.state; hideResetPop(); doResetReload(r.token); }
+    else { const r = confirmReset(S.rst); S.rst = r.state; hideResetPop(); doResetReload(r.token); }
+  };
+}
+function clickReset(ev) {
+  if (!S.cur) return;
+  const t = curTask(); if (!t) return;
+  if (!sourceAvailable()) { toast('左侧没有可重置的原网页', 2600); return; }
+  const v = curView();
+  S.resetAt = (ev && ev.currentTarget) || S.resetAt;
+  S.rst = setViewContext(S.rst, { view: v.view, full: S.full, ab: !!v.ab, rightAvailable: !!curArtifact() && v.view !== 'shot', link: S.rst.link });
+  const entry = S.slots.get(t.id);
+  // 源网页在 CSP sandbox 的不透明源 iframe 里，父页面读不到文档、也无法可靠判断用户是否点过/输入过；
+  // 按纯模块注释「文档不可访问按 true 处理」，只要源已加载就视为可能已交互（先轻确认，避免误清用户输入）。
+  if (entry && entry.loaded) S.rst = markInteracted(S.rst);
+  const r = requestReset(S.rst);
+  S.rst = r.state;
+  if (r.confirm) { showResetPop(r.text, false); updateResetUI(); return; }
+  if (r.reload) doResetReload(r.token);
+  updateResetUI();
+}
+function doResetReload(token) {
+  const t = curTask(); const entry = t && S.slots.get(t.id);
+  if (!entry) { failReset(token); return; }
+  clearTimeout(S.resetTimer);
+  entry.reloading = token; entry.loaded = false;
+  S.zoomByTask[t.id] = 'fit'; saveZoom(); applyZoom();
+  entry.iframe.src = entry.url + (entry.url.includes('?') ? '&' : '?') + '_reset=' + token;
+  S.resetTimer = setTimeout(() => { if (S.rst.status === 'loading' && S.rst.resetToken === token) failReset(token); }, RESET_RELOAD_TIMEOUT_MS);
+  updateResetUI();
+}
+function failReset(token) {
+  clearTimeout(S.resetTimer);
+  S.rst = resetFailed(S.rst, token);
+  updateResetUI();
+  showResetPop('网页没能在预览中重新加载。', true);
+}
+function applyResetEffects(effects) {
+  if (!effects) return;
+  if (effects.updateMemoryNow || effects.syncNow) {
+    const scope = effects.syncNow ? (effects.syncNowArtifacts === 'ab' ? 'ab' : 'current') : (effects.updateMemoryNow === 'ab' ? 'ab' : 'current');
+    homeArtifacts(scope, { silent: true });
+  }
+  if (effects.toast) toast(effects.toast, 2800);
+}
+function homeArtifacts(scope, opts = {}) {
+  const v = curView(); if (!v) return;
+  const targets = [];
+  const a = curArtifact(); if (a) targets.push({ side: 'a', art: a });
+  if (scope === 'ab' && v.ab) { const b = bArtifactOf(); if (b) targets.push({ side: 'b', art: b }); }
+  if (!targets.length) { toast('还没有可回到首页的原生产物', 2600); return; }
+  for (const tg of targets) {
+    const mem = S.memStore[tg.art.id] || {};
+    const init = (tg.art.initialPanelState && typeof tg.art.initialPanelState === 'object') ? tg.art.initialPanelState : null;
+    writeMem(tg.art, { ...homeMemory(mem, init), page: 1 });
+    if (tg.side === 'a') v.page = 1; else v.bPage = 1;
+  }
+  saveViews();
+  if (!opts.silent) toast(scope === 'ab' ? '右侧 A 与 B 都已回到首页（左侧网页未动）' : '右侧原型已回到首页（左侧网页未动）', 2600);
+  renderPageBar(); renderShots(); updateBanner();
+}
+function toggleFull(force) {
+  if (!S.cur) return;
+  const v = curView();
+  if (S.full || force === false) { exitFull(); return; }
+  S.full = true;
+  S.rst = setViewContext(S.rst, { view: v.view, full: true, ab: !!v.ab, rightAvailable: !!curArtifact() && v.view !== 'shot', link: S.rst.link });
+  renderResult(); updateResetUI();
+  toast('已进入全屏：按 Esc 或右上角「退出全屏」返回', 2200);
+}
+function exitFull() {
+  if (!S.full) return;
+  const v = curView();
+  S.rst = setViewContext(S.rst, { view: v ? v.view : 'cmp', full: true, ab: !!(v && v.ab), rightAvailable: !!curArtifact() && !!v && v.view !== 'shot', link: S.rst.link });
+  const r = exitFullscreen(S.rst); S.rst = r.state;
+  S.full = false; document.body.classList.remove('m0-full');
+  if (r.effects && (r.effects.syncOnExit || r.effects.updateMemoryOnExit)) {
+    const scope = r.effects.syncOnExit ? ((v && v.ab) ? 'ab' : 'current') : 'current';
+    homeArtifacts(scope, { silent: true });
+    toast('已退出全屏，并把右侧原型回到首页（按「重置联动」）', 2600);
+  }
+  renderResult(); updateResetUI();
+}
+
+/* ---------------- 打开发起动作 ---------------- */
+async function actOpen(kind) {
+  const t = curTask(); const art = curArtifact(); if (!t) return;
+  try {
+    if (kind === 'browser') {
+      const ver = curVersion(); const src = (ver && ver.source) || {};
+      if (!src.htmlName) { toast('这个任务没有可用于浏览器打开的原网页文件', 3000); return; }
+      await api('/api/open-html', { method: 'POST', body: { file: src.htmlName } });
+      toast('已请求用浏览器打开原网页', 2400);
+      return;
+    }
+    if (!art) { toast('还没有原生产物', 2600); return; }
+    if (art.status !== 'done') { toast('产物还没生成完成', 2600); return; }
+    if (kind === 'open-axure') { await api('/api/artifacts/' + encodeURIComponent(art.id) + '/open-axure', { method: 'POST', body: {} }); toast('已请求用 Axure 打开', 2400); }
+    else if (kind === 'reveal') { await api('/api/artifacts/' + encodeURIComponent(art.id) + '/reveal', { method: 'POST', body: {} }); toast('已在文件夹中定位产物', 2400); }
+  } catch (e) {
+    const pre = kind === 'open-axure' ? '打开 Axure 失败：' : (kind === 'reveal' ? '定位文件失败：' : '打开原网页失败：');
+    toast(pre + friendly(e), 4200);
+  }
+}
+async function openRuntime(a) {
+  const t = curTask(); if (!t || !a) return;
+  try { await api('/api/tasks/' + encodeURIComponent(t.id) + '/artifacts/' + encodeURIComponent(a.id) + '/open-browser', { method: 'POST', body: {} }); toast('已请求在浏览器打开运行时产物', 2600); }
+  catch (e) { toast('运行时产物需要在浏览器中打开：' + friendly(e), 4200); }
+}
+
+/* ---------------- AI 增强（结果工作区内） ---------------- */
+function setEnhNote(kind, text) { S.enhNote = text ? { kind, text } : null; updateBanner(); }
+function openEnhPanel(autoRun) {
+  const art = curArtifact(); const t = curTask(); if (!art || !t) return;
+  if (!S.cur || S.cur.task.id !== t.id) return;
+  if (!S.enh || S.enh.aid !== art.id || S.enh.taskId !== t.id) S.enh = { aid: art.id, taskId: t.id, stage: 'idle', message: '', requestId: null, jobId: null, job: null, preview: null, suggestions: [], review: {}, reasons: {}, modelId: S.opt.modelId || (activeModel() && activeModel().id) || '', applying: false, appliedArtifactId: null };
+  E('m0Enh').hidden = false;
+  renderEnh();
+  if (autoRun) startEnhance();
+}
+function closeEnhPanel() { const p = E('m0Enh'); if (p) { p.hidden = true; } }
+function enhFail(e, err, what) {
+  const st = err && err.status; const code = err && err.code;
+  const unsupported = st === 404 || st === 501 || code === 'E_NOT_IMPLEMENTED';
+  e.stage = unsupported ? 'unsupported' : 'error';
+  e.message = unsupported
+    ? `后端接口尚未接入 AI 增强（${what} → HTTP ${st || '?'}${code ? ' ' + code : ''}）。本地转换出的基线产物不受影响；等后端接入后再试。`
+    : `${what}失败：${friendly(err)}`;
+  setEnhNote(unsupported ? 'warn' : 'bad', e.message);
+  renderEnh();
+}
+async function waitJob(jobId, onTick, timeoutMs = 180000) {
+  const t0 = Date.now();
+  for (;;) {
+    const r = await api('/api/jobs/' + encodeURIComponent(jobId));
+    const job = (r && (r.job || r)) || {};
+    if (onTick) onTick(job);
+    const st = job.status;
+    if (st === 'done') return job;
+    if (st === 'failed' || st === 'canceled' || st === 'interrupted') throw mkErr({ error: (job.error && (job.error.message || job.error)) || ('AI 任务' + (st === 'failed' ? '失败' : st === 'canceled' ? '已取消' : '中断')), code: job.error && job.error.code }, 500);
+    if (Date.now() - t0 > timeoutMs) throw mkErr({ error: '等待 AI 任务超时（可稍后回到任务列表查看）', code: 'E_TIMEOUT' }, 504);
+    await sleep(1500);
+  }
+}
+async function startEnhance() {
+  const e = S.enh; const art = e && artById(e.aid); const t = curTask(); if (!e || !art || !t) return;
+  if (['working', 'previewing', 'suggesting', 'waiting', 'fetching', 'applying'].includes(e.stage)) return;
+  await refreshConfig();
+  const models = configuredModels();
+  const sel = E('m0EnhModel'); const modelId = (sel && sel.value) || e.modelId || (models[0] && models[0].id) || '';
+  if (sel && sel.value) e.modelId = sel.value;
+  if (!models.length) { e.stage = 'nomodel'; e.message = '还没有配置可用的模型：请先到设置里添加并启用一个模型。'; renderEnh(); return; }
+  e.modelId = modelId; e.stage = 'working'; e.message = ''; e.suggestions = []; e.review = {}; e.reasons = {}; e.requestId = null; e.jobId = null; e.job = null; e.preview = null; e.appliedArtifactId = null; e.applying = false;
+  setEnhNote(null, '');
+  renderEnh();
+  const base = '/api/artifacts/' + encodeURIComponent(art.id);
+  try {
+    const el = await api(base + '/ai-enhance/eligibility');
+    const elig = (el && (el.eligibility || el.result)) || el || {};
+    if (elig.eligible === false) {
+      e.stage = 'noteligible';
+      e.message = '这个产物不满足 AI 增强条件：' + (elig.reason || elig.message || '后端未给出原因');
+      setEnhNote('warn', e.message); renderEnh(); return;
+    }
+    e.stage = 'previewing'; renderEnh();
+    const pv = await api(base + '/ai-enhance/preview', { method: 'POST', body: { modelId } });
+    e.preview = pv || {}; e.requestId = (pv && (pv.requestId || pv.id)) || null;
+    e.stage = 'suggesting'; renderEnh();
+    const sg = await api(base + '/ai-enhance/suggest', { method: 'POST', body: { requestId: e.requestId, modelId } });
+    e.jobId = sg && (sg.jobId || (sg.job && sg.job.id) || (sg.job && sg.job.id));
+    if (e.jobId) { e.stage = 'waiting'; renderEnh(); await waitJob(e.jobId, (job) => { e.job = job; renderEnh(); }); }
+    e.stage = 'fetching'; renderEnh();
+    const list = await api(base + '/ai-suggestions');
+    const arr = (list && (list.suggestions || list.items || list.data)) || [];
+    e.suggestions = Array.isArray(arr) ? arr.map((s, i) => ({ id: s.id || ('s' + i), title: s.title || s.summary || s.name || '', detail: s.detail || s.description || s.reason || s.rationale || '', semantic: s.semantic || s.change || s.newSemantic || null, raw: s })) : [];
+    e.stage = 'review'; renderEnh();
+  } catch (err) { enhFail(e, err, '获取 AI 建议'); }
+}
+async function reviewSuggestion(id, decision, reason) {
+  const e = S.enh; if (!e || !e.requestId) return;
+  const base = '/api/artifacts/' + encodeURIComponent(e.aid);
+  try {
+    const body = { requestId: e.requestId };
+    if (decision === 'accept') body.accept = [id];
+    else if (decision === 'reject') { body.reject = [id]; if (reason) body.reasons = { [id]: reason }; }
+    else body.ignore = [id];
+    await api(base + '/ai-suggestions/review', { method: 'POST', body });
+    e.review[id] = decision; if (reason) e.reasons[id] = reason; else if (decision !== 'reject') delete e.reasons[id];
+    renderEnh();
+  } catch (err) { enhFail(e, err, '提交建议审阅'); }
+}
+async function applyEnhance() {
+  const e = S.enh; if (!e || e.applying) return;
+  const accepted = Object.keys(e.review).filter((k) => e.review[k] === 'accept');
+  if (!accepted.length) { toast('先同意至少一条建议，再应用到新产物', 2800); return; }
+  e.applying = true; e.stage = 'applying'; renderEnh();
+  const base = '/api/artifacts/' + encodeURIComponent(e.aid);
+  try {
+    const r = await api(base + '/ai-enhance/apply', { method: 'POST', body: { requestId: e.requestId, accept: accepted } });
+    const jobId = r && (r.jobId || (r.job && r.job.id));
+    if (jobId) { await waitJob(jobId, null, 300000); }
+    toast('AI 增强已应用，正在刷新产物列表…', 2600);
+    const d = await api('/api/tasks/' + encodeURIComponent(e.taskId));
+    if (!S.cur || S.cur.task.id !== e.taskId) return;
+    S.cur = d; S.curSig = taskSig(d);
+    const newIdv = r && (r.artifactId || r.newArtifactId || (Array.isArray(r.artifactIds) && r.artifactIds[0]));
+    const newArt = newIdv ? artById(newIdv) : (d.artifacts || []).find((a) => a.aiEnhanced && a.derivedFromArtifactId === e.aid);
+    e.stage = 'applied'; e.appliedArtifactId = newArt && newArt.id; e.applying = false;
+    setEnhNote(null, '');
+    if (newArt) { S.enh = null; E('m0Enh').hidden = true; setArtifact(newArt.id); }
+    else { renderResult(); renderEnh(); }
+    ensurePolling(); refreshTasks();
+  } catch (err) { e.applying = false; enhFail(e, err, '应用 AI 建议'); }
+}
+function renderEnh() {
+  const p = E('m0Enh'); if (!p) return;
+  const e = S.enh; if (!e) { p.hidden = true; p.innerHTML = ''; return; }
+  p.hidden = false;
+  const art = artById(e.aid);
+  if (!art) { p.innerHTML = '<h3>✦ AI 增强</h3><div class="m0-note">这个产物已不存在。</div>'; return; }
+  const models = configuredModels(); const st = e.stage || 'idle';
+  const accepted = Object.keys(e.review || {}).filter((k) => e.review[k] === 'accept');
+  let h = `<h3><span>✦ AI 增强</span><span class="m0-badge">${esc(artLabel(art))}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0EnhClose" aria-label="关闭 AI 增强面板">✕</button></h3>`;
+  h += `<label class="m0-field" for="m0EnhModel"><span>用哪个模型</span><select id="m0EnhModel" class="m0-sel"${models.length ? '' : ' disabled'}><option value="">${models.length ? '请选择模型' : '（尚未配置模型）'}</option>${models.map((m) => `<option value="${esc(m.id)}"${m.id === (e.modelId || '') ? ' selected' : ''}>${esc(m.name || m.model || m.provider || m.id)}</option>`).join('')}</select></label>`;
+  if (!models.length) h += '<div class="m0-note warn">还没有配置可用的模型：<button type="button" class="m0-link" id="m0EnhSet">去设置配置模型</button>。也可以继续用本地转换的结果。</div>';
+  h += '<div class="m0-note">流程：模型读产物结构与页面语义 → 给出修改建议 → 你逐条同意 / 拒绝（拒绝时可写理由）→ 应用到新产物；旧产物保留。数据只在本机后端和你配置的模型服务之间传输，密钥不会显示或记录。</div>';
+  if (st === 'idle') h += `<div><button type="button" class="m0-btn pri" id="m0EnhRun"${models.length ? '' : ' disabled'}>生成建议</button></div>`;
+  else if (st === 'nomodel') h += `<div class="m0-note warn">${esc(e.message)}</div>`;
+  else if (['working', 'previewing', 'suggesting', 'waiting', 'fetching'].includes(st)) {
+    const label = st === 'working' ? '正在检查这个产物能否做 AI 增强…' : st === 'previewing' ? '正在评估产物并估算范围…' : st === 'suggesting' ? '正在提交建议任务…' : st === 'fetching' ? '正在获取建议…' : '正在等待模型给出建议…';
+    const clk = e.job ? `（AI 任务：${esc(artStatusText(e.job))}${e.job.stage ? ' · ' + esc(e.job.stage) : ''}）` : '';
+    h += `<div class="m0-run-hd"><span class="m0-spin"></span><b>${esc(label)}</b><span class="m0-run-t">${clk}</span></div><div class="m0-bar ind"><i></i></div>`;
+  } else if (st === 'review') {
+    const list = e.suggestions || [];
+    if (!list.length) h += '<div class="m0-note">模型这次没有给出修改建议；可以把当前产物留作最终结果，或重新生成建议。</div>';
+    else {
+      h += `<div class="m0-sec-t"><span>建议审阅</span><small>${list.length} 条 · 已同意 ${accepted.length}</small></div>`;
+      for (const s of list) {
+        const rv = (e.review || {})[s.id] || '';
+        const title = s.title || '修改建议'; const detail = s.detail || '';
+        const sem = s.semantic ? esc(typeof s.semantic === 'string' ? s.semantic : JSON.stringify(s.semantic)) : '';
+        h += `<div class="sg" data-sid="${esc(s.id)}">
+          <div class="row" style="display:flex;align-items:center;gap:6px"><span class="t">${esc(title)}</span><span class="st ${rv === 'accept' ? 'acc' : rv === 'reject' ? 'rej' : rv === 'ignore' ? 'ign' : ''}">${rv === 'accept' ? '已同意' : rv === 'reject' ? '已拒绝' : rv === 'ignore' ? '已忽略' : '待审阅'}</span></div>
+          ${detail ? `<div class="r">${esc(detail)}</div>` : ''}${sem ? `<div class="r">语义：${sem}</div>` : ''}${(e.reasons || {})[s.id] ? `<div class="r">拒绝理由：${esc(e.reasons[s.id])}</div>` : ''}
+          <div class="acts"><button type="button" class="m0-btn sm${rv === 'accept' ? ' pri' : ''}" data-rv="accept" data-sid="${esc(s.id)}">同意</button><button type="button" class="m0-btn sm${rv === 'reject' ? ' danger' : ''}" data-rv="reject" data-sid="${esc(s.id)}">拒绝</button><button type="button" class="m0-btn sm ghost" data-rv="ignore" data-sid="${esc(s.id)}">忽略</button>${rv === 'reject' ? `<button type="button" class="m0-btn sm ghost" data-rv="focus-reason" data-sid="${esc(s.id)}">编辑理由</button>` : ''}</div>
+          ${rv === 'reject' ? `<div class="row" style="display:flex;gap:6px;margin-top:4px"><input type="text" class="m0-sel m0-reason" style="flex:1;min-width:0;height:28px" data-reason="${esc(s.id)}" placeholder="拒绝理由（可选，帮助模型理解）" value="${esc((e.reasons || {})[s.id] || '')}"><button type="button" class="m0-btn sm" data-rv="save-reason" data-sid="${esc(s.id)}">保存理由</button></div>` : ''}
+        </div>`;
+      }
+      h += `<div class="m0-row"><button type="button" class="m0-btn pri" id="m0EnhApply"${accepted.length ? '' : ' disabled'}>应用已同意的建议，生成新产物</button><button type="button" class="m0-btn ghost sm" id="m0EnhRedo">重新生成建议</button></div>`;
+    }
+  } else if (st === 'applying') h += '<div class="m0-run-hd"><span class="m0-spin"></span><b>正在应用建议并生成新产物…</b></div><div class="m0-bar ind"><i></i></div>';
+  else if (st === 'applied') h += `<div class="m0-note ok">已应用到新产物${e.appliedArtifactId ? '（旧产物保留，可在产物切换条里对比）' : '；产物列表已刷新'}。</div>`;
+  else if (st === 'unsupported' || st === 'error' || st === 'noteligible') {
+    h += `<div class="m0-note ${st === 'unsupported' ? 'warn' : st === 'error' ? 'bad' : ''}">${esc(e.message)}</div>`;
+    if (st !== 'noteligible' && models.length) h += '<div><button type="button" class="m0-btn sm" id="m0EnhRun">再试一次</button></div>';
+  }
+  p.innerHTML = h;
+  const byId = (id) => E(id);
+  const cb = byId('m0EnhClose'); if (cb) cb.onclick = () => { p.hidden = true; };
+  const sb = byId('m0EnhSet'); if (sb) sb.onclick = () => openSettings('model');
+  const rb = byId('m0EnhRun'); if (rb) rb.onclick = () => { startEnhance(); };
+  const rd = byId('m0EnhRedo'); if (rd) rd.onclick = () => { startEnhance(); };
+  const ab = byId('m0EnhApply'); if (ab) ab.onclick = () => { applyEnhance(); };
+  const sel = byId('m0EnhModel'); if (sel) sel.onchange = () => { e.modelId = sel.value; };
+  $$('button[data-rv]', p).forEach((b) => {
+    b.onclick = () => {
+      const sid = b.dataset.sid, rv = b.dataset.rv;
+      const inp = p.querySelector('input.m0-reason');
+      if (rv === 'focus-reason') { if (inp) { inp.focus(); inp.select(); } return; }
+      if (rv === 'save-reason') { const v = inp ? inp.value.trim() : ''; e.reasons[sid] = v; if (v) reviewSuggestion(sid, 'reject', v); else { renderEnh(); } return; }
+      reviewSuggestion(sid, rv);
+    };
+  });
+}
+
+/* ---------------- 事件绑定 ---------------- */
+function bindResultDom() {
+  E('m0Vt').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); });
+  E('m0FullBtn').addEventListener('click', () => toggleFull());
+  E('m0ArtBar').addEventListener('click', (e) => { const b = e.target.closest('.m0-art'); if (!b) return; if (b.dataset.runtime) openRuntime(artById(b.dataset.aid)); else setArtifact(b.dataset.aid); });
+  E('m0PageBar').addEventListener('click', (e) => {
+    const pg = e.target.closest('button.m0-pg'); if (pg) { setPage(pg.dataset.side === 'b' ? 'b' : 'a', Number(pg.dataset.page) || 1); return; }
+    if (e.target.closest('#m0AB')) { toggleAB(); return; }
+    if (e.target.closest('#m0SwapAB')) { swapAB(); return; }
+  });
+  E('m0Banner').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go]'); if (!b) return;
+    if (b.dataset.go === 'web-new') openPrimary('web');
+    else if (b.dataset.go === 'retry-open') { const id = S.router.state.taskId; if (id) openTask(id); }
+  });
+  E('m0Res').addEventListener('click', (e) => {
+    const r = e.target.closest('[data-retry-shot]'); if (r) { renderShots(); return; }
+    const ro = e.target.closest('[data-retry-open]'); if (ro) { const id = S.router.state.taskId; if (id) openTask(id); }
+  });
+  E('m0ResetBtn1').addEventListener('click', clickReset);
+  E('m0ResetBtn2').addEventListener('click', clickReset);
+  E('m0HomeBtn').addEventListener('click', () => { const v = curView(); homeArtifacts(v && v.ab ? 'ab' : 'current'); });
+  E('m0ZoomIn').addEventListener('click', () => zoomStep(0.1));
+  E('m0ZoomOut').addEventListener('click', () => zoomStep(-0.1));
+  E('m0ZoomVal').addEventListener('click', () => zoomStep(0));
+  E('m0Link').addEventListener('change', () => {
+    S.rst = setLink(S.rst, E('m0Link').checked ? 'on' : 'off');
+    lsSet(LS_LINK, S.rst.link);
+    toast(S.rst.link === 'on' ? '重置联动已开启：重置原网页时右侧当前产物一起回到首页' : '重置联动已关闭：重置只影响左侧网页', 2800);
+  });
+  E('m0OpenAxure').addEventListener('click', () => actOpen('open-axure'));
+  E('m0Reveal').addEventListener('click', () => actOpen('reveal'));
+  E('m0OpenBrowser').addEventListener('click', () => actOpen('browser'));
+  E('m0EnhBtn').addEventListener('click', () => openEnhPanel(true));
+}
+function bindShell() {
+  E('m0Nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-primary]'); if (b) openPrimary(b.dataset.primary); });
+  E('m0NewTask').addEventListener('click', openNewTask);
+  const tf = E('taskFilters'); if (tf) tf.addEventListener('click', (e) => { const b = e.target.closest('button[data-f]'); if (b) { S.filter = b.dataset.f; renderTaskList(); } });
+  const tq = E('taskQ'); if (tq) tq.addEventListener('input', () => { S.q = tq.value || ''; renderTaskList(); });
+  const tl = E('taskList');
+  tl.addEventListener('click', (e) => { const del = e.target.closest('[data-del]'); if (del) { e.stopPropagation(); deleteTask(del.dataset.del); return; } const it = e.target.closest('.m0-task'); if (it) openTaskFromList(it.dataset.id); });
+  tl.addEventListener('keydown', (e) => { if (e.key !== 'Enter' && e.key !== ' ') return; const it = e.target.closest('.m0-task'); if (it && e.target === it) { e.preventDefault(); openTaskFromList(it.dataset.id); } });
+  const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
+  const am = E('aiModel'); if (am) am.addEventListener('change', async () => { const v = am.value; if (!v) return; try { await api('/api/config', { method: 'POST', body: { activeModelId: v } }); await refreshConfig(); renderAiModelSelect(); } catch (e) { toast('切换模型失败：' + friendly(e), 3200); } });
+  bindDrop();
+  document.addEventListener('click', (e) => {
+    const pop = E('m0ResetPop'); if (!pop || pop.hidden) return;
+    if (e.target.closest('#m0ResetPop') || e.target.closest('.m0-reset-btn')) return;
+    closeResetPop(true);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const setP = E('setPage'); if (setP && !setP.hidden) return; // 设置页的 Esc 交给旧代码
+    if (e.defaultPrevented) return;
+    const pop = E('m0ResetPop');
+    if (pop && !pop.hidden) { e.preventDefault(); closeResetPop(true); return; }
+    const enh = E('m0Enh');
+    if (enh && !enh.hidden) { e.preventDefault(); enh.hidden = true; return; }
+    if (S.full) { e.preventDefault(); exitFull(); return; }
+  });
+  let rt = 0;
+  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { syncStage(); const pop = E('m0ResetPop'); if (pop && !pop.hidden && S.rst.confirming) showResetPop(confirmTextFor(), false); }, 80); });
+  window.addEventListener('beforeunload', () => { captureViewState(); });
+}
+function confirmTextFor() {
+  try { return S.rst.link === 'on' ? '重置网页到初始页面？你在网页里点到/输入的内容会丢失；右侧 Axure 也会回到首页/初始面板状态（可在对照工具条关闭「重置联动」）；转换继续进行。' : '重置网页到初始页面？你在网页里点到/输入的内容会丢失，右侧原型不受影响，转换继续进行。'; } catch (e) { return '重置网页到初始页面？'; }
+}
+
+/* ---------------- 路由恢复 / 启动 ---------------- */
+async function resumeLegacyPending(p) {
+  // 刷新时本地转换仍在后台跑（或刚结束）：按 pending.jobId 续查进度，完成后找到统一的 legacy 任务再打开；不重复提交。
+  const run = { method: p.method || 'local', cid: p.cid, jobId: p.jobId, t0: p.startedAt || Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'waiting', name: p.name || '', legacyStage: '' };
+  S.running = run; S.router.setPrimary('web'); renderChrome(); renderFilePage(); renderRunPanel();
+  let misses = 0;
+  for (;;) {
+    if (S.running !== run) return;
+    let pr = null; try { pr = await api('/api/progress?id=' + encodeURIComponent(run.jobId)); } catch (e) {}
+    if (pr) {
+      misses = 0;
+      const lbl = [pr.label ? String(pr.label) : '', pr.step && pr.total ? (pr.step + '/' + pr.total) : ''].filter(Boolean).join(' · ');
+      if (lbl) { run.legacyStage = lbl; renderRunPanel(); }
+      if (pr.done) {
+        if (pr.status === 'failed' || pr.canceled) {
+          S.running = null; clearPending(); run.phase = 'failed';
+          run.error = mkErr({ error: pr.error || (pr.canceled ? '上次的本地转换已取消' : '上次的本地转换失败'), code: 'E_LEGACY_FAILED' }, 500);
+          renderGo(); renderRunPanel(); refreshTasks(); return;
+        }
+        break;
+      }
+    } else {
+      const hit = S.tasks.find((t) => (t.legacy && t.legacy.legacyId === run.jobId) || t.legacyId === run.jobId);
+      if (hit) break;
+      misses += 1;
+      if (misses >= 3) {
+        if (S.running === run) { S.running = null; clearPending(); toast('上次的本地转换没有找到结果记录（可能服务重启或已取消），请重新选择文件', 4200); renderGo(); renderRunPanel(); }
+        return;
+      }
+    }
+    await sleep(900);
+  }
+  if (S.running !== run) return;
+  S.running = null; clearPending(); renderGo();
+  const taskId = await findLegacyTaskByJob(run.jobId);
+  renderTaskList();
+  if (taskId) { run.phase = 'done'; run.doneCount = 1; renderRunPanel(); try { await openTask(taskId, { fromConvert: true, thenEnhance: run.method === 'ai' }); } catch (e) {} await refreshTasks(); }
+  else { run.phase = 'failed'; run.error = mkErr({ error: '上次的本地转换结束了，但统一任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。', code: 'E_TASK_SYNC' }, 404); renderRunPanel(); await refreshTasks(); }
+}
+async function restoreRoute() {
+  // 0) 上次的本地转换还没结束/刚结束：按 jobId 续查进度（不重复提交）
+  if (S.pending && S.pending.kind === 'local-legacy' && S.pending.jobId) {
+    resumeLegacyPending(S.pending).catch(() => { clearPending(); });
+    return;
+  }
+  // 1) 上次未完成的转换：已拿到 taskId 就直接回到结果工作区并继续等
+  if (S.pending && S.pending.taskId) {
+    const pid = S.pending.taskId;
+    try {
+      const d = await api('/api/tasks/' + encodeURIComponent(pid));
+      toast('上次的转换已创建任务，正在打开结果…', 2800);
+      const run = { method: S.pending.method || 'local', cid: S.pending.cid, t0: S.pending.startedAt || Date.now(), taskId: pid, jobIds: [], artifactIds: [], detail: d, error: null, phase: 'waiting', name: S.pending.name || '' };
+      const arts = d.artifacts || [];
+      const stillActive = arts.some((a) => ['queued', 'running'].includes(a.status));
+      clearPending();
+      await openTask(pid);
+      if (stillActive) { /* 轮询已由 ensurePolling 接管 */ }
+      return;
+    } catch (e) { clearPending(); }
+  } else if (S.pending) { clearPending(); }
+  const saved = lsGet(LS_ROUTE, null);
+  if (saved && PRIMARY_IDS.includes(saved.primary)) {
+    S.router.state.primary = saved.primary;
+    S.router.state.checkPanel = CHECK_PANELS.includes(saved.checkPanel) ? saved.checkPanel : null;
+    if (saved.primary === 'check') { renderChrome(); enterCheck(S.router.state.checkPanel || 'checkup'); return; }
+    if (saved.primary === 'ai') { renderChrome(); enterAiFresh(); return; }
+    if (saved.taskId) {
+      const exists = S.tasks.some((t) => t.id === saved.taskId);
+      if (exists) { await openTaskFromList(saved.taskId); return; }
+    }
+    renderChrome(); renderFilePage(); return;
+  }
+  renderChrome(); renderFilePage();
+}
+function moveLegacyNodes() {
+  try { const ck = E('m0CheckSlot'); const cv = E('checkupView'); if (ck && cv) ck.appendChild(cv); } catch (e) {}
+  try { const sa = E('m0SceneSlot'); const sv = E('sceneView'); if (sa && sv) { sa.appendChild(sv); sv.hidden = true; } } catch (e) {}
+  try { const ah = E('m0AiHost'); const ap = E('aiPanel'); if (ah && ap) { ah.appendChild(ap); ap.hidden = false; } } catch (e) {}
+  try {
+    const sec = E('m0ModelSec');
+    if (sec) { const row = E('rowApi'); if (row) sec.appendChild(row); const apis = E('aiApis'); if (apis) sec.appendChild(apis); }
+  } catch (e) {}
+  try { const q = E('taskQ'); if (q && !E('m0Pool')) { const p = document.createElement('div'); p.id = 'm0Pool'; p.className = 'm0-pool'; p.style.cssText = 'padding:2px 12px 6px'; q.insertAdjacentElement('afterend', p); } } catch (e) {}
+}
+async function bootShell() {
+  window.__M0_SHELL__ = true;
+  document.body.classList.add('m0');
+  buildFileDom(); buildAiDom(); buildCheckDom(); buildResultDom();
+  moveLegacyNodes();
+  // 旧全局钩子 → M0 路由
+  window.__openWorkspace = (kind) => { if (S.leaveCheck) return; ourWorkspace(kind); };
+  window.setWorkspace = window.__openWorkspace;
+  window.refreshCheckupTasks = () => { refreshTasks(); };
+  window.selectTask = (id) => openTaskFromList(id);
+  window.openTask = (id) => openTaskFromList(id);
+  window.renderTasks = () => renderTaskList();
+  window.showCheckupLoadError = () => {};
+  bindShell();
+  try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
+  try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
+  const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews };
+  await refreshConfig();
+  renderAiModelSelect();
+  await refreshTasks();
+  await restoreRoute();
+  setInterval(() => {
+    if (S.running) {
+      const sec = Math.round((Date.now() - S.running.t0) / 1000);
+      const c = E('m0RunClock'); if (c) c.textContent = '已等待 ' + sec + ' 秒';
+      const a = E('m0AiClock'); if (a) a.textContent = '已等待 ' + sec + ' 秒';
+    }
+    if (S.poll.taskId && S.cur) updateBanner();
+  }, 1000);
+  setInterval(() => { if (S.tasksLoaded && !S.running && document.visibilityState !== 'hidden') refreshTasks(); }, 8000);
+  window.__m0Ready = true;
+}
+bootShell().catch((e) => { try { console.error('[m0] boot failed', e); toast('界面启动失败：' + (e && e.message || e), 6000); } catch (_) {} });

@@ -2604,7 +2604,7 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
     }
     # 顶层 metrics 由 pages 按物理面积/总检查项数精确加权聚合（P3-2）
     _SUM_KEYS = (
-        "text_overlap_count", "text_clip_count", "missing_glyph_count",
+        "text_overlap_count", "text_image_overlap_count", "text_clip_count", "missing_glyph_count",
         "kinsoku_violation_count", "container_overflow_count", "box_overlap_count",
         "declared_position_mismatch_count",
         "duplicate_name_count", "interaction_dangling_targets", "invisible_text_count",

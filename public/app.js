@@ -3668,6 +3668,8 @@ function bind() {
 }
 
 (async function boot() {
+  // M0 壳：由 /static/m0.js 接管启动与全部视图；旧 boot 只保留给非 M0 页面兜底
+  if (window.__M0_SHELL__) { window.__legacyBoot = boot; return; }
   loadTasks();
   injectLocalStyles();
   bind();

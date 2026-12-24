@@ -6,7 +6,7 @@ import os
 import re
 from rp_language import FONT_SIZE_TOKENS, FONT_WEIGHT_TOKENS, RADIUS_TOKENS, SPACING_TOKENS
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
-from .fonts import KINSOKU_HEAD, KINSOKU_TAIL, _measure_line_with_fallbacks, describe_unrenderable_glyphs, is_glyph_renderable_in_pingfang, load_fallback_font, load_font, resolve_glyph_font_path, wrap_text
+from .fonts import KINSOKU_HEAD, KINSOKU_TAIL, _measure_line_with_fallbacks, _tokenize_for_wrap, describe_unrenderable_glyphs, is_glyph_renderable_in_pingfang, load_fallback_font, load_font, resolve_glyph_font_path, wrap_text
 from .tokens import blend_hex_over_rgb, contrast_ratio_rgb, hex_to_rgba_tuple, parse_padding
 
 
@@ -158,7 +158,7 @@ def text_ink_geometry(child, scale=1):
                     line_metrics.append((lw, lh, lmy))
             max_lh = max((m[1] for m in line_metrics), default=font_size)
             _lh_override = child.get("lineHeight")
-            line_step = int(round(float(_lh_override))) if isinstance(_lh_override, (int, float)) and _lh_override > 0 \
+            line_step = int(round(float(_lh_override) * scale)) if isinstance(_lh_override, (int, float)) and _lh_override > 0 \
                 else max(int(round(font_size * 1.35)), max_lh)
             ink_w = max((m[0] for m in line_metrics), default=0)
             ink_h = (len(line_metrics) - 1) * line_step + line_metrics[-1][1]
@@ -336,19 +336,99 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
         font_weight = int(ch.get("weight", 400))
         spans = ch.get("spans")
         if isinstance(spans, list) and spans:
-            cur_x = tx
-            base_bottom = ink_rect[1] + ink_rect[3]
+            padding = _text_padding_x(ch, s)
+            avail_w = max(1, cw - 2 * padding)
+            base_color = ch.get("color", "#1E293B")
+            runs = []
             for sp in spans:
                 stxt = str(sp.get("text", ""))
                 if not stxt:
                     continue
                 s_sz = max(8, int(round(int(sp.get("fontSize", sp.get("size", ch.get("size", 14)))) * s)))
                 s_wt = int(sp.get("fontWeight", sp.get("weight", ch.get("weight", 400))))
-                sw, sh, sy0 = _measure_line_with_fallbacks(stxt, s_sz, s_wt)
-                sy = base_bottom - (sy0 + sh)
-                scol = hex_to_rgba_tuple(sp.get("_resolved_color") or sp.get("color") or ch.get("color", "#1E293B"), 1.0)
-                _draw_text_with_fallbacks(draw, (cur_x, sy), stxt, s_sz, s_wt, scol)
-                cur_x += sw
+                scol = hex_to_rgba_tuple(sp.get("_resolved_color") or sp.get("color") or base_color, 1.0)
+                runs.append((stxt, s_sz, s_wt, scol))
+            if not runs:
+                return
+            _lh = ch.get("lineHeight")
+            line_step = int(round(float(_lh) * s)) if isinstance(_lh, (int, float)) and _lh > 0 \
+                else max(int(round(font_size * 1.35)), font_size)
+            allow_wrap = (
+                (ch.get("kind") != "rect" or bool(ch.get("wrap")))
+                and (not ch.get("worstCase") or bool(ch.get("wrap")))
+                and (ch_val >= int(round(font_size * 2.1)) or bool(ch.get("wrap"))
+                     or any("\n" in r[0] for r in runs))
+            )
+            # 富文本按 token 折行，保留每个 span 的字号/字重/颜色；此前这里只画单行，
+            # 导致多行说明框在预览里冲出容器右缘（原生 Axure 文本框本身会按宽换行）。
+            lines = [[]]
+            cur_w = 0
+
+            def _add_token(tok, s_sz, s_wt, scol, force_break=False):
+                nonlocal cur_w
+                tw, _th, _ = _measure_line_with_fallbacks(tok, s_sz, s_wt)
+                if force_break:
+                    lines.append([])
+                    cur_w = 0
+                if tok.isspace():
+                    if not lines[-1]:
+                        return
+                    if cur_w + tw > avail_w:
+                        lines.append([])
+                        cur_w = 0
+                        return
+                    lines[-1].append((tok, s_sz, s_wt, scol))
+                    cur_w += tw
+                    return
+                if lines[-1] and cur_w + tw > avail_w:
+                    lines.append([])
+                    cur_w = 0
+                if tw > avail_w:
+                    for part in tok:
+                        pw, _ph, _ = _measure_line_with_fallbacks(part, s_sz, s_wt)
+                        if lines[-1] and cur_w + pw > avail_w:
+                            lines.append([])
+                            cur_w = 0
+                        lines[-1].append((part, s_sz, s_wt, scol))
+                        cur_w += pw
+                    return
+                lines[-1].append((tok, s_sz, s_wt, scol))
+                cur_w += tw
+
+            for stxt, s_sz, s_wt, scol in runs:
+                if not allow_wrap:
+                    lines[0].append((stxt, s_sz, s_wt, scol))
+                    continue
+                segs = stxt.split("\n")
+                for seg_i, seg in enumerate(segs):
+                    if seg_i > 0:
+                        lines.append([])
+                        cur_w = 0
+                    if not seg:
+                        continue
+                    for tok in _tokenize_for_wrap(seg):
+                        _add_token(tok, s_sz, s_wt, scol)
+            if len(lines) <= 1:
+                base_h = ink_rect[3]
+            else:
+                base_h = _measure_line_with_fallbacks("Ag", font_size, font_weight)[1]
+            for idx, line in enumerate(lines):
+                if not line:
+                    continue
+                line_bottom = ink_rect[1] + idx * line_step + base_h
+                cur_x = tx
+                j = 0
+                while j < len(line):
+                    tok0, sz0, wt0, col0 = line[j]
+                    buf = tok0
+                    j += 1
+                    while j < len(line) and line[j][1] == sz0 and line[j][2] == wt0 and line[j][3] == col0:
+                        buf += line[j][0]
+                        j += 1
+                    sw, sh, sy0 = _measure_line_with_fallbacks(buf, sz0, wt0)
+                    sy = line_bottom - (sy0 + sh)
+                    _draw_text_with_fallbacks(draw, (cur_x, sy), buf, sz0, wt0, col0)
+                    cur_x += sw
         else:
             color_rgba = hex_to_rgba_tuple(ch.get("color", "#1E293B"), 1.0)
             padding = _text_padding_x(ch, s)
@@ -364,7 +444,15 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
             # 判定保持一致）。原逻辑不比较墨迹宽、直接拿 avail_w - 2 去 wrap_text，
             # 会让 4 个 12px 汉字（墨迹 48，控件宽 50）被误折成 3+1 两行 ——
             # visual-gradient 的「贴图资源 / 直出图片」胶囊标签就是这样被折行的。
-            if can_multiline and (ink_rect[2] > avail_w or "\n" in text_str):
+            # 注意：ink_rect 可能已经是 text_ink_geometry 折行后的结果，直接拿它
+            # 再和 avail_w 比较会永远“放得下”，于是预览只画单行并冲出容器。
+            # 这里必须用单行墨迹宽判定是否折行。
+            if all(is_glyph_renderable_in_pingfang(c) for c in text_str):
+                _sbb = load_font(font_size, font_weight).getbbox(text_str)
+                _single_w = _sbb[2] - _sbb[0]
+            else:
+                _single_w = _measure_line_with_fallbacks(text_str, font_size, font_weight)[0]
+            if can_multiline and (_single_w > avail_w or "\n" in text_str):
                 fsz_1x = max(8, int(ch.get("size", 14)))
                 avail_w_1x = max(1, int(round(avail_w / float(s))) + 8)
                 cand_lines = wrap_text(text_str, avail_w_1x, fsz_1x, font_weight)
@@ -603,6 +691,16 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         for _prev in flat[:_idx]:
             if _prev.get("_whenHiddenPreview") or _prev.get("_explicitHidden") or _prev.get("visible") is False:
                 continue
+            # SVG 折线/圆环/色块等矢量图形（paths）与位图不是文字容器，不能当底色。
+            # 之前只看“填充色是否覆盖文字中心”，会把图表里的环形段/折线包围盒
+            # 误当文字背景，把深色底上可读的浅色字判成不可见。
+            # 例外：把纯色面板/卡片栅格化成的整块底图（bg- 前缀且带纯色 fill）
+            # 仍是文字真实底色（如弹窗的白色面板），必须参与合成。
+            if _prev.get("paths"):
+                continue
+            if str(_prev.get("kind", "")) == "image":
+                if not (str(_prev.get("name", "")).startswith("bg-") and (_prev.get("fill") or _prev.get("gradient"))):
+                    continue
             _pf = _audit_effective_fill(_prev)
             if not _pf:
                 continue
@@ -699,8 +797,8 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
     applicability = {
         "detectedLayouts": sorted(detected_layouts),
         "rulesByLayout": {
-            "flow(column/row/grid)": ["no_text_clip", "no_text_overlap", "no_container_overflow", "no_box_overlap", "spacing_ok", "font_ok", "whitespace_ok"],
-            "free(stack)": ["no_text_clip", "no_text_overlap", "declared_position_ok"],
+            "flow(column/row/grid)": ["no_text_clip", "no_text_overlap", "no_text_image_overlap", "no_container_overflow", "no_box_overlap", "spacing_ok", "font_ok", "whitespace_ok"],
+            "free(stack)": ["no_text_clip", "no_text_overlap", "no_text_image_overlap", "declared_position_ok"],
         },
     }
 
@@ -921,6 +1019,61 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
                                  "box": [a["x"], a["y"], a["w"], a["h"]], "inkBox": ink, "inkBox2": other_ink,
                                  "overlap": [ix1, iy1, ix2 - ix1, iy2 - iy1],
                                  "detail": f"文字墨迹 '{a.get('name', '')}' 与 '{b.get('name', '')}' 重叠 {ix2 - ix1}×{iy2 - iy1}px"})
+
+    # 6c. 文字 ↔ 图片/图标重叠检查：图标（emoji 位图、星标、装饰小图）压在文字墨迹上
+    # 时文字会被盖住，即使字体度量本身没有溢出。整页背景图/带 bg- 前缀的底板图不参与。
+    # 只判「图片绘制顺序在文字之后」的压盖：图片在文字下方时（盾牌徽章上叠字、
+    # 照片上排标题）文字画在最上层，是设计内的叠加，不算不可读。
+    _ti_order = {id(c): i for i, c in enumerate(flat)}
+    text_image_overlap_count = 0
+    _ti_img_w = root_node.get("_w") or root_node.get("w") or 0
+    _ti_img_h = root_node.get("_h") or root_node.get("h") or 0
+    _ti_images = []
+    for _ic in flat:
+        if str(_ic.get("kind", "")) != "image":
+            continue
+        if _ic.get("_whenHiddenPreview") or _ic.get("_explicitHidden") or _ic.get("visible") is False:
+            continue
+        if _ic.get("inModal") or _ic.get("_deviceShellPiece") or "-img-device-" in str(_ic.get("name", "")):
+            continue
+        _iname = str(_ic.get("name", ""))
+        if _iname.startswith("bg-") or _iname.startswith("bg_"):
+            continue
+        _iw, _ih = float(_ic.get("w", 0) or 0), float(_ic.get("h", 0) or 0)
+        if _iw <= 0 or _ih <= 0:
+            continue
+        # 整页/大面积底图（照片、海报）不当作“压字图标”
+        if _ti_img_w and _ti_img_h and _iw >= 0.5 * _ti_img_w and _ih >= 0.5 * _ti_img_h:
+            continue
+        _ti_images.append((_ic, _iw, _ih))
+    for a in text_boxes:
+        ink = ink_boxes[id(a)]
+        ix, iy, iw, ih = ink
+        if iw <= 0 or ih <= 0:
+            continue
+        _ink_area = float(iw * ih)
+        for _ic, _iw, _ih in _ti_images:
+            if _ti_order.get(id(_ic), -1) < _ti_order.get(id(a), -1):
+                continue
+            _ox, _oy = float(_ic.get("x", 0)), float(_ic.get("y", 0))
+            _x0, _y0 = max(ix, _ox), max(iy, _oy)
+            _x1, _y1 = min(ix + iw, _ox + _iw), min(iy + ih, _oy + _ih)
+            _ow, _oh = _x1 - _x0, _y1 - _y0
+            if _ow < 3 or _oh < 3:
+                continue
+            _ov_area = float(_ow * _oh)
+            _img_area = float(_iw * _ih)
+            # 只占图标或文字极小一角（抗锯齿/贴边）不算压字
+            if _ov_area < 0.2 * min(_ink_area, _img_area):
+                continue
+            text_image_overlap_count += 1
+            failures.append({"gate": "no_text_image_overlap", "severity": "structural",
+                             "widget": a.get("name", ""), "widget2": _ic.get("name", ""),
+                             "text": str(a.get("text", ""))[:80],
+                             "box": [a.get("x"), a.get("y"), a.get("w"), a.get("h")], "inkBox": ink,
+                             "imageBox": [_ox, _oy, _iw, _ih],
+                             "overlap": [_x0, _y0, _ow, _oh],
+                             "detail": f"文字 '{a.get('name', '')}' 墨迹被图片 '{_ic.get('name', '')}' 覆盖 {round(_ow)}×{round(_oh)}px"})
 
     # 6b. 2D 容器边界溢出与同级兄弟盒子碰撞证明器 (Spatial Prover) + 声明式坐标一致性校验
     container_overflow_count = 0
@@ -1180,6 +1333,7 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
         "whitespace_ratio_pct": whitespace_ratio_pct,
         "color_count": len(colors),
         "text_overlap_count": text_overlap_count,
+        "text_image_overlap_count": text_image_overlap_count,
         "text_clip_count": text_clip_count,
         "missing_glyph_count": missing_glyph_count,
         "kinsoku_violation_count": kinsoku_violation_count,
@@ -1227,6 +1381,7 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
     structural_gates = {
         "button_text_alignment_ok": not alignment_mismatches,
         "no_text_overlap": text_overlap_count == 0,
+        "no_text_image_overlap": text_image_overlap_count == 0,
         "no_text_clip": text_clip_count == 0,
         "no_missing_glyphs": missing_glyph_count == 0,
         "no_kinsoku_violation": kinsoku_violation_count == 0,
@@ -1334,7 +1489,7 @@ def summarize_scene_audits(scenes, strict_audit=False):
         for failure in audit.get("failures", []):
             failures.append({**failure, "sceneId": scene["id"], "page": scene.get("page", "")})
         warnings.extend(f"[{scene['id']}] {warning}" for warning in audit.get("warnings", []))
-    sum_keys = ("text_overlap_count", "text_clip_count", "missing_glyph_count", "kinsoku_violation_count",
+    sum_keys = ("text_overlap_count", "text_image_overlap_count", "text_clip_count", "missing_glyph_count", "kinsoku_violation_count",
                 "container_overflow_count", "box_overlap_count", "declared_position_mismatch_count",
                 "duplicate_name_count", "interaction_dangling_targets", "invisible_text_count")
     metrics = {key: sum(int(a["metrics"].get(key, 0) or 0) for a in audits) for key in sum_keys}

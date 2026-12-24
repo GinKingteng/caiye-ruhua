@@ -18,6 +18,8 @@ import { parseRp1 } from './rp1parse.mjs';
 import { dirname, join, basename, resolve, sep } from 'node:path';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mountCheckup } from './checkup/http.mjs';
+import { createTaskStore } from './lib/task-store.mjs';
+import { createTaskApi } from './lib/task-api.mjs';
 import { mountScene } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
@@ -382,6 +384,15 @@ try {
     console.warn('[config] outDir 指向临时目录，已忽略并回退默认产物目录：', _cfg.outDir);
   }
 } catch { /* 首次运行没有配置文件 */ }
+
+/* ---------- 共识 v3.1 任务库（唯一事实源）：<DATA_DIR>/tasks|artifacts|jobs|index.json|idempotency ---------- */
+try { mkdirSync(OUT, { recursive: true }); } catch { /* 目录由后续写入再建 */ }
+const taskStore = createTaskStore({ dataDir: DATA_DIR, outDir: OUT });
+try { taskStore.recoverJobs(); } catch (e) { console.error('[tasks] recoverJobs 失败：', (e && e.stack) || e); }
+const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT });
+// 可测试/调试入口（只读访问；不改变持久化位置）
+globalThis.__CAIYE_TASK_STORE__ = taskStore;
+globalThis.__CAIYE_TASK_API__ = taskApi;
 /* 打包进 app 的 Python 运行时：Resources/pyenv/python + Resources/pyenv/site
    有这个就不依赖系统 Python，也不依赖用户填的解释器路径。 */
 const PY_HOME = join(dirname(HERE), 'pyenv', 'python');
@@ -4438,6 +4449,11 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, { ok: true, changed, enabled: usage.isEnabled() });
     }
+    // 共识 v3.1 新 API（/api/tasks、/api/jobs、/api/artifacts）：沿用上面的鉴权（X-Caiye-Token 或本机 cookie），旧接口此前均已处理，不受影响
+    if (path === '/api/tasks' || path.startsWith('/api/tasks/') || path.startsWith('/api/jobs/') || path.startsWith('/api/artifacts/')) {
+      const handled = await taskApi.handle(req, res, { path, url, send, readBody });
+      if (handled !== false) return;
+    }
     if (path.startsWith('/api/checkup/')) {
       const handled = await checkup.handle(req, res, { pathname: path, url });
       if (handled !== false) return;
@@ -4464,7 +4480,7 @@ const server = http.createServer(async (req, res) => {
       const f = join(HERE, 'public', path.slice(8));
       if (!existsSync(f)) return send(res, 404, { error: 'not found' });
       const ext = f.split('.').pop();
-      const type = ext === 'css' ? 'text/css' : ext === 'js' ? 'text/javascript' : ext === 'json' ? 'application/json' : 'application/octet-stream';
+      const type = ext === 'css' ? 'text/css' : (ext === 'js' || ext === 'mjs') ? 'text/javascript' : ext === 'json' ? 'application/json' : 'application/octet-stream';
       res.setHeader('Cache-Control', 'no-store');
       return send(res, 200, readFileSync(f), type + '; charset=utf-8');
     }
