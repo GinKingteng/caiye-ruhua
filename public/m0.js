@@ -850,7 +850,9 @@ async function pollRun(run) {
       return;
     }
     // 一直 queued / 无任何阶段进展：多半是执行器没接线（或后端繁忙）。如实告知，不伪造成功。
-    const noProgress = pool.length > 0 && pool.every((a) => ['queued', 'running'].includes(a.status) && !a.stage && !(a.progress && Number(a.progress.completed || 0) > 0 && Number(a.progress.total || 0) > 0));
+    // 只有产物仍停在 queued（后端 worker 没领到活）才视为执行器未就绪；
+    // 状态已是 running 说明 worker 正在处理，大页面转换耗时可能超过 15 秒，不能误判为未接入。
+    const noProgress = pool.length > 0 && pool.every((a) => a.status === 'queued');
     if (noProgress) {
       if (!queuedSince) queuedSince = Date.now();
       const waitMs = Date.now() - queuedSince;
@@ -871,7 +873,8 @@ async function pollRun(run) {
 async function cancelConvert() {
   const run = S.running; if (!run) return;
   run.canceled = true; S.running = null; clearPending();
-  if (run.method === 'full' && run.taskId && run.jobIds && run.jobIds.length) {
+  // 本地转换（method=standard）与完整交互版都走新任务 API：必须取消新 Job，不能回退到旧 /api/cancel。
+  if (run.taskId && run.jobIds && run.jobIds.length) {
     for (const j of run.jobIds) { try { await api('/api/jobs/' + encodeURIComponent(j) + '/cancel', { method: 'POST', body: {} }); } catch (e) {} }
   } else if (run.jobId) {
     try { await api('/api/cancel', { method: 'POST', body: { id: run.jobId } }); } catch (e) {}

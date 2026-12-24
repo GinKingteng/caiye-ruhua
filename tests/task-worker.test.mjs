@@ -119,6 +119,29 @@ test('convert 抛异常 / 未产出 rp：job failed，不留下 running', async 
   assert.equal(env2.store.getJob(job.id).status, 'failed');
 });
 
+test('running 中被取消：转换返回后落 canceled，不写回 done、不覆盖产物元数据', async () => {
+  const env = mkEnv();
+  const base = fakeConvert(env.outDir);
+  const convert = async (args) => {
+    const res = await base(args);
+    // 模拟用户在转换进行中点「取消」：cancelJob 对 running 只打 canceledRequested
+    env.store.cancelJob(args.job.id);
+    return res;
+  };
+  const worker = createTaskWorker({ store: env.store, convert, outDir: env.outDir });
+  const queued = env.store.listJobs({ status: 'queued' });
+  const r = await worker.runJob(queued[0]);
+  assert.equal(r.ok, false);
+  assert.equal(r.canceled, true);
+  const job = env.store.getJob(queued[0].id);
+  assert.equal(job.status, 'canceled');
+  assert.equal(job.error.code, 'E_CANCELED');
+  assert.equal(job.result ?? undefined, undefined);
+  const art = env.store.getArtifact(env.created.artifact.id);
+  assert.equal(art.status, 'canceled');
+  assert.ok(!art.bytes);
+});
+
 test('tick 只领取 queued，done 后不重复执行；无任务时返回 null', async () => {
   const env = mkEnv();
   const convert = fakeConvert(env.outDir);
