@@ -30,8 +30,15 @@ const CHECK_JS = `(async () => {
     const nav = [...document.querySelectorAll('#m0Nav button[data-primary]')];
     log('M0 三入口可见', nav.length === 3 && nav.every(b => vis(b)) && nav.map(b => b.dataset.primary).join(',') === 'web,ai,check', nav.map(b => b.textContent.trim()).join('/'));
     const methods = [...document.querySelectorAll('#m0Methods .m0-method')];
-    log('M0 两种还原方式标签可见（按页面还原/按操作还原）', methods.length === 2 && methods.every(vis) && methods.every(m => m.tagName === 'BUTTON') && methods.map(c => c.dataset.method).join(',') === 'local,snapshot' && methods.map(c => c.textContent.trim()).join(',') === '按页面还原,按操作还原', methods.map(c => c.dataset.method).join(','));
-    log('M0 不展示未开放入口与死按钮', !document.getElementById('m0Snap') && !document.getElementById('m0EnhBtn') && methods.every(m => m.dataset.method !== 'ai' && m.dataset.method !== 'full'));
+    log('M0 三种方式标签可见（按页面还原/按操作还原/AI 增强）', methods.length === 3 && methods.every(vis) && methods.every(m => m.tagName === 'BUTTON') && methods.map(c => c.dataset.method).join(',') === 'local,snapshot,ai' && methods.map(c => c.textContent.trim()).join(',') === '按页面还原,按操作还原,AI 增强', methods.map(c => c.dataset.method).join(','));
+    log('M0 不展示未开放入口与死按钮', !document.getElementById('m0Snap') && !document.getElementById('m0EnhBtn') && methods.every(m => m.dataset.method !== 'full' && m.dataset.method !== 'runtime'));
+    const aiMethod = methods.find(m => m.dataset.method === 'ai');
+    if (aiMethod) {
+      aiMethod.click(); await sleep(260);
+      const aiEntry = !!document.querySelector('#m0Opts #m0Model:not([disabled])') || !!document.querySelector('#m0Opts [data-open-set="model"]');
+      log('M0 AI增强第三方式可进入且有模型入口', aiMethod.classList.contains('on') && vis(q('#m0Dz')) && aiEntry && !!q('#m0Go'), aiEntry ? '有模型或去设置入口' : '缺模型入口');
+      const localBack = q('#m0Methods .m0-method[data-method="local"]'); if (localBack) { localBack.click(); await sleep(220); }
+    } else { log('M0 AI增强第三方式可进入且有模型入口', false, '缺 ai 标签'); }
     log('M0 默认按页面还原', !!q('#m0Methods .m0-method.on[data-method="local"]'));
     const dzBox = q('#m0Dz'); const dzRect = dzBox ? dzBox.getBoundingClientRect() : null;
     log('M0 大拖入文件框', !!(dzBox && dzRect && dzRect.height >= 220 && dzRect.width >= 700), dzRect ? Math.round(dzRect.width) + 'x' + Math.round(dzRect.height) : '');

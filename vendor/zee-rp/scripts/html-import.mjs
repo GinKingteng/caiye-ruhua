@@ -887,7 +887,29 @@ async function extractInBrowserDom() {
 
     const onlyInlineChildren = el => {
       if (el.children.length === 0) return true;
-      return Array.from(el.children).every(ch => {
+      const kids = Array.from(el.children);
+      // 2026-12-25 基座修复：段落里多个「浅底色/圆角/内边距」的纯行内 span（如 <p>取
+      // <span class=pick>…</span>，展示 <span class=field>…</span></p>）是文字强调，
+      // 不是独立徽标。旧逻辑把它们各自拆成独立文字框，与父段落的行重叠（真实样本
+      // 故障卡片两列 33 处、六列 39 处文字重叠）。这里当这样的纯行内装饰片段 >=2 个，
+      // 或长段落里 >=1 个时，并入父级富文本 runs（保留字色/字重，放弃小块底色），
+      // 避免重叠。真正的徽标（如 .brand-mark：display:grid/inline-flex、无内边距/带边框）
+      // 和绝对定位角标仍走独立节点路径，不在此列。
+      let softInlineDeco = 0;
+      for (const ch of kids) {
+        if (!(INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0 && !ch.hasAttribute('data-zi-ixshow'))) continue;
+        const cs = getComputedStyle(ch);
+        if (cs.display !== 'inline' || cs.position === 'absolute' || cs.position === 'fixed') continue;
+        const bg = cs.backgroundColor || '';
+        const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
+        const hasRadius = parseFloat(cs.borderTopLeftRadius) > 0 || parseFloat(cs.borderBottomRightRadius) > 0;
+        const hasPad = parseFloat(cs.paddingLeft) > 0 || parseFloat(cs.paddingRight) > 0;
+        if (!hasImg && !hasBorder && (hasBg || hasRadius) && (hasPad || hasRadius)) softInlineDeco += 1;
+      }
+      const softMerge = softInlineDeco >= 2 || (softInlineDeco >= 1 && (el.textContent || '').trim().length >= 28);
+      return kids.every(ch => {
         if (!(INLINE_TEXT_ONLY.has((ch.tagName || '').toUpperCase()) && ch.children.length === 0 && !ch.hasAttribute('data-zi-ixshow'))) return false;
         // 行内元素自带底色/边框/背景图（如 .brand-mark 的橙色徽标）不能并进纯文本 spans，
         // 否则底色和圆角会丢，文字只剩一个颜色（深色字落在深色底上会像消失）。
@@ -896,6 +918,7 @@ async function extractInBrowserDom() {
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
         const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
+        if (softMerge && cs.display === 'inline' && cs.position !== 'absolute' && cs.position !== 'fixed' && !hasImg && !hasBorder) return true;
         // 绝对定位的装饰文本（无底色/边框）仍按行内片段处理，避免父级裸 emoji 掉出栅格化路径。
         // 但带底色的绝对定位角标（如 .tb-badge 红底白字 5）必须保留为独立节点：并进段落 spans
         // 会丢掉圆角底色，白字合成到白底上就变成「不可见文字」（mobile-canvas 区块 51/53）。

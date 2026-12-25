@@ -448,3 +448,25 @@ body.m0 #side{flex:none;min-width:0}
   .m0-axsw button{height:26px;min-width:36px;padding:0 10px;font-size:12.5px}
   .m0-axsw-busy{font-size:11px;max-width:84px;overflow:hidden;text-overflow:ellipsis}
 }
+
+/* AI 增强运行中：右侧工作区的阶段进度 */
+.m0-ai-prog{margin:auto;width:min(430px,calc(100% - 32px));display:flex;flex-direction:column;gap:12px;padding:16px 16px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:var(--sh-1);text-align:left}
+.m0-ai-prog-hd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--ink2)}
+.m0-ai-prog-hd b{color:var(--ink);font-size:13.5px;font-weight:600}
+.m0-ai-prog-live{font-size:12px;color:var(--brand);font-weight:500;min-width:0}
+.m0-ai-chain{border:1px solid var(--line);border-radius:10px;padding:10px 12px 9px;background:var(--sunken)}
+.m0-ai-chain-hd{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}
+.m0-ai-chain-hd b{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.m0-ai-chain-hd span{font-size:11.5px;line-height:1.55;color:var(--muted)}
+.m0-ai-steps{display:flex;flex-direction:column;gap:5px}
+.m0-ai-step{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.6;color:var(--muted)}
+.m0-ai-step .ico{width:15px;height:15px;display:flex;align-items:center;justify-content:center;flex:none;font-size:11px;color:var(--muted)}
+.m0-ai-step .nm{flex:none;min-width:98px;color:var(--ink2)}
+.m0-ai-step .ds{font-size:11px;color:var(--muted);min-width:0}
+.m0-ai-step.done .nm{color:var(--ink2)}
+.m0-ai-step.done .ico{color:var(--ok,#1c8f68)}
+.m0-ai-step.on .nm{color:var(--brand);font-weight:600}
+.m0-ai-step.on .ds{color:var(--brand)}
+.m0-ai-dot{display:block;width:5px;height:5px;border-radius:50%;background:var(--line,#cdd7e3)}
+.m0-ai-prog-ft{font-size:11.5px;line-height:1.6;color:var(--muted)}
+@media (max-width:760px){.m0-ai-prog{width:calc(100% - 12px);padding:10px 10px 9px;gap:8px;border-radius:10px;box-shadow:none}.m0-ai-prog-hd{gap:5px;font-size:12px}.m0-ai-prog-hd b{font-size:12.5px}.m0-ai-prog-live{font-size:11.5px}.m0-ai-chain{padding:8px 10px}.m0-ai-chain-hd{margin-bottom:6px}.m0-ai-chain-hd span{display:none}.m0-ai-steps{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}.m0-ai-step{gap:4px;font-size:11.5px;line-height:1.5}.m0-ai-step .nm{min-width:0}.m0-ai-step .ds{display:none}.m0-ai-prog-ft{font-size:10.5px;line-height:1.5}}

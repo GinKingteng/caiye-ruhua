@@ -408,7 +408,7 @@ test('runtime 不进 native 组：group 由 method 推导并校验', () => {
   assert.equal(au.group, 'native');
   // 不支持的 method / group
   assert.throws(() => store.addArtifact(c.taskId, 'v1', { method: 'weird' }), (e) => e.code === 'E_INVALID_ARG');
-  assert.deepEqual(METHODS, ['full', 'standard', 'snapshot', 'auto', 'runtime']);
+  assert.deepEqual(METHODS, ['full', 'standard', 'snapshot', 'auto', 'ai', 'runtime']);
 });
 
 test('snapshot：同组同 part 拒绝；新组 supersede 旧组全部卷', () => {

@@ -21,6 +21,7 @@ import { mountCheckup } from './checkup/http.mjs';
 import { createTaskStore } from './lib/task-store.mjs';
 import { createTaskApi } from './lib/task-api.mjs';
 import { createTaskWorker } from './lib/task-worker.mjs';
+import { createAiEnhancer } from './lib/ai-enhance.mjs';
 import { mountScene } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
@@ -360,9 +361,9 @@ function compareSemver(a, b) {
 }
 
 // 取当前要用的那套模型配置；老字段仍然兜底，保证任何情况下都能调通
-function activeModel(cfg) {
+function activeModel(cfg, preferredId) {
   const list = Array.isArray(cfg.models) ? cfg.models : [];
-  const one = list.find(m => m.id === cfg.activeModelId) || list[0] || null;
+  const one = (preferredId && list.find(m => m.id === preferredId)) || list.find(m => m.id === cfg.activeModelId) || list[0] || null;
   if (one && one.base && one.key) {
     return { base: one.base, key: one.key, model: one.model || DEFAULT_CONFIG.model, name: one.name || '' };
   }
@@ -393,11 +394,7 @@ try { taskStore.recoverJobs(); } catch (e) { console.error('[tasks] recoverJobs 
 const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT, getSnapshotService: () => scene });
 // 新任务 API 的后台执行器（M0 接续）：只消费 queued 的 convert/derive(standard) Job；
 // 内部走回环 /api/import-html 复用旧流水线，不写旧 history（internalTask=true），也不会出现在旧任务列表里。
-const taskWorker = createTaskWorker({
-  store: taskStore,
-  outDir: OUT,
-  pollMs: 400,
-  convert: async ({ htmlBuf, name, rpVersion }) => {
+const internalConvert = async ({ htmlBuf, name, rpVersion }) => {
     const resp = await fetch(`http://127.0.0.1:${PORT}/api/import-html`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': API_TOKEN },
@@ -412,9 +409,22 @@ const taskWorker = createTaskWorker({
       throw e;
     }
     return j;
-  },
+  };
+const taskWorker = createTaskWorker({
+  store: taskStore,
+  outDir: OUT,
+  pollMs: 400,
+  convert: internalConvert,
   // 场景快照（M0 场景快照走新任务 API）：复用同一套扫描/采集/编译，由本 worker 驱动并把进度写回任务库
   snapshot: async (args) => scene.runTaskSnapshot(args),
+  // AI 增强：外部第二意见（ARH 重写 → 本地转换 → 确定性门禁；失败/未通过回退基线）
+  ai: createAiEnhancer({
+    convert: internalConvert,
+    callAI,
+    loadConfig,
+    hasModel: (cfg, modelId) => !!(activeModel(cfg, modelId) || {}).key,
+    logger: (msg) => { try { console.error(msg); } catch { /* ignore */ } },
+  }),
 });
 try { globalThis.__CAIYE_TASK_WORKER__ = taskWorker; } catch { /* ignore */ }
 // 可测试/调试入口（只读访问；不改变持久化位置）
@@ -580,10 +590,10 @@ function usageOf(jobId) {
   return u ? { ...u } : null;
 }
 async function callAI(cfg, messages, opts) {
-  const am = activeModel(cfg);
+  const o = opts || {};
+  const am = activeModel(cfg, o.modelId || '');
   if (!am.key) throw new Error('还没配置 API Key，点右上角「设置」填入。');
   const url = String(am.base || '').replace(/\/+$/, '') + '/chat/completions';
-  const o = opts || {};
   const body = {
     model: am.model,
     messages,
@@ -592,7 +602,7 @@ async function callAI(cfg, messages, opts) {
   };
   if (!o.noJson) body.response_format = { type: 'json_object' };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120000);
+  const timer = setTimeout(() => controller.abort(), Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 120000);
   try {
     let r;
     try {

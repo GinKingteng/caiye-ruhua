@@ -214,6 +214,7 @@ function artLabel(a) {
     return parts > 1 ? `多页跳转 ${Math.min(part, parts)}/${parts}` : '多页跳转';
   }
   if (m === 'auto' || m === 'standard') return '按页面还原';
+  if (m === 'ai') return 'AI 增强';
   if (m === 'full') return '完整交互';
   return 'Axure 原型';
 }
@@ -222,6 +223,7 @@ function artType(a) {
   if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '按操作还原' }; return { cls: 'standard', text: '旧版还原' }; }
   if (a.method === 'snapshot') return { cls: 'snapshot', text: '按操作还原' };
   if (a.method === 'auto') return { cls: 'standard', text: '按页面还原' };
+  if (a.method === 'ai') return { cls: 'ai', text: 'AI 增强' };
   if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
   if (a.method === 'standard') return { cls: 'standard', text: '按页面还原' };
   if (a.method === 'full') return { cls: 'full', text: '完整交互' };
@@ -231,7 +233,13 @@ function artStatusText(a) {
   const st = a.status || 'done';
   if (st === 'done') return '已完成';
   if (st === 'queued') return '排队中';
-  if (st === 'running') return a.stage ? ('生成中 · ' + a.stage) : '生成中';
+  if (st === 'running') {
+    if (a.method === 'ai') {
+      const map = { ai_base: '生成基线', ai_plan: 'AI 分析规划', ai_rewrite: 'AI 改写页面', ai_validate: '校验 AI 输出', ai_convert: '本地转换与审计', ai_verify: '确定性校验', ai_decide: '裁决与回退', ai_done: '整理产物' };
+      return 'AI 增强中' + (map[a.stage] ? ' · ' + map[a.stage] : (a.stage ? ' · ' + a.stage : ''));
+    }
+    return a.stage ? ('生成中 · ' + a.stage) : '生成中';
+  }
   if (st === 'failed') return '失败';
   if (st === 'canceled') return '已取消';
   if (st === 'interrupted') return '已中断';
@@ -265,6 +273,26 @@ function emptyRightHtml() {
 function pendingArtHtml(a) {
   if (isRuntimeArt(a)) return '<div class="m0-shot-ph"><b>运行时产物</b><span>运行时产物没有结果图，会在浏览器里直接打开页面。</span></div>';
   const st = a.status || '';
+  if (a.method === 'ai' && (st === 'queued' || st === 'running')) {
+    const steps = [['ai_base', '本地基线', '先按页面还原生成基线'], ['ai_plan', '分析规划', 'AI 看问题并给出改写计划'], ['ai_rewrite', 'AI 改写', '生成 Axure-ready HTML'], ['ai_convert', '本地转换与审计', '同一本地转换器重新生成'], ['ai_verify', '确定性校验', '审计、数字与结构对比'], ['ai_decide', '裁决回退', '通过则采用，否则回退基线']];
+    const stg0 = a.stage || '';
+    const stg = stg0 === 'ai_validate' ? 'ai_rewrite' : stg0;
+    let cur = steps.findIndex((x) => x[0] === stg);
+    if (st === 'queued' || cur < 0) cur = st === 'running' ? -1 : -2;
+    const waiting = st === 'queued';
+    const label = (a.progress && a.progress.label) || (waiting ? '正在排队，马上开始…' : '');
+    const rows = steps.map((x, i) => {
+      const state = waiting ? '' : (cur < 0 ? '' : (i < cur ? 'done' : (i === cur ? 'on' : '')));
+      const ico = state === 'done' ? '✓' : (state === 'on' ? '<span class="m0-spin sm"></span>' : '<span class="m0-ai-dot"></span>');
+      return `<div class="m0-ai-step ${state}"><span class="ico">${ico}</span><span class="nm">${x[1]}</span><span class="ds">${state === 'on' && stg0 === 'ai_validate' && i === cur ? 'AI 返回内容不合法，继续修复…' : x[2]}</span></div>`;
+    }).join('');
+    const countTxt = (cur >= 0 && !waiting) ? `第 ${Math.max(1, cur)} / ${steps.length} 步` : '';
+    return `<div class="m0-ai-prog">
+      <div class="m0-ai-prog-hd"><span class="m0-spin"></span><b>${waiting ? 'AI 增强排队中' : 'AI 增强进行中'}</b><span class="m0-ai-prog-live">${esc(label)}</span>${countTxt ? `<span class="m0-sp">${esc(countTxt)}</span>` : ''}</div>
+      <div class="m0-ai-chain"><div class="m0-ai-chain-hd"><b>工作流</b><span>先本地基线 → AI 只做受控的第二意见 → 同一本地转换器 → 确定性门禁</span></div><div class="m0-ai-steps">${rows}</div></div>
+      <div class="m0-ai-prog-ft">AI 候选必须通过审计、数字守恒、结构不退步才会被采用；不通过或超轮次会自动回退基线，不会把半成品当作结果。</div>
+    </div>`;
+  }
   if (st === 'queued') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物排队中</b><span>等待后端引擎处理；完成后这里会自动显示结果图。</span></div>';
   if (st === 'running') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物生成中</b><span>' + esc((a.stage ? a.stage + ' · ' : '') + (a.progress && a.progress.label ? a.progress.label : '完成前这里不会有截图。')) + '</span></div>';
   if (st === 'failed') return '<div class="m0-shot-ph err"><b>产物生成失败</b><span>' + esc(errTextOf(a) || '后端没有给出失败原因。') + '</span></div>';
@@ -315,12 +343,13 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型：按页面还原整页，或按操作把弹窗、展开收起、按钮切换等画面都还原成 Axure。选好方式再把网页拖进来，文件只在本机处理。</p>
+      <p>把本地 HTML 还原成可编辑的 Axure 原型：按页面还原整页、按操作挑要保留的画面，或选 AI 增强——先本地基线，再由 AI 做第二意见改写并过门禁。文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
       <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">按页面还原</button>
       <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">按操作还原</button>
-      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看两种还原方式的区别">方式怎么选？</button>
+      <button type="button" class="m0-method" data-method="ai" role="tab" aria-selected="false">AI 增强</button>
+      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看三种还原方式的区别">方式怎么选？</button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
@@ -348,10 +377,11 @@ function buildFileDom() {
     <div class="m0-help-mask" id="m0ModeHelpMask" hidden>
       <div class="m0-help-card" role="dialog" aria-modal="true" aria-labelledby="m0ModeHelpTitle">
         <button type="button" class="m0-help-x" id="m0ModeHelpX" aria-label="关闭">✕</button>
-        <h3 id="m0ModeHelpTitle">两种还原方式怎么选？</h3>
+        <h3 id="m0ModeHelpTitle">三种还原方式怎么选？</h3>
         <div class="m0-help-sec"><b>按页面还原</b><p>把拖进来的整张网页还原成 Axure：页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页，得到一份可点击跳转的多页原型；页面很长时也会自动拆成多页。适合整页和页面级切换都要保留的网页。</p></div>
         <div class="m0-help-sec"><b>按操作还原</b><p>按你在网页上点按后的画面来还原：弹窗、菜单展开和收起、页签按钮小层级切换、筛选展开等产生的新画面，会自动扫描并按类别整理；你挑想保留的画面（每类可先挑 1–2 个代表），再还原成 Axure。生成方式可多选：多页跳转保留画面间跳转，平铺一页把所有画面铺到同一页，两个都选就各生成一份。</p></div>
-        <p class="m0-help-foot">两种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
+        <div class="m0-help-sec"><b>AI 增强</b><p>先在本机跑一遍基线转换并做确定性分诊：适合的静态/展示页才把页面改写成干净的 Axure-ready HTML（第二意见），再由同一个本地转换器出稿。只有审计零失败零告警、关键数字和原生结构不丢、并且比基线严格更好才采用 AI 候选，否则自动回退基线。需要先在「设置 → 模型」配置模型；动态交互复杂的页面会保留基线，不冒险整页改写。</p></div>
+        <p class="m0-help-foot">三种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。AI 增强只把页面内容与问题清单发给已配置的模型。</p>
       </div>
     </div>
   </div>`;
@@ -676,6 +706,7 @@ function renderFilePage() {
 function modeNoteText() {
   const m = S.opt.method;
   if (m === 'snapshot') return '按操作还原：把弹窗、菜单展开收起、按钮切换等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转、平铺一页，或两份都生成。';
+  if (m === 'ai') return 'AI 增强：先在本机生成基线并做确定性分诊；适合的静态/展示页再由已配置的 AI 做第二意见改写（干净 HTML → 同一个本地转换器），只有通过门禁才采用，否则自动回退基线。需要先在「设置 → 模型」配置模型。';
   return '按页面还原：还原拖进来的整张网页，页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页；页面很长时也会自动拆成多页。';
 }
 function renderMethods() {
@@ -686,20 +717,35 @@ function renderMethods() {
 }
 function setMethod(m, silent) {
   if (m === 'auto') m = 'local';
-  if (!['local', 'snapshot'].includes(m)) return;
+  if (!['local', 'snapshot', 'ai'].includes(m)) return;
   S.opt.method = m; S.opt.snapshot = (m === 'snapshot');
   S.router.saveDraft('web', { method: m, snapshot: S.opt.snapshot });
   const w = E('m0SceneWrap'), sv = E('sceneView');
   const busy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  if (m === 'local') {
+  if (m !== 'snapshot') {
     if (!busy) { try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {} if (w) w.hidden = true; }
   } else if (w && !w.hidden && sv) { sv.hidden = false; }
   renderMethods(); renderOpts(); renderGo(); renderRunHint();
+  if (m === 'ai') {
+    refreshConfig().then(() => { if (S.opt.method === 'ai') { renderOpts(); renderGo(); } }).catch(() => {});
+  }
 }
 function renderOpts() {
   const host = E('m0Opts'); if (!host) return;
   const rpSel = `<label class="m0-field" for="m0Rp"><span>Axure 版本</span><select id="m0Rp" class="m0-sel"><option value="11"${S.opt.rpVersion === 11 ? ' selected' : ''}>Axure 11（推荐）</option><option value="9"${S.opt.rpVersion === 9 ? ' selected' : ''}>Axure 9</option></select></label>`;
-  host.innerHTML = `<div class="m0-opts-row" style="justify-content:flex-end">${rpSel}</div>`;
+  let modelSel = '';
+  if (S.opt.method === 'ai') {
+    const ms = configuredModels();
+    if (ms.length) {
+      let mid = S.opt.modelId;
+      if (!ms.some((m) => m.id === mid)) mid = ((ms.find((m) => m.id === getCfg().activeModelId) || ms[0]).id);
+      S.opt.modelId = mid;
+      modelSel = `<label class="m0-field" for="m0Model"><span>模型</span><select id="m0Model" class="m0-sel">${ms.map((m) => `<option value="${esc(m.id)}"${m.id === mid ? ' selected' : ''}>${esc(m.name || m.model || m.id)}</option>`).join('')}</select></label>`;
+    } else {
+      modelSel = `<label class="m0-field" for="m0Model"><span>模型</span><select id="m0Model" class="m0-sel" disabled><option value="">尚未配置模型</option></select></label><button type="button" class="m0-btn sm ghost" data-open-set="model">去设置配置</button>`;
+    }
+  }
+  host.innerHTML = `<div class="m0-opts-row" style="justify-content:flex-end">${modelSel}${rpSel}</div>`;
 }
 function renderFileChip() {
   const c = E('m0FileChip'); if (!c) return;
@@ -715,8 +761,9 @@ function renderGo() {
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
   const auto = m === 'auto';
-  let label = snap ? (S.file ? '重新读取网页' : '开始按操作还原') : (S.file ? '重新按页面还原' : '开始按页面还原');
-  if (running) label = '还原中…';
+  const isAi = m === 'ai';
+  let label = snap ? (S.file ? '重新读取网页' : '开始按操作还原') : (isAi ? (S.file ? '重新 AI 增强' : '开始 AI 增强') : (S.file ? '重新按页面还原' : '开始按页面还原'));
+  if (running) label = isAi ? 'AI 增强中…' : '还原中…';
   else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
   go.disabled = running || (snap && sceneBusy);
@@ -727,7 +774,9 @@ function renderRunHint() {
   const hint = E('m0GoHint'); if (!hint) return;
   const m = S.opt.method; let t = '';
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  if (S.running) t = '正在还原页面，完成后会自动打开结果。';
+  if (S.running) t = S.running.method === 'ai' ? 'AI 增强中：先生成本地基线，再分析、改写、转换并校验；右侧工作区会同步显示进度。' : '正在还原页面，完成后会自动打开结果。';
+  else if (m === 'ai' && !configuredModels().length) t = '还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再选 HTML 文件开始 AI 增强。';
+  else if (m === 'ai') t = S.file ? '右边显示的是 AI 增强进度与结果；可随时切换 Axure 版本重转，AI 候选不通过门禁会自动回退基线。' : '先选一个 HTML 文件；选好后自动进入左右对照：左边看原网页，右边看 AI 增强过程与结果。';
   else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
   else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始按页面还原。');
   else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
@@ -750,9 +799,9 @@ function renderRunPanel() {
     const arts = run.detail ? (run.detail.artifacts || []).filter((a) => !run.artifactIds || !run.artifactIds.length || run.artifactIds.includes(a.id)) : [];
     const a = arts[0]; const stg = a ? (a.status || '') : '';
     const wait = Math.round((Date.now() - run.t0) / 1000);
-    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${run.method === 'full' ? '正在生成完整交互版' : (run.method === 'auto' ? '正在自动识别多页并还原' : '正在本机转换')}</b><span class="m0-run-t" id="m0RunClock">已等待 ${wait} 秒</span><span class="m0-sp"></span>${run.method !== 'ai' ? '<button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button>' : ''}</div>
+    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${run.method === 'full' ? '正在生成完整交互版' : (run.method === 'ai' ? 'AI 增强中（基线 → 分析 → 改写 → 校验）' : (run.method === 'auto' ? '正在自动识别多页并还原' : '正在本机转换'))}</b><span class="m0-run-t" id="m0RunClock">已等待 ${wait} 秒</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button></div>
       <div class="m0-bar ind"><i></i></div>
-      <div class="m0-steps">${step('提交网页', (run.phase === 'reading' || run.phase === 'encoding' || run.phase === 'submitting') ? 'on' : 'done')}${step('本机解析与转换', stg === 'done' ? 'done' : (run.phase === 'waiting' ? 'on' : ''))}${step('写出 Axure 文件', stg === 'done' ? 'done' : '')}</div>
+      <div class="m0-steps">${step('提交网页', (run.phase === 'reading' || run.phase === 'encoding' || run.phase === 'submitting') ? 'on' : 'done')}${step(run.method === 'ai' ? 'AI 基线与改写' : '本机解析与转换', stg === 'done' ? 'done' : (run.phase === 'waiting' ? 'on' : ''))}${step('写出 Axure 文件', stg === 'done' ? 'done' : '')}</div>
       <div class="m0-note">${a ? `后端状态：${esc(artStatusText(a))}${run.queuedWait ? '（已等待 ' + run.queuedWait + ' 秒，执行器还没开始）' : ''}${a.stage ? '（' + esc(a.stage) + '）' : ''}` : (run.legacyStage ? '本机解析中：' + esc(run.legacyStage) : (run.method === 'full' ? '正在创建任务并等待执行器…' : '正在上传并解析网页…'))} · 完成后会自动打开结果工作区。</div>`;
   }
   el.innerHTML = h;
@@ -779,16 +828,20 @@ function pickFile(file) {
   if (!/\.html?$/i.test(name) && file.type !== 'text/html') { toast('只支持 .html / .htm 文件', 3000); return; }
   if (file.size > MAX_HTML_BYTES) { toast('文件超过 8 MB 上限，请换一个不超过 8 MB 的 HTML 文件', 3600); return; }
   if (file.size === 0) { toast('这个文件是空的', 3000); return; }
+  if (S.opt.method === 'ai' && !configuredModels().length) { toast('还没有配置模型：请先在「设置 → 模型」添加并启用一个模型', 3600); openSettings('model'); return; }
   S.file = { file, name, size: file.size, cid: newId('m0c') };
   S.lastRun = null;
   renderFilePage();
   if (S.opt.method === 'snapshot') startScene(file);
+  else if (S.opt.method === 'ai') startConvert('ai');
   else startConvert('local');
 }
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
+  if (S.opt.method === 'ai' && !configuredModels().length) { toast('还没有配置模型：请先在「设置 → 模型」添加并启用一个模型', 3600); openSettings('model'); return; }
   if (!S.file) { E('m0FileIn').click(); return; }
   if (S.opt.method === 'snapshot') startScene(S.file.file);
+  else if (S.opt.method === 'ai') startConvert('ai');
   else startConvert('local');
 }
 function startScene(file) {
@@ -809,6 +862,7 @@ function fileToBase64(file) {
     fr.readAsDataURL(file);
   });
 }
+function pendingKindFor(method) { return method === 'full' ? 'convert-full' : (method === 'auto' ? 'convert-auto' : (method === 'ai' ? 'convert-ai' : 'convert-standard')); }
 async function startConvert(method) {
   if (S.running) return;
   const f = S.file; if (!f) return;
@@ -818,7 +872,7 @@ async function startConvert(method) {
   const jobId = 'm0h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: taskNameOf(f.name), rpVersion: rpV, legacyStage: '' };
   // pendingJob 状态机：提交前先落 localStorage；刷新后按 jobId 继续查进度，不重复提交
-  savePending({ cid, kind: method === 'full' ? 'convert-full' : (method === 'auto' ? 'convert-auto' : 'convert-standard'), method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
+  savePending({ cid, kind: pendingKindFor(method), method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
   runNewApi(run, f);
 }
 
@@ -898,13 +952,15 @@ async function runNewApi(run, f) {
     const htmlBase64 = await fileToBase64(f.file);
     if (S.running !== run) return;
     run.phase = 'submitting'; renderRunPanel();
-    const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'auto' ? 'auto' : 'standard');
-    const r = await api('/api/tasks/convert', { method: 'POST', body: { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name } });
+    const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'ai' ? 'ai' : (run.method === 'auto' ? 'auto' : 'standard'));
+    const rbody = { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name };
+    if (bodyMethod === 'ai') rbody.options = { modelId: run.modelId || '' };
+    const r = await api('/api/tasks/convert', { method: 'POST', body: rbody });
     if (S.running !== run) return;
     run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
-    savePending({ cid: run.cid, kind: run.method === 'full' ? 'convert-full' : (run.method === 'auto' ? 'convert-auto' : 'convert-standard'), method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
+    savePending({ cid: run.cid, kind: pendingKindFor(run.method), method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
     renderRunPanel();
-    if (run.method === 'local' || run.method === 'auto') {
+    if (run.method === 'local' || run.method === 'auto' || run.method === 'ai') {
       // 拖入即见：任务创建后马上进结果工作区的左右对照（左原网页 iframe，右排队/生成中占位），
       // 转换在后台继续；完成后工作区自己的轮询会把右栏自动换成 Axure 结果。不干等运行面板。
       try { await refreshTasks(); } catch (e) {}
@@ -945,7 +1001,7 @@ async function pollRun(run) {
       renderRunPanel();
       const okIds = pool.filter((a) => a.status === 'done').map((a) => a.id);
       try {
-        await openTask(run.taskId, { fromConvert: true, thenEnhance: run.method === 'ai', baselineArtIds: okIds });
+        await openTask(run.taskId, { fromConvert: true, baselineArtIds: okIds });
       } catch (e) {}
       refreshTasks();
       return;
@@ -1104,7 +1160,6 @@ async function openTask(id, opts = {}) {
     const v = curView();
     S.rst = setViewContext(S.rst, { view: v.view, full: false, ab: !!v.ab, rightAvailable: !!curArtifact() && v.view !== 'shot', link: S.rst.link });
     renderChrome(); renderTaskList(); renderResult();
-    if (opts.thenEnhance) { if (curArtifact()) openEnhPanel(true); }
   } catch (e) {
     if (my !== S.curToken) return;
     S.curLoading = false;
@@ -1363,7 +1418,7 @@ function renderAxureSwitch() {
 }
 function artGenRp(a) { return Number(a && (a.rpVersionUsed || a.rpVersionRequested)) === 9 ? 9 : 11; }
 function snapIdsKey(a) { const s = (a && a.snapshot) || {}; return (Array.isArray(s.selectedStateIds) ? s.selectedStateIds : []).map(String).slice().sort().join(','); }
-function artMethodKey(a) { const m = String((a && a.method) || 'standard'); return (m === 'snapshot' || m === 'auto' || m === 'full') ? m : 'standard'; }
+function artMethodKey(a) { const m = String((a && a.method) || 'standard'); return (m === 'snapshot' || m === 'auto' || m === 'ai' || m === 'full') ? m : 'standard'; }
 async function regenWithAxureVersion(target) {
   target = Number(target) === 9 ? 9 : 11;
   const task = curTask(), ver = curVersion(), art = curArtifact(), v = curView();
@@ -1374,7 +1429,7 @@ async function regenWithAxureVersion(target) {
   if (curRp === target) return;
   if (nativeArts().some((a) => ['queued', 'running'].includes(a.status))) { toast('当前版本还有产物在生成，请等它完成后再切换 Axure 版本', 3200); return; }
   const rawMethod = artMethodKey(art);
-  const method = (rawMethod === 'snapshot' || rawMethod === 'auto') ? rawMethod : 'standard';
+  const method = (rawMethod === 'snapshot' || rawMethod === 'auto' || rawMethod === 'ai') ? rawMethod : 'standard';
   let options = null;
   if (method === 'snapshot') {
     const s = art.snapshot || {};
@@ -1448,7 +1503,7 @@ async function regenWithAxureVersion(target) {
     for (const ask of reqList) {
       const body = method === 'snapshot'
         ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + ask.layout + '-' + snapIdsKey(art), options: { selectedStateIds: options.selectedStateIds.slice(), layout: ask.layout } }
-        : { method, rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid };
+        : Object.assign({ method, rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + method + (method === 'ai' ? '-' + ((art.options && art.options.modelId) || S.opt.modelId || 'default') : '') }, method === 'ai' ? { options: { modelId: (art.options && art.options.modelId) || S.opt.modelId || '' } } : {});
       const ar = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions/' + encodeURIComponent(newVid) + '/artifacts', { method: 'POST', body });
       if (!ar || !ar.ok) throw new Error((ar && ar.error && (ar.error.message || ar.error)) || '提交重新生成失败');
       if (Array.isArray(ar.artifactIds)) artIds.push(...ar.artifactIds);
@@ -1584,6 +1639,12 @@ function updateBanner() {
   }
   if (S.enhNote) notes.push({ kind: S.enhNote.kind || 'warn', html: esc(S.enhNote.text) });
   if (S.bannerNote) notes.push(S.bannerNote);
+  const aiMeta = art && art.method === 'ai' && art.options && art.options.ai;
+  if (aiMeta && art.status === 'done') {
+    const st = String(aiMeta.status || '');
+    const ok = st === 'accepted';
+    notes.push({ kind: ok ? 'ok' : (st === 'fallback_error' || st === 'baseline_fallback' ? 'warn' : 'info'), html: '<b>' + (ok ? 'AI 增强完成：' : 'AI 未采用改写，当前显示本机基线结果：') + '</b>' + esc(aiMeta.reason || '') });
+  }
   if (task && isLegacyTask(task)) notes.push({ kind: 'info', html: '旧版任务：以只读方式打开，旧数据保持原样；要得到新格式产物请新建任务重新转换。' });
   if (!notes.length) { b.hidden = true; b.innerHTML = ''; return; }
   const order = { bad: 3, warn: 2, info: 1, ok: 1 };
@@ -1608,7 +1669,9 @@ function updateActions() {
     if (art && !isRuntimeArt(art)) {
       const st = art.status || 'done';
       const rpv = art.status === 'done' ? Number(art.rpVersionUsed || art.rpVersionRequested || 11) : 0;
-      txt = '当前打开：' + artLabel(art) + (rpv ? ' · Axure ' + rpv : '') + (st === 'done' ? ' · ' + Math.max(1, pageCountOf(art)) + ' 页' : ' · ' + artStatusText(art));
+      txt = st === 'done'
+        ? ('当前打开：' + artLabel(art) + (rpv ? ' · Axure ' + rpv : '') + ' · ' + Math.max(1, pageCountOf(art)) + ' 页')
+        : (art.method === 'ai' ? ('当前打开：' + artStatusText(art)) : ('当前打开：' + artLabel(art) + ' · ' + artStatusText(art)));
     } else if (art && isRuntimeArt(art)) txt = '当前打开：' + (art.rpName || '运行时产物');
     openHint.textContent = txt; openHint.hidden = !txt;
   }
