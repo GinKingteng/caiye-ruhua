@@ -15,7 +15,7 @@ rsync -a --exclude 'Contents/Resources/server' "$LIVE/" "$APP/"
 SRV="$APP/Contents/Resources/server"
 mkdir -p "$SRV/scripts" "$SRV/public" "$SRV/prompt" "$SRV/checkup" "$SRV/vendor" "$SRV/lib"
 # 与 Windows pack-win.mjs 的 SERVER_ITEMS 保持一致：只拷运行时需要的内容
-for f in server.mjs platform.mjs rp1parse.mjs i18n-server.mjs usage.mjs README.md; do
+for f in server.mjs scene-snapshot.mjs platform.mjs rp1parse.mjs i18n-server.mjs usage.mjs README.md; do
   cp "$HERE/$f" "$SRV/$f"
 done
 rsync -a --exclude '__pycache__' --exclude '*.pyc' "$HERE/public/" "$SRV/public/"
@@ -45,7 +45,7 @@ for n in names:
         or '/server/dbg' in n or '/server/__pycache__/' in n or ('/server/' in n and n.endswith('.pyc'))
         or '/server/mac/' in n or '/server/win/' in n or '/server/shots/' in n):
         bad.append(n)
-need=['/Contents/MacOS/ProtoStudio','/Contents/Resources/bin/node','/Contents/Resources/server/server.mjs','/Contents/Resources/server/lib/task-api.mjs','/Contents/Resources/server/lib/task-store.mjs',
+need=['/Contents/MacOS/ProtoStudio','/Contents/Resources/bin/node','/Contents/Resources/server/server.mjs','/Contents/Resources/server/scene-snapshot.mjs','/Contents/Resources/server/lib/task-api.mjs','/Contents/Resources/server/lib/task-store.mjs',
       '/Contents/Resources/server/public/index.html','/Contents/Resources/server/prompt/system.md',
       '/Contents/Resources/server/checkup/run-checkup.mjs','/Contents/Resources/server/scripts/checkup-pdf.py']
 missing=[x for x in need if not any(n.endswith(x) for n in names)]
