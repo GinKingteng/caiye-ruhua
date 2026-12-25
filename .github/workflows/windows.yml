@@ -15,6 +15,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# CI 产生的客户端事件只是测试数据，绝不进入正式使用统计。
+env:
+  PROTO_USAGE_DISABLED: '1'
+
 jobs:
   smoke:
     runs-on: windows-latest

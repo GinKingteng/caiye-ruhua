@@ -22,7 +22,7 @@ echo "== 2/5 重启开发实例（7799）=="
 lsof -ti :7799 | xargs kill -9 2>/dev/null || true
 sleep 1
 # 测试实例必须与正式版隔离数据目录：否则 smoke/check/ui-check 产生的测试任务会写进正式 history.json
-( cd "$DEV/Contents/Resources/server" && PORT=7799 PROTO_OUT=/tmp/cyrh-dev-out PROTO_DATA=/tmp/cyrh-dev-data SMOKE=1 \
+( cd "$DEV/Contents/Resources/server" && PROTO_USAGE_DISABLED=1 PORT=7799 PROTO_OUT=/tmp/cyrh-dev-out PROTO_DATA=/tmp/cyrh-dev-data SMOKE=1 \
     nohup "$NODE" server.mjs > /tmp/srvDev.log 2>&1 & )
 sleep 4
 
@@ -74,7 +74,7 @@ hdiutil create -volname "裁页入画" -srcfolder /tmp/dmgrel -ov -format UDZO "
 echo "打包完成：$HOME/Documents/青藤原型/裁页入画-$VER.dmg"
 
 # 第 5 步开头 kill 了客户端，这里把它拉起来 —— 否则发版后用户点图标前，服务是停的
-open "$LIVE"
+open --env PROTO_USAGE_DISABLED=1 "$LIVE"
 sleep 5
 echo "客户端已启动：$(curl -s --max-time 5 http://127.0.0.1:7788/api/health | head -80 | head -c 80)"
 echo "== 打包干净 macOS zip =="

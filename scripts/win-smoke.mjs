@@ -111,7 +111,8 @@ tabs.forEach(function(btn){btn.addEventListener('click',function(){
 </script></body></html>`;
 
 const IS_WIN = process.platform === 'win32';
-const CHILD_ENV = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+// 打包后冒烟属于测试流量：所有子进程（服务端、Electron 外壳）都不上报匿名使用统计。
+const CHILD_ENV = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PROTO_USAGE_DISABLED: '1' };
 
 let serverProc = null;
 function killServer() {
