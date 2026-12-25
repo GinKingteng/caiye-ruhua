@@ -1,0 +1,30 @@
+import { launchChrome } from '../vendor/zee-rp/studio/cdp.mjs';
+import fs from 'node:fs';
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const PORT = Number(process.env.PORT || 7813);
+const BASE = `http://127.0.0.1:${PORT}`;
+const html = fs.readFileSync(new URL('../tests/fixtures/interact-tabs.html', import.meta.url),'utf8');
+if (PORT === 7788) { console.error('拒绝在正式实例上运行'); process.exit(2); }
+let browser;
+try{
+ browser = await launchChrome({headless:true,width:1440,height:900,dpr:1});
+ const page = await browser.openPage('about:blank');
+ await page.navigate(BASE + '/?usableflow=' + Date.now(),20000); await sleep(1500);
+ const ev = async (e)=>JSON.parse(await page.evaluate(e));
+ let r = await ev(`JSON.stringify((()=>{const mt=Array.from(document.querySelectorAll('#m0Methods .m0-method')).map(b=>({t:b.textContent.trim(),m:b.dataset.method,dis:b.disabled})); return {mt, enh:!!document.getElementById('m0EnhBtn'), snapChk:!!document.getElementById('m0Snap'), tasks:document.querySelectorAll('#taskList .m0-task').length};})())`);
+ console.log('A_INIT',JSON.stringify(r));
+ await page.evaluate(`document.querySelector('#m0Methods .m0-method[data-method="snapshot"]').click()`); await sleep(250);
+ // pick file in snapshot
+ await page.evaluate(`(()=>{const html=${JSON.stringify(html)}; const inp=document.getElementById('m0FileIn'); const dt=new DataTransfer(); dt.items.add(new File([html],'interact-tabs.html',{type:'text/html'})); inp.files=dt.files; inp.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ let oc={}; for(let i=0;i<40;i++){ await sleep(500); oc=await ev(`JSON.stringify((()=>{const sv=document.getElementById('sceneView'); return {svHidden:sv.hidden, wrapHidden:document.getElementById('m0SceneWrap').hidden, list:document.querySelectorAll('#sceneView [data-r="list"] input[type=checkbox]').length, checked:document.querySelectorAll('#sceneView [data-r="list"] input[type=checkbox]:checked').length, tasks:document.querySelectorAll('#taskList .m0-task').length};})())`); if(oc.list>0 && oc.checked>0) break; }
+ console.log('B_SCAN',JSON.stringify(oc));
+ // switch back to local: should hide scene, show local controls
+ await page.evaluate(`document.querySelector('#m0Methods .m0-method[data-method="local"]').click()`); await sleep(300);
+ r = await ev(`JSON.stringify((()=>{return {wrapHidden:document.getElementById('m0SceneWrap').hidden, go:document.getElementById('m0Go').textContent, rp:!!document.getElementById('m0Rp'), note:document.getElementById('m0ModeNote').textContent};})())`);
+ console.log('C_LOCAL_TAB',JSON.stringify(r));
+ // choose local file (fresh input change triggers startConvert)
+ await page.evaluate(`(()=>{const html=${JSON.stringify(html)}; const inp=document.getElementById('m0FileIn'); const dt=new DataTransfer(); dt.items.add(new File([html],'interact-tabs.html',{type:'text/html'})); inp.files=dt.files; inp.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ let lr={}; for(let i=0;i<160;i++){ await sleep(700); lr=await ev(`JSON.stringify((()=>{const res=document.getElementById('m0Res'); const name=(document.getElementById('m0ResName')||{}).textContent||''; return {resVisible:!!res&&!res.hidden, name, kind:(document.getElementById('m0ResKind')||{}).textContent||'', tasks:document.querySelectorAll('#taskList .m0-task').length, taskText:Array.from(document.querySelectorAll('#taskList .m0-task')).map(x=>x.innerText.replace(/\\s+/g,' ').slice(0,80)), shots:document.querySelectorAll('#m0Res img').length, enh:!!document.getElementById('m0EnhBtn')};})())`); if(lr.resVisible && lr.name && lr.name!=='—' && lr.taskText.length) break; }
+ console.log('D_LOCAL_RESULT',JSON.stringify(lr).slice(0,700));
+ const img=await page.screenshot({format:'png'}); if(img) fs.writeFileSync('/tmp/m0-usable-local-result.png',Buffer.isBuffer(img)?img:Buffer.from(String(img),'base64'));
+}catch(e){console.log('ERR',e.message);}finally{try{await browser?.close?.();}catch{}}

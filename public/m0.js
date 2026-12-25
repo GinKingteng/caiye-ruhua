@@ -274,8 +274,7 @@ function buildFileDom() {
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="转换方式">
       <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">本地转换</button>
-      <button type="button" class="m0-method" data-method="ai" role="tab" aria-selected="false">AI 增强转换</button>
-      <button type="button" class="m0-method" data-method="full" role="tab" aria-selected="false">完整交互版</button>
+      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">场景快照</button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
@@ -297,7 +296,7 @@ function buildFileDom() {
     </div>
     <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0SceneWrap" class="m0-scene" hidden>
-      <div class="m0-sec-t"><span>场景快照（过渡版）</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
+      <div class="m0-sec-t"><span>场景快照</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
       <div id="m0SceneSlot"></div>
     </div>
   </div>`;
@@ -368,7 +367,6 @@ function buildResultDom() {
       <button type="button" class="m0-btn pri" id="m0OpenAxure">用 Axure 打开</button>
       <button type="button" class="m0-btn" id="m0Reveal">在文件夹中显示</button>
       <button type="button" class="m0-btn" id="m0OpenBrowser">在浏览器打开原网页</button>
-      <button type="button" class="m0-btn" id="m0EnhBtn">✦ AI 增强</button>
       <span class="m0-sp"></span>
       <label class="m0-chk m0-linkchk" title="开启后：重置原网页时联动右侧当前产物一起回到首页；关闭则只重置左侧网页"><input type="checkbox" id="m0Link" checked><span>重置联动</span></label>
       <button type="button" class="m0-btn" id="m0HomeBtn" title="让右侧 Axure 原型回到第 1 页（不动左侧网页）">⌂ 回到首页</button>
@@ -421,7 +419,7 @@ function renderTaskList() {
 async function refreshTasks() {
   try {
     const r = await api('/api/tasks');
-    S.tasks = Array.isArray(r && r.tasks) ? r.tasks : [];
+    S.tasks = (Array.isArray(r && r.tasks) ? r.tasks : []).filter((t) => !(t.legacy && t.legacy.source === 'scene'));
     S.tasksError = null;
   } catch (e) { S.tasksError = friendly(e); }
   S.tasksLoaded = true;
@@ -556,8 +554,7 @@ function bindFileDom() {
   E('m0Opts').addEventListener('click', (e) => { const b = e.target.closest('[data-open-set]'); if (b) { e.preventDefault(); openSettings(b.dataset.openSet || 'model'); } });
   E('m0Opts').addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'm0Snap') { S.opt.snapshot = !!t.checked; S.router.saveDraft('web', { snapshot: S.opt.snapshot }); renderGo(); renderRunHint(); }
-    else if (t.id === 'm0Rp') { S.opt.rpVersion = Number(t.value) === 9 ? 9 : 11; S.router.saveDraft('web', { rpVersion: S.opt.rpVersion }); }
+    if (t.id === 'm0Rp') { S.opt.rpVersion = Number(t.value) === 9 ? 9 : 11; S.router.saveDraft('web', { rpVersion: S.opt.rpVersion }); }
     else if (t.id === 'm0Model') { S.opt.modelId = t.value || ''; S.router.saveDraft('web', { modelId: S.opt.modelId }); }
   });
   const sh = E('m0SceneHide');
@@ -569,18 +566,16 @@ function bindFileDom() {
 }
 function renderFilePage() {
   if (!E('m0Methods')) return;
-  if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { const w = E('m0SceneWrap'); if (w) w.hidden = false; }
+  const w = E('m0SceneWrap'), sv = E('sceneView');
+  const busy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+  if (busy && w) w.hidden = false;
+  if (S.opt.method === 'snapshot' && w && !w.hidden && sv) sv.hidden = false;
   renderMethods(); renderFileChip(); renderOpts(); renderGo(); renderRunPanel();
 }
 function modeNoteText() {
   const m = S.opt.method;
-  if (m === 'local') {
-    return S.opt.snapshot
-      ? '已开启场景快照：会把页签、弹窗等状态分别生成 Axure 页面，再整理成多份原型。'
-      : '本地转换：整页还原为可编辑的 Axure 原型，纯本机处理、不调用模型。';
-  }
-  if (m === 'ai') return 'AI 增强转换将在后续版本开放，当前请使用「本地转换」，或从顶部进入「AI 生成原型」。';
-  return '完整交互版正在打磨中，暂未开放通用上传转换，敬请期待。';
+  if (m === 'snapshot') return '场景快照：把页签、弹窗、按钮等状态分别生成 Axure 页面并串成多页原型，纯本机处理、不调用模型。';
+  return '本地转换：整页还原为可编辑的 Axure 原型，纯本机处理、不调用模型。';
 }
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
@@ -588,17 +583,22 @@ function renderMethods() {
   const note = E('m0ModeNote'); if (note) note.textContent = modeNoteText();
 }
 function setMethod(m, silent) {
-  if (!['local', 'ai', 'full'].includes(m)) return;
-  S.opt.method = m; S.router.saveDraft('web', { method: m });
+  if (!['local', 'snapshot'].includes(m)) return;
+  S.opt.method = m; S.opt.snapshot = (m === 'snapshot');
+  S.router.saveDraft('web', { method: m, snapshot: S.opt.snapshot });
+  const w = E('m0SceneWrap'), sv = E('sceneView');
+  const busy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+  if (m === 'local') {
+    if (!busy) { try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {} if (w) w.hidden = true; }
+  } else if (w && !w.hidden && sv) { sv.hidden = false; }
   renderMethods(); renderOpts(); renderGo(); renderRunHint();
-  if (!silent && m === 'ai') toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」', 3200);
 }
 function renderOpts() {
   const host = E('m0Opts'); if (!host) return;
   const m = S.opt.method;
   if (m !== 'local') { host.innerHTML = ''; return; }
   const rpSel = `<label class="m0-field" for="m0Rp"><span>Axure 版本</span><select id="m0Rp" class="m0-sel"><option value="11"${S.opt.rpVersion === 11 ? ' selected' : ''}>Axure 11（推荐）</option><option value="9"${S.opt.rpVersion === 9 ? ' selected' : ''}>Axure 9</option></select></label>`;
-  host.innerHTML = `<div class="m0-opts-row"><label class="m0-chk m0-snapchk"><input type="checkbox" id="m0Snap"${S.opt.snapshot ? ' checked' : ''}><span><b>场景快照（过渡版）</b>：用于 Axure 动态面板做得多的多页场景网页——扫描后拆成多份 Axure 原型，可选额外再出一份整页版。勾选后重新拖入 / 选择 HTML 即开始扫描。</span></label>${rpSel}</div>`;
+  host.innerHTML = `<div class="m0-opts-row" style="justify-content:flex-end">${rpSel}</div>`;
 }
 function renderFileChip() {
   const c = E('m0FileChip'); if (!c) return;
@@ -609,31 +609,27 @@ function renderFileChip() {
 }
 function renderGo() {
   const go = E('m0Go'); if (!go) return;
-  const row = E('m0GoRow');
+  const row = E('m0GoRow'); if (row) row.hidden = false;
   const m = S.opt.method; const running = !!S.running;
-  if (row) row.hidden = (m !== 'local');
-  if (m !== 'local') {
-    go.textContent = '暂未开放'; go.disabled = true;
-    const cancel0 = E('m0GoCancel'); if (cancel0) cancel0.hidden = true;
-    return;
-  }
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  let label = S.opt.snapshot ? '开始场景扫描' : '开始本地转换';
+  const snap = m === 'snapshot';
+  let label = snap ? '开始场景扫描' : '开始本地转换';
   if (running) label = '转换中…';
-  else if (S.opt.snapshot && sceneBusy) label = '场景处理中…';
+  else if (snap && sceneBusy) label = '场景处理中…';
   go.textContent = label;
-  go.disabled = running || (S.opt.snapshot && sceneBusy);
+  go.disabled = running || (snap && sceneBusy);
   const cancel = E('m0GoCancel'); if (cancel) cancel.hidden = !running;
   renderRunHint();
 }
 function renderRunHint() {
   const hint = E('m0GoHint'); if (!hint) return;
   const m = S.opt.method; let t = '';
+  const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
-  else if (!S.file) t = m === 'local' ? '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。' : '先选择或拖入一个 HTML 文件。';
-  else if (m === 'local') t = S.opt.snapshot ? '将扫描这份网页里的多页场景，默认全选，可逐项调整并生成多份 Axure。' : '本地处理，不调用模型、不上传网页；选好文件即开始，也可点左侧按钮。';
-  else if (m === 'ai') t = 'AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」。';
-  else t = '完整交互版正在打磨中，暂未开放通用上传转换。';
+  else if (m === 'snapshot' && sceneBusy) t = '场景正在本机处理，完成后可在下方查看结果。';
+  else if (!S.file) t = '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。';
+  else if (m === 'snapshot') t = '拖入后会自动开始场景扫描；扫描完成后勾选想生成的状态，再点开始生成。';
+  else t = '选好文件即开始本地转换，不调用模型、不上传网页。';
   hint.textContent = t;
 }
 function renderRunPanel() {
@@ -683,21 +679,19 @@ function pickFile(file) {
   S.file = { file, name, size: file.size, cid: newId('m0c') };
   S.lastRun = null;
   renderFilePage();
-  if (S.opt.method === 'local') { if (S.opt.snapshot) startScene(file); else startConvert('local'); }
+  if (S.opt.method === 'snapshot') startScene(file); else startConvert('local');
 }
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
-  const m = S.opt.method;
-  if (m === 'ai') { toast('AI 增强转换将在后续版本开放；当前请使用「本地转换」或顶部「AI 生成原型」', 3600); return; }
-  if (m === 'full') { toast('完整交互版暂未开放通用上传转换；请使用「本地转换」', 3600); return; }
   if (!S.file) { E('m0FileIn').click(); return; }
-  if (S.opt.snapshot) startScene(S.file.file); else startConvert('local');
+  if (S.opt.method === 'snapshot') startScene(S.file.file); else startConvert('local');
 }
 function startScene(file) {
   if (S.running) { toast('转换进行中，完成后再扫描场景'); return; }
   if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('场景快照组件没有加载（/static/scene.js），无法扫描', 3400); return; }
   const wrap = E('m0SceneWrap'); if (!wrap) return;
   wrap.hidden = false;
+  const sv = E('sceneView'); if (sv) sv.hidden = false;
   try { window.SceneUI.scanFile(file); } catch (e) { toast('场景扫描启动失败：' + friendly(e), 3600); }
   renderGo();
   setTimeout(() => { const r = E('m0SceneSlot'); if (r && r.scrollIntoView) r.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 120);
@@ -1257,9 +1251,9 @@ function renderPageBar() {
     }
   }
   h += '<span class="m0-sp"></span>';
-  if (legA) h += '<span class="m0-pg-hint" title="旧版任务只保存了整份结果图；分卷、整页版与完整交互版等多产物需在新任务里重新转换">旧版任务：只保留整份结果图，不支持逐页预览</span>';
+  if (legA) h += '<span class="m0-pg-hint" title="旧版任务只保存了整份结果图；分卷、整页版与场景多页版等多产物需在新任务里重新转换">旧版任务：只保留整份结果图，不支持逐页预览</span>';
   else if (canAB()) h += `<button type="button" class="m0-btn sm${v.ab ? ' pri' : ''}" id="m0AB" aria-pressed="${!!v.ab}" title="并排对比两个原生产物；左右各自选产物与页码">${v.ab ? '✓ 正在 A|B 对比' : 'A|B 并排对比'}</button>`;
-  else h += '<span class="m0-pg-hint" title="需要同一版本里至少两个原生产物（如整页版 + 完整交互版）">A|B 对比需要 2 个原生产物</span>';
+  else h += '<span class="m0-pg-hint" title="需要同一版本里至少两个原生产物（如整页版 + 场景多页版）">A|B 对比需要 2 个原生产物</span>';
   bar.innerHTML = h;
 }
 function renderArtBar() {
@@ -1421,7 +1415,7 @@ function setPage(side, page) {
 function toggleAB() {
   const v = curView(); if (!v) return;
   if (v.ab) { v.ab = false; saveViews(); renderResult(); return; }
-  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如整页版 + 完整交互版）', 3200); return; }
+  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如整页版 + 场景多页版）', 3200); return; }
   const arts = nativeArts(); const cur = curArtifact();
   let other = arts.find((a) => a.id === v.bArtifactId && a.id !== (cur && cur.id)) || arts.find((a) => a.id !== (cur && cur.id));
   if (!other) { toast('没有可以和当前产物对比的第二个原生产物', 3000); return; }
@@ -1767,7 +1761,6 @@ function bindResultDom() {
   E('m0OpenAxure').addEventListener('click', () => actOpen('open-axure'));
   E('m0Reveal').addEventListener('click', () => actOpen('reveal'));
   E('m0OpenBrowser').addEventListener('click', () => actOpen('browser'));
-  E('m0EnhBtn').addEventListener('click', () => openEnhPanel(true));
 }
 function bindShell() {
   E('m0Nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-primary]'); if (b) openPrimary(b.dataset.primary); });

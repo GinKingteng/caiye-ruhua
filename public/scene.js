@@ -94,7 +94,7 @@
     <section class="sc-card" data-r="result" hidden>
       <div class="sc-card-hd"><b>生成结果</b><span class="sc-reshd"><span data-r="resMeta"></span><button class="sc-mini" data-r="revealAll" type="button" hidden>打开所在文件夹</button></span></div>
       <div class="sc-outputs" data-r="outputs"></div>
-      <div class="sc-note">说明：这里生成的是可编辑的多页原型（点击跳转到对应状态页，模拟交互）。原网页里需要实时计算、拖拽曲线等「完整交互」后续会作为单独选项提供。</div>
+      <div class="sc-note">说明：这里生成的是可编辑的多页原型：点击页内控件会跳转到对应状态页，模拟交互；原网页里的实时计算、拖拽曲线等动态逻辑不在其中，可点「在浏览器打开原网页」体验原网页。</div>
     </section>
   </div></div>`;
 
