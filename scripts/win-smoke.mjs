@@ -371,8 +371,10 @@ async function runJsInteractionCheck() {
   const plain = JSON.stringify(plan);
   const pageCount = Number(j.source && j.source.pages || 0);
   if (pageCount < 2) throw new Error(`JS 页签未识别为多页：source.pages=${pageCount}（应 ≥ 2）`);
-  if (!(Array.isArray(plan.dynamicPanels) && plan.dynamicPanels.length >= 2)) {
-    throw new Error(`JS 分段/页签未生成动态面板：dynamicPanels=${plan.dynamicPanels && plan.dynamicPanels.length}`);
+  // js-tabs-matrix：顶部 .main-tab 按钮会拆成 2 个页面，页内的分段切换（请求量/错误量）生成 1 个动态面板；
+  // 因此这里断言 多页>=2 + 动态面板>=1 + 含原生 set-panel-state 交互。
+  if (!(Array.isArray(plan.dynamicPanels) && plan.dynamicPanels.length >= 1)) {
+    throw new Error(`JS 分段切换未生成动态面板：dynamicPanels=${plan.dynamicPanels && plan.dynamicPanels.length}`);
   }
   if (!/set-panel-state/.test(plain)) throw new Error('JS 切换交互缺少 set-panel-state');
   console.log(`[winsmoke] JS交互基座 OK：pages=${pageCount}，dynamicPanels=${plan.dynamicPanels.length}，含 set-panel-state，${Date.now() - t0}ms`);
