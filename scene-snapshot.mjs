@@ -226,12 +226,14 @@ function cleanBase(name) {
 }
 
 // 把若干静态页 rp1 合并成一份可跳转 spec
-function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
+export function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
   // 分块：取头部到首个 page 之前
   let head = '';
   const pageChunks = [];
   for (const p of pages) {
-    const text = String(p.rp1Text || '');
+    // Windows 上由 Python 转出的 rp1 可能是 CRLF；下面按行处理并追加 ` +click=` 属性，
+    // 必须先统一成 LF，否则 \r 会把追加属性挤到下一行，编译器把它当成孤立节点。
+    const text = String(p.rp1Text || '').replace(/\r\n?/g, '\n');
     const idx = text.indexOf('page #page_');
     if (idx < 0) throw new Error('页面「' + p.label + '」没有转出内容');
     if (!head) head = text.slice(0, idx);
@@ -289,7 +291,7 @@ export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad 
   let head = '';
   const chunks = [];
   for (const p of pages) {
-    const text = String((p && p.rp1Text) || '');
+    const text = String((p && p.rp1Text) || '').replace(/\r\n?/g, '\n');
     const idx = text.indexOf('page #page_');
     if (idx < 0) throw new Error('页面「' + ((p && p.label) || '?') + '」没有转出内容');
     if (!head) head = text.slice(0, idx);
