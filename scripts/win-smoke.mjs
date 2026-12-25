@@ -363,8 +363,9 @@ async function runJsInteractionCheck() {
     throw new Error(`JS 交互夹具转换失败：HTTP ${r.status} ${(j && j.error) || text.slice(0, 300)}`);
   }
   const rpPath = resolve(SERVER_DIR, String(j.rpPath));
-  const dir = dirname(rpPath);
-  const planPath = join(dir, 'compile-plan.json');
+  // 新版 /api/import-html 的产物位于 <out>/<stem>.rp，编译计划在其同名子目录 <out>/<stem>/compile-plan.json
+  const stem = basename(rpPath, '.rp');
+  const planPath = join(dirname(rpPath), stem, 'compile-plan.json');
   if (!existsSync(planPath)) throw new Error(`缺少编译计划：${planPath}`);
   const plan = JSON.parse(readFileSync(planPath, 'utf8'));
   const plain = JSON.stringify(plan);
