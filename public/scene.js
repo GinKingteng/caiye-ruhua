@@ -26,6 +26,24 @@
   const M0 = () => window.__M0__ || null;
   const refreshM0 = () => { try { const m = M0(); if (m && m.refreshGo) m.refreshGo(); } catch (e) {} };
   const curRpVersion = () => { try { const m = M0(); return (m && m.state && m.state.opt && Number(m.state.opt.rpVersion) === 9) ? 9 : 11; } catch (e) { return 11; } };
+  // 页面没有任何可点选的内部状态（例如门户全是外链，或按钮由脚本动态绑定）时，
+  // 仍应让用户至少能保留「初始画面」生成一页原型，不能卡在已选 0/0。
+  function withInitialFallback(info) {
+    if (!info || typeof info !== 'object') return info;
+    const hasStates = Array.isArray(info.groups) && info.groups.some((g) => Array.isArray(g.states) && g.states.length);
+    if (!hasStates) {
+      info.initialOnlyFallback = true;
+      info.candidateCount = 1;
+      info.groups = [{
+        groupId: 'g-initial', kind: 'initial', label: '初始画面',
+        desc: '没有发现点按后会变化的内部画面，可直接保留当前初始画面',
+        stateCount: 1, defaultSelectedCount: 1, defaultSelected: true,
+        states: [{ stateId: '__initial__', label: '初始页面（当前画面）', kind: 'initial', groupId: 'g-initial', defaultSelected: true, reason: '默认保留；当前页始终可生成' }],
+      }];
+      info.defaultSelection = { mode: 'custom', stateIds: ['__initial__'] };
+    }
+    return info;
+  }
 
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
@@ -105,6 +123,8 @@
 
     function renderGroups() {
       const info = st.info; const list = r('list'); if (!info || !list) return;
+      const tip = r('tooltip');
+      if (tip) tip.textContent = info.initialOnlyFallback ? '当前网页没有可点选的内部画面，已默认保留初始页面，可直接生成' : '已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾';
       let h = '';
       for (const g of (info.groups || [])) {
         const total = (g.states || []).length;
@@ -142,13 +162,18 @@
       const volCount = n > 0 && wantColl ? Math.ceil(n / max) : 0;
       const collPages = n > 0 && wantColl ? n + volCount : 0;
       const info = st.info;
+      const initialFallback = !!(info && info.initialOnlyFallback);
       const rv = r('rpver'); if (rv) { rv.value = String(curRpVersion()); rv.disabled = !!(st.busy || st.gen); }
       const lc = r('layCollection'); const lf = r('layFlat');
-      if (lc) { lc.checked = wantColl; lc.disabled = !!(st.busy || st.gen); }
-      if (lf) { lf.checked = wantFlat; lf.disabled = !!(st.busy || st.gen); }
+      if (lc) { lc.checked = initialFallback ? false : wantColl; lc.disabled = initialFallback || !!(st.busy || st.gen); }
+      if (lf) { lf.checked = initialFallback ? false : wantFlat; lf.disabled = initialFallback || !!(st.busy || st.gen); }
       const pt = r('planTitle'); if (pt) pt.textContent = '';
       let ptxt = '生成 Axure 原型', pinfo = '还没有勾选画面', pdesc = '先在上面勾选至少 1 个想保留的画面；也可以点「按类别选代表（推荐）」。';
-      if (n > 0 && cols.length === 0) {
+      if (initialFallback) {
+        ptxt = n > 0 ? '生成初始画面 Axure 原型' : '生成 Axure 原型';
+        pinfo = n > 0 ? '仅保留初始画面 → 1 页原型' : '还没有勾选初始画面';
+        pdesc = n > 0 ? '这个网页没有发现可点选的内部画面；将直接把当前初始画面生成一份可编辑的 Axure 原型，不需要选择多页跳转或平铺方式。' : '请勾选上面的「初始页面（当前画面）」，即可生成初始画面原型。';
+      } else if (n > 0 && cols.length === 0) {
         ptxt = '至少选择一种生成方式'; pinfo = '还没有勾选生成方式';
         pdesc = '在上面勾选「多页跳转」或「平铺一页」，也可以两个都选，一次生成两份可切换的 Axure 原型。';
       } else if (n > 0 && wantColl && wantFlat) {
@@ -168,11 +193,11 @@
       r('planInfo').textContent = pinfo; r('planDesc').textContent = pdesc;
       const warnings = [];
       if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有画面，生成页数较多、会更慢；建议只保留每类需要的代表。');
-      if (n > 0 && cols.length === 0) warnings.push('至少勾选一种生成方式：多页跳转 / 平铺一页。');
+      if (n > 0 && cols.length === 0 && !initialFallback) warnings.push('至少勾选一种生成方式：多页跳转 / 平铺一页。');
       r('warn').hidden = warnings.length === 0; r('warn').textContent = warnings.join(' ');
-      const go = r('go'); go.disabled = n === 0 || cols.length === 0 || !!st.busy || !!st.gen;
+      const go = r('go'); go.disabled = n === 0 || (!initialFallback && cols.length === 0) || !!st.busy || !!st.gen;
       go.textContent = st.gen ? '生成中…' : (st.busy === 'scanning' ? '正在读取…' : '生成 Axure 原型');
-      r('goHint').textContent = n === 0 ? '至少勾选 1 个画面' : (cols.length === 0 ? '至少选择一种生成方式' : (st.gen ? '正在本机生成，完成会自动显示结果' : (wantColl && wantFlat ? '只在本机生成；将生成两份，可在结果里切换预览' : (wantFlat ? '只在本机生成；平铺输出为 1 页 .rp，不分卷' : '只在本机生成；只挑需要的画面会更快'))));
+      r('goHint').textContent = initialFallback ? (n === 0 ? '至少勾选初始画面' : '只在本机生成；仅保留初始画面，输出 1 页 .rp') : (n === 0 ? '至少勾选 1 个画面' : (cols.length === 0 ? '至少选择一种生成方式' : (st.gen ? '正在本机生成，完成会自动显示结果' : (wantColl && wantFlat ? '只在本机生成；将生成两份，可在结果里切换预览' : (wantFlat ? '只在本机生成；平铺输出为 1 页 .rp，不分卷' : '只在本机生成；只挑需要的画面会更快')))));
     }
 
     async function pollOnce() {
@@ -273,8 +298,9 @@
         const g = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(vid) + '/snapshot-groups');
         if (seq !== st.seq) return;
         if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取可选画面失败');
+        withInitialFallback(g);
         st.info = g; st.selected = new Set((g.defaultSelection && g.defaultSelection.stateIds) || []);
-        r('scanline').hidden = true; r('fmeta').textContent = `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
+        r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有发现点按后会变化的内部画面，已默认保留初始画面' : `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true);
         renderGroups();
@@ -290,10 +316,12 @@
       if (!st.info || !st.taskId || st.gen || st.busy) return;
       const ids = orderedSelection();
       if (!ids.length) { setBanner('先勾选至少 1 个想保留的画面。', 'warn'); return; }
-      const layouts = orderLayouts();
+      const initialFallback = !!(st.info.initialOnlyFallback);
+      const layouts = initialFallback ? ['collection'] : orderLayouts();
       if (!layouts.length) { setBanner('先选择生成方式：多页跳转、平铺一页，或两个都选。', 'warn'); return; }
+      const realIds = initialFallback ? [] : ids;
       const rpVersion = curRpVersion();
-      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(','));
+      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(',') + (initialFallback ? '|initial' : ''));
       setBanner('');
       st.busy = 'generating'; refreshM0(); stopPoll();
       st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: layouts.length, totalPages: 0, t0: Date.now() };
@@ -306,7 +334,7 @@
           const layout = layouts[i];
           r('bar').style.width = (10 + Math.round((i / layouts.length) * 30)) + '%';
           r('detail').textContent = `已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`;
-          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: { selectedStateIds: ids, layout } });
+          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout } });
           if (!st.gen) return;
           if (!res.ok) { firstErr = (res.error && (res.error.message || res.error)) || '提交生成失败'; continue; }
           const got = Array.isArray(res.artifactIds) ? res.artifactIds.slice() : [];

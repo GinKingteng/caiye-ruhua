@@ -209,6 +209,7 @@ function artLabel(a) {
   const m = String(a.method || 'standard');
   if (m === 'snapshot') {
     const s = a.snapshot || {};
+    if (s.initialOnly || (a.options && a.options.initialOnly)) return '初始画面';
     if (snapLayoutOf(a) === 'flat') return '平铺一页';
     const parts = Number(s.parts || 1), part = Number(s.part || 1);
     return parts > 1 ? `多页跳转 ${Math.min(part, parts)}/${parts}` : '多页跳转';

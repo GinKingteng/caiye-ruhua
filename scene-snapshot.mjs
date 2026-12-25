@@ -845,6 +845,7 @@ export function mountScene(ctx) {
     const snap = artifact.snapshot || {};
     const autoMode = artifact.method === 'auto' || (artifact.options && artifact.options.auto === true) || (task && task.method === 'auto');
     const flatLayout = String((artifact.options && artifact.options.layout) || snap.layout || '') === 'flat';
+    const initialOnly = !!(artifact.options && artifact.options.initialOnly) || !!(artifact.snapshot && artifact.snapshot.initialOnly);
     const baseName = cleanBase(name || (task && task.title) || '页面');
     const progress = typeof hooks.progress === 'function' ? hooks.progress : () => {};
     const check = typeof hooks.check === 'function' ? hooks.check : () => {};
@@ -863,7 +864,7 @@ export function mountScene(ctx) {
       if (autoMode) {
         throw Object.assign(new Error('这个网页没有识别到页签或导航栏切换出的多个页面，改按整页还原处理'), { code: 'E_AUTO_NO_PAGES' });
       }
-      throw Object.assign(new Error('这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
+      if (!initialOnly) throw Object.assign(new Error('这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
     }
     const selectedCands = [];
     const missing = [];
@@ -893,7 +894,7 @@ export function mountScene(ctx) {
     check();
     const outRoot = dirname(built.rpPath);
     const internalDir = String(artifact.id);
-    const title = `${flatLayout ? '平铺一页' : (autoMode ? '按页面还原' : '操作还原')}-${baseName}-${internalDir.slice(-4)}`;
+    const title = `${flatLayout ? '平铺一页' : (autoMode ? '按页面还原' : '操作还原')}-${initialOnly ? '初始画面-' : ''}${baseName}-${internalDir.slice(-4)}`;
     const rpName = publishReadable(built.rpPath, title);
     if (!rpName) throw new Error('生成后没能发布可读文件');
     let pages = [];
