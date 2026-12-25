@@ -2210,7 +2210,7 @@ async function bootShell() {
   try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
   try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
   const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
-  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, setRpVersion, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask, toast };
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, setRpVersion, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask, syncStage, toast };
   await refreshConfig();
   renderAiModelSelect();
   await refreshTasks();

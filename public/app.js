@@ -2971,6 +2971,10 @@ function setPageShow(on) {
   page.hidden = !SET_OPEN;
   main.classList.toggle('is-settings', SET_OPEN);
   document.body.classList.toggle('set-open', SET_OPEN);
+  // M0 的源网页预览舞台（#m0Stage）挂在 body 上，不在 #main 里；切换设置页时同步收起/恢复，
+  // 否则离开结果页进入设置后，旧的页面 iframe 会继续浮在设置页上面。
+  try { if (window.__M0__ && typeof window.__M0__.syncStage === 'function') window.__M0__.syncStage(); } catch (e) { /* 忽略 */ }
+  if (SET_OPEN) { const tip = document.getElementById('cmpTip'); if (tip) tip.style.display = 'none'; }
   const gear = $('#btnSet');
   if (gear) {
     gear.classList.toggle('on', SET_OPEN);

@@ -355,6 +355,8 @@ body.m0 #newTabs-wrap{display:none!important}
 .m0-res.is-full .m0-slot{border-radius:0}
 #m0Stage{position:relative;z-index:85}
 #m0Stage:empty{display:none}
+/* 源网页 iframe 舞台挂在 body 下（不在 #main 里），打开设置页时必须一并隐藏，否则会浮在设置页上。 */
+body.set-open #m0Stage{display:none!important}
 
 /* AI 增强面板 */
 .m0-enh{position:absolute;z-index:90;left:16px;right:16px;bottom:58px;max-height:min(70vh,560px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-3);padding:16px 18px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;line-height:1.65;color:var(--ink2);max-width:860px}
