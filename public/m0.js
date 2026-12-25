@@ -223,8 +223,8 @@ function pendingArtHtml(a) {
   if (st === 'queued') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物排队中</b><span>等待后端引擎处理；完成后这里会自动显示结果图。</span></div>';
   if (st === 'running') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物生成中</b><span>' + esc((a.stage ? a.stage + ' · ' : '') + (a.progress && a.progress.label ? a.progress.label : '完成前这里不会有截图。')) + '</span></div>';
   if (st === 'failed') return '<div class="m0-shot-ph err"><b>产物生成失败</b><span>' + esc(errTextOf(a) || '后端没有给出失败原因。') + '</span></div>';
-  if (st === 'canceled') return '<div class="m0-shot-ph"><b>已取消</b><span>这个产物已被取消，可以重新转换生成新产物。</span></div>';
-  if (st === 'interrupted') return '<div class="m0-shot-ph err"><b>已中断</b><span>生成过程中断（可能是应用退出），可以重新转换。</span></div>';
+  if (st === 'canceled') return '<div class="m0-shot-ph"><b>已取消</b><span>这个产物已被取消。如需重做，请新建任务重新生成。</span></div>';
+  if (st === 'interrupted') return '<div class="m0-shot-ph err"><b>已中断</b><span>生成过程中断（可能是应用退出）。如需重做，请新建任务重新生成。</span></div>';
   return '<div class="m0-shot-ph"><b>产物不可用</b><span>状态：' + esc(st) + '</span></div>';
 }
 
@@ -427,9 +427,19 @@ async function refreshTasks() {
 }
 async function deleteTask(id) {
   const t = S.tasks.find((x) => x.id === id);
-  if (!window.confirm(`删除任务「${(t && t.name) || id}」？\n只删除任务记录与产物，本机原网页文件不受影响。`)) return;
+  const isLegacy = !!(t && t.legacy && t.legacy.isLegacy);
+  const ask = isLegacy
+    ? `删除旧版任务「${(t && t.name) || id}」？\n只删除这条历史记录，磁盘上的原文件与产物不受影响。`
+    : `删除任务「${(t && t.name) || id}」？\n只删除任务记录与产物，本机原网页文件不受影响。`;
+  if (!window.confirm(ask)) return;
   try {
-    await api('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (isLegacy) {
+      // 旧版历史记录不走新任务库的 DELETE（会返回 E_LEGACY_READONLY），用旧版历史删除接口
+      const legacyId = (t.legacy && (t.legacy.legacyId || t.legacy.id)) || id.replace(/^legacy-h-/, '');
+      await api('/api/history/delete', { method: 'POST', body: { id: legacyId } });
+    } else {
+      await api('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' });
+    }
     toast('已删除任务');
     if (S.router.state.taskId === id) {
       captureViewState();
