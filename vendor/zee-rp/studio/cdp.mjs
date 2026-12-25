@@ -195,12 +195,25 @@ export class CdpSession {
   }
 
   async close() {
-    if (this.onClose) {
-      const fn = this.onClose;
-      this.onClose = null;
-      try { await fn(); } catch {}
+    const fn = this.onClose;
+    this.onClose = null;
+    // 先把 WebSocket 真正关掉，再释放外部浏览器的串行槽位：否则下一次转换可能
+    // 在上一条 CDP 连接还挂着时连进来，Electron 外壳会立刻断开新连接（Windows CI 实测）。
+    try {
+      if (this.ws && typeof this.ws.readyState === 'number' && this.ws.readyState === 1) {
+        await new Promise(resolve => {
+          let done = false;
+          const finish = () => { if (done) return; done = true; clearTimeout(timer); resolve(); };
+          const timer = setTimeout(finish, 1000);
+          try { this.ws.addEventListener('close', finish, { once: true }); } catch { finish(); return; }
+          try { this.ws.close(); } catch { finish(); }
+        });
+      } else {
+        try { this.ws.close(); } catch {}
+      }
+    } finally {
+      if (fn) { try { await fn(); } catch {} }
     }
-    try { this.ws.close(); } catch {}
   }
 }
 
@@ -436,26 +449,58 @@ async function launchOnExternalBrowser(endpoint, { width, height, dpr, workerTit
   const releaseOnce = () => { if (!released) { released = true; release(); } };
 
   try {
-    const target = await findExternalWorker(endpoint, workerTitle);
     const WebSocketClient = globalThis.WebSocket || (await import('ws')).WebSocket;
-    const ws = new WebSocketClient(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true });
-      ws.addEventListener('error', () => reject(new Error('连不上外壳里的转换窗口')), { once: true });
+    let target = null;
+    let session = null;
+    let connected = false;
+    let lastError = null;
+    // Electron 外壳回收上一次页面后，DevTools 目标可能短暂来不及重新附加。
+    // 首次附加若被立刻断开（WebSocket closed during Page.enable 等），重新取一次目标再连，
+    // 不要把这种瞬间竞态直接冒泡成用户的「转换失败」。
+    for (let attempt = 0; attempt < 5 && !session; attempt++) {
+      let ws = null;
+      try {
+        target = await findExternalWorker(endpoint, workerTitle);
+        ws = new WebSocketClient(target.webSocketDebuggerUrl);
+        await new Promise((resolve, reject) => {
+          ws.addEventListener('open', resolve, { once: true });
+          ws.addEventListener('error', () => reject(new Error('连不上外壳里的转换窗口')), { once: true });
+        });
+        const candidate = new CdpSession(ws, { onClose: async () => { if (connected) releaseOnce(); } });
+        await candidate.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
+        await candidate.send('Page.enable');
+        await candidate.send('Runtime.enable');
+        try { await candidate.send('Page.bringToFront'); } catch {}
+        session = candidate;
+        connected = true;
+      } catch (e) {
+        lastError = e;
+        try { ws && ws.close(); } catch {}
+        if (!/WebSocket is closed|WebSocket closed during/i.test(String((e && e.message) || e)) || attempt === 4) throw e;
+        await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    if (!session || !target) throw lastError || new Error('连不上外壳里的转换窗口');
+
+    // 共用外壳里的唯一一个页面目标：openPage 返回的是它的句柄。
+    // 对普通 Chrome 来说 page.close() 只关掉自己新开的那个标签页；但外壳里没有第二个
+    // 标签页可换，session.close() 会把整条 CDP 连接（以及外壳的串行槽位）一起关掉。
+    // 所以 page.close() 必须是空操作，真正的关闭只由 browser.close() 负责。
+    // 否则「按页面还原」在第一张快照调用导入器后连接就被关掉，第二张起报
+    // CDP WebSocket is closed (Page.enable)（Windows 打包外壳实测；普通 Chrome 不出）。
+    const pageHandle = new Proxy(session, {
+      get(t, prop) {
+        if (prop === 'close') return async () => {};
+        const v = t[prop];
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
     });
-
-    const session = new CdpSession(ws, { onClose: async () => { releaseOnce(); } });
-
-    await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
-    await session.send('Page.enable');
-    await session.send('Runtime.enable');
-    try { await session.send('Page.bringToFront'); } catch {}
 
     async function openPage(url = 'about:blank') {
       // 不能新开标签页：先把这一页清干净，再导航到目标地址。
       try { await session.send('Page.navigate', { url: 'about:blank' }, 8000); } catch {}
       if (url && url !== 'about:blank') await session.navigate(url);
-      return session;
+      return pageHandle;
     }
 
     async function close() {
