@@ -365,4 +365,3 @@ body>#app{width:100%;max-width:100vw;flex:1 1 auto;min-width:0}
 /* 场景快照嵌入 M0：隐藏 scene.js 自带的页头，避免与 M0 转换方式标签重复 */
 .m0 #sceneView .sc-head{display:none}
 /* M0 已有统一拖入框：嵌入的场景快照只在扫描中显示其“读取页面”卡片，扫描完直接展示选择场景 */
-.m0 #sceneView .sc-wrap > .sc-inner > .sc-card:first-of-type:not(:has([data-r="scanning"]:not([hidden]))){display:none}

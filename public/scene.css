@@ -123,3 +123,11 @@
   .sc-tools-tip{margin-left:0;flex:1 1 100%;order:9}
   .sc-reshd{justify-content:flex-start}
 }
+
+/* 2026-12-25 M0 场景快照·按类别分组选择 */
+.sc-group{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 13px 8px}
+.sc-gtitle{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.sc-gdesc{font-size:11.5px;color:var(--muted);font-weight:450;letter-spacing:0;line-height:1.5}
+.sc-gcnt{font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.sc-item .sc-ilabel{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sc-item .sc-badge{margin-top:0}

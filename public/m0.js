@@ -623,7 +623,7 @@ function renderGo() {
   const m = S.opt.method; const running = !!S.running;
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
-  let label = snap ? '开始场景扫描' : '开始本地转换';
+  let label = snap ? (S.file ? '重新扫描场景' : '开始场景扫描') : '开始本地转换';
   if (running) label = '转换中…';
   else if (snap && sceneBusy) label = '场景处理中…';
   go.textContent = label;
@@ -638,7 +638,7 @@ function renderRunHint() {
   if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
   else if (m === 'snapshot' && sceneBusy) t = '场景正在本机处理，完成后可在下方查看结果。';
   else if (!S.file) t = '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。';
-  else if (m === 'snapshot') t = '拖入后会自动开始场景扫描；扫描完成后勾选想生成的状态，再点开始生成。';
+  else if (m === 'snapshot') t = '已自动扫描：在下方按类别勾选想生成的场景，再点「开始生成」；想重新读取可点「重新扫描场景」。';
   else t = '选好文件即开始本地转换，不调用模型、不上传网页。';
   hint.textContent = t;
 }
@@ -1907,7 +1907,7 @@ async function bootShell() {
   try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
   try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
   const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
-  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews };
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo };
   await refreshConfig();
   renderAiModelSelect();
   await refreshTasks();

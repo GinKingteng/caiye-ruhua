@@ -3,8 +3,8 @@
 // DOM 拍成静态快照，再复用现有 HTML→rp1→Axure 管线逐页转换并合并成可跳转的原型。
 // 不重写现有转换器；不执行 AI 生成的代码；不发布、不影响原来的 4 个 tab。
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { join, dirname } from 'node:path';
+import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { launchChrome } from './vendor/zee-rp/studio/cdp.mjs';
 import { importHtmlToRp1Spec } from './vendor/zee-rp/scripts/html-import.mjs';
@@ -392,7 +392,9 @@ export function mountScene(ctx) {
     }
   }
 
-  async function captureStates(workId, dir, title, allCands, selectedCands, jobId) {
+  async function captureStates(workId, dir, title, allCands, selectedCands, jobId, hooks = {}) {
+    const detail = typeof hooks.detail === 'function' ? hooks.detail : (t) => jobDetail(jobId, t);
+    const check = typeof hooks.check === 'function' ? hooks.check : () => check();
     const src = join(dir, 'source.html');
     const url = pathToFileURL(src).href;
     const states = [{ key: '__base__', label: '初始页面', steps: [] }];
@@ -411,15 +413,15 @@ export function mountScene(ctx) {
       const assetsDir = join(dir, 'assets');
       try { mkdirSync(assetsDir, { recursive: true }); } catch {}
       for (let i = 0; i < states.length; i++) {
-        throwIfCanceled(jobId);
-        jobDetail(jobId, `采集场景 ${i + 1}/${states.length}：${states[i].label}`);
+        check();
+        detail(`采集场景 ${i + 1}/${states.length}：${states[i].label}`);
         const page = await b.openPage('about:blank');
         try {
           await page.navigate(url, 30000);
           await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
           await sleep(420);
           for (const st of states[i].steps) {
-            throwIfCanceled(jobId);
+            check();
             const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
             if (!r || !r.ok) throw new Error(`操作「${st.label}」点不动：${(r && r.error) || '找不到控件'}`);
             await sleep(220);
@@ -447,7 +449,7 @@ export function mountScene(ctx) {
           if (!rp1.includes('page #page_')) throw new Error(`「${states[i].label}」没有生成页面`);
           if (typeof sanitizeRp1 === 'function') { try { const s = sanitizeRp1(rp1); if (s && s.text) rp1 = s.text; } catch {} }
           out.push({ key: states[i].key, label: states[i].label, steps: states[i].steps, rp1Text: rp1, summary: (imp && imp.summary) || null });
-          jobDetail(jobId, `已采集 ${i + 1}/${states.length}：${states[i].label}`);
+          detail(`已采集 ${i + 1}/${states.length}：${states[i].label}`);
         } finally {
           try { await page.close(); } catch {}
         }
@@ -722,6 +724,117 @@ export function mountScene(ctx) {
     }
   }
 
+
+  // ---- 新任务 API（Task/Version/Artifact/Job）用到的场景快照能力 ----
+  // 与旧 /api/scene/* 共用扫描/采集/合并/编译逻辑，但由 task-worker 驱动、状态写回任务库。
+  function taskScanDirOf(sha) {
+    return join(workRoot(), 'task-scan-' + String(sha).slice(0, 16));
+  }
+
+  async function scanSnapshotSource(htmlBuf, name, hooks = {}) {
+    const buf = Buffer.isBuffer(htmlBuf) ? htmlBuf : Buffer.from(String(htmlBuf || ''), 'utf8');
+    if (!buf.length) throw Object.assign(new Error('网页源文件为空'), { code: 'E_EMPTY_SOURCE' });
+    const sha = createHash('sha256').update(buf).digest('hex');
+    const dir = taskScanDirOf(sha);
+    const metaPath = join(dir, 'meta.json');
+    const detail = typeof hooks.detail === 'function' ? hooks.detail : () => {};
+    if (existsSync(metaPath) && existsSync(join(dir, 'source.html'))) {
+      try {
+        const m = JSON.parse(readFileSync(metaPath, 'utf8'));
+        if (m && m.sourceSha === sha && Array.isArray(m.candidates)) return { ...m, dir };
+      } catch {}
+    }
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'source.html'), buf);
+    detail('打开页面，寻找可交互控件…');
+    const r = await scanHtml(dir, dir, cleanBase(name || '页面'), null, hooks);
+    const meta = {
+      baseName: cleanBase(name || '页面') || '页面',
+      title: r.title || cleanBase(name || '页面') || '页面',
+      candidates: r.candidates,
+      stats: r.stats,
+      sourceSha: sha,
+      scannedAt: new Date().toISOString(),
+    };
+    writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+    return { ...meta, dir };
+  }
+
+  async function scanSnapshotForTask({ htmlBuf, name } = {}) {
+    const meta = await scanSnapshotSource(htmlBuf, name || '页面', {});
+    return { title: meta.title, candidates: meta.candidates, stats: meta.stats, sourceSha256: meta.sourceSha, sourceName: meta.baseName };
+  }
+
+  async function runTaskSnapshot({ htmlBuf, name, rpVersion, job, task, version, artifact, hooks = {} } = {}) {
+    const t0 = Date.now();
+    if (!artifact) throw Object.assign(new Error('缺少产物记录'), { code: 'E_NO_ARTIFACT' });
+    const snap = artifact.snapshot || {};
+    const baseName = cleanBase(name || (task && task.title) || '页面');
+    const progress = typeof hooks.progress === 'function' ? hooks.progress : () => {};
+    const check = typeof hooks.check === 'function' ? hooks.check : () => {};
+    progress('acquire', 1, 4, '读取页面，识别可交互候选…');
+    const meta = await scanSnapshotSource(htmlBuf, name, hooks);
+    check();
+    const allCands = Array.isArray(meta.candidates) ? meta.candidates : [];
+    const stateIds = Array.isArray(snap.partStateIds) ? snap.partStateIds.map(String) : [];
+    if (!stateIds.length) {
+      throw Object.assign(new Error('这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
+    }
+    const selectedCands = [];
+    const missing = [];
+    for (const id of stateIds) {
+      const c = allCands.find((x) => x.id === id);
+      if (c) selectedCands.push(c); else missing.push(id);
+    }
+    if (missing.length) {
+      throw Object.assign(new Error(`找不到之前选择的场景：${missing.join('、')}；源文件可能已变化，请重新生成`), { code: 'E_STATE_MISSING' });
+    }
+    progress('capture', 2, 4 + selectedCands.length, `逐个采集画面：初始页面 + ${selectedCands.length} 个场景`);
+    const captured = await captureStates('task', meta.dir, meta.title || baseName, allCands, selectedCands, null, hooks);
+    check();
+    const baseState = captured[0];
+    const selectedStates = captured.slice(1);
+    const merged = mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false });
+    const specPath = join(meta.dir, `task-${safeId(artifact.id)}.rp1`);
+    writeFileSync(specPath, merged, 'utf8');
+    progress('compile', 3, 4, `写成 Axure：${captured.length} 页（初始页面 + ${selectedStates.length} 个场景）`);
+    const built = await compileAndBuild(loadConfig(), specPath, artifact.id, (ev) => {
+      if (ev === 'pack') { try { hooks.stage && hooks.stage('pack'); } catch {} }
+    }, rpVersion);
+    check();
+    const outRoot = dirname(built.rpPath);
+    const internalDir = String(artifact.id);
+    const title = `合集-${baseName}-${internalDir.slice(-4)}`;
+    const rpName = publishReadable(built.rpPath, title);
+    if (!rpName) throw new Error('生成后没能发布可读文件');
+    let pages = [];
+    try {
+      const planPath = join(outRoot, internalDir, 'compile-plan.json');
+      if (existsSync(planPath)) {
+        const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+        pages = (plan.pages || []).map((p, i) => ({
+          page: i + 1,
+          name: p.pageName || `第 ${i + 1} 页`,
+          width: p.canvas && Number.isFinite(p.canvas.w) ? p.canvas.w : null,
+          height: p.canvas && Number.isFinite(p.canvas.h) ? p.canvas.h : null,
+          shotUrl: `${internalDir}/page_${i + 1}.png`,
+        }));
+      }
+    } catch { pages = []; }
+    return {
+      ok: true,
+      rpPath: join(outRoot, rpName),
+      rpName,
+      internalDir,
+      pages,
+      pageCount: pages.length || captured.length,
+      rpVersionUsed: built.rpVersionUsed || rpVersion || 11,
+      rpWarning: built.rpWarning || '',
+      elapsedMs: Date.now() - t0,
+      warnings: [],
+    };
+  }
+
   cleanupOldWork();
-  return { handle };
+  return { handle, scanSnapshotForTask, runTaskSnapshot };
 }

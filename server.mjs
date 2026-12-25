@@ -390,7 +390,7 @@ try {
 try { mkdirSync(OUT, { recursive: true }); } catch { /* 目录由后续写入再建 */ }
 const taskStore = createTaskStore({ dataDir: DATA_DIR, outDir: OUT });
 try { taskStore.recoverJobs(); } catch (e) { console.error('[tasks] recoverJobs 失败：', (e && e.stack) || e); }
-const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT });
+const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT, getSnapshotService: () => scene });
 // 新任务 API 的后台执行器（M0 接续）：只消费 queued 的 convert/derive(standard) Job；
 // 内部走回环 /api/import-html 复用旧流水线，不写旧 history（internalTask=true），也不会出现在旧任务列表里。
 const taskWorker = createTaskWorker({
@@ -413,6 +413,8 @@ const taskWorker = createTaskWorker({
     }
     return j;
   },
+  // 场景快照（M0 场景快照走新任务 API）：复用同一套扫描/采集/编译，由本 worker 驱动并把进度写回任务库
+  snapshot: async (args) => scene.runTaskSnapshot(args),
 });
 try { globalThis.__CAIYE_TASK_WORKER__ = taskWorker; } catch { /* ignore */ }
 // 可测试/调试入口（只读访问；不改变持久化位置）
