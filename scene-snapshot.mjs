@@ -8,6 +8,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { launchChrome } from './vendor/zee-rp/studio/cdp.mjs';
 import { importHtmlToRp1Spec } from './vendor/zee-rp/scripts/html-import.mjs';
+import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
@@ -839,6 +840,7 @@ export function mountScene(ctx) {
     const t0 = Date.now();
     if (!artifact) throw Object.assign(new Error('缺少产物记录'), { code: 'E_NO_ARTIFACT' });
     const snap = artifact.snapshot || {};
+    const autoMode = artifact.method === 'auto' || (artifact.options && artifact.options.auto === true) || (task && task.method === 'auto');
     const flatLayout = String((artifact.options && artifact.options.layout) || snap.layout || '') === 'flat';
     const baseName = cleanBase(name || (task && task.title) || '页面');
     const progress = typeof hooks.progress === 'function' ? hooks.progress : () => {};
@@ -847,9 +849,14 @@ export function mountScene(ctx) {
     const meta = await scanSnapshotSource(htmlBuf, name, hooks);
     check();
     const allCands = Array.isArray(meta.candidates) ? meta.candidates : [];
-    const stateIds = Array.isArray(snap.partStateIds) ? snap.partStateIds.map(String) : [];
+    let stateIds = Array.isArray(snap.partStateIds) ? snap.partStateIds.map(String) : [];
+    if (!stateIds.length && autoMode) {
+      // 自动多页：本地扫描后按类别自动挑代表（页签取前两个，其余每个操作类别取至多两个差异最大的代表），不用用户手动勾选。
+      const built = buildSnapshotGroups(allCands);
+      stateIds = ((built.defaultSelection && built.defaultSelection.stateIds) || []).map(String);
+    }
     if (!stateIds.length) {
-      throw Object.assign(new Error('这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
+      throw Object.assign(new Error(autoMode ? '没有识别到可保留的操作画面（单页网页可直接用「整页还原」）' : '这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
     }
     const selectedCands = [];
     const missing = [];
@@ -860,7 +867,7 @@ export function mountScene(ctx) {
     if (missing.length) {
       throw Object.assign(new Error(`找不到之前选择的场景：${missing.join('、')}；源文件可能已变化，请重新生成`), { code: 'E_STATE_MISSING' });
     }
-    progress('capture', 2, 4 + selectedCands.length, `逐个采集画面：初始页面 + ${selectedCands.length} 个场景`);
+    progress('capture', 2, 4 + selectedCands.length, autoMode ? `自动挑选代表画面：初始页面 + ${selectedCands.length} 个代表状态` : `逐个采集画面：初始页面 + ${selectedCands.length} 个场景`);
     const captured = await captureStates('task', meta.dir, meta.title || baseName, allCands, selectedCands, null, hooks);
     check();
     const baseState = captured[0];
@@ -879,7 +886,7 @@ export function mountScene(ctx) {
     check();
     const outRoot = dirname(built.rpPath);
     const internalDir = String(artifact.id);
-    const title = `${flatLayout ? '平铺' : '合集'}-${baseName}-${internalDir.slice(-4)}`;
+    const title = `${flatLayout ? '平铺' : (autoMode ? '自动多页' : '合集')}-${baseName}-${internalDir.slice(-4)}`;
     const rpName = publishReadable(built.rpPath, title);
     if (!rpName) throw new Error('生成后没能发布可读文件');
     let pages = [];

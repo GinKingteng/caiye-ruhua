@@ -403,9 +403,12 @@ test('runtime 不进 native 组：group 由 method 推导并校验', () => {
   const sn = store.addArtifact(c.taskId, 'v1', { method: 'snapshot', optionsHash: '0123456789abcdef0123456789abcdef', snapshot: { part: 1, parts: 1 } });
   assert.equal(sn.group, 'native');
   assert.equal(sn.snapshot.snapshotGroupId, '0123456789abcdef');
+  // 自动多页（auto）同样属于 native 产物
+  const au = store.addArtifact(c.taskId, 'v1', { method: 'auto', label: '自动多页还原' });
+  assert.equal(au.group, 'native');
   // 不支持的 method / group
   assert.throws(() => store.addArtifact(c.taskId, 'v1', { method: 'weird' }), (e) => e.code === 'E_INVALID_ARG');
-  assert.deepEqual(METHODS, ['full', 'standard', 'snapshot', 'runtime']);
+  assert.deepEqual(METHODS, ['full', 'standard', 'snapshot', 'auto', 'runtime']);
 });
 
 test('snapshot：同组同 part 拒绝；新组 supersede 旧组全部卷', () => {

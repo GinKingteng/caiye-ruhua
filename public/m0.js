@@ -23,7 +23,7 @@ const {
 } = await loadLib('view-store');
 const {
   DEFAULT_RESET_STATE, RESET_RELOAD_TIMEOUT_MS, requestReset, confirmReset, cancelReset,
-  resetFailed, retryReset, dismissResetError, resetSucceeded, exitFullscreen, setLink,
+  resetFailed, retryReset, dismissResetError, resetSucceeded, exitFullscreen,
   setViewContext, markInteracted,
 } = await loadLib('reset-policy');
 
@@ -32,7 +32,6 @@ const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const LS_ROUTE = 'cyrh.m0.route.v1';
 const LS_VIEWS = 'cyrh.m0.views.v1';
 const LS_PENDING = 'cyrh.m0.pending.v1';
-const LS_LINK = 'cyrh.m0.resetLink.v1';
 const LS_ZOOM = 'cyrh.m0.zoom.v1';
 
 const E = (id) => document.getElementById(id);
@@ -61,7 +60,7 @@ const S = {
   file: null,
   opt: { method: 'local', rpVersion: 11, snapshot: false, modelId: '' },
   running: null, lastRun: null, aiClock: 0,
-  full: false, rst: { ...DEFAULT_RESET_STATE, link: lsGet(LS_LINK, 'on') === 'off' ? 'off' : 'on' },
+  full: false, rst: { ...DEFAULT_RESET_STATE, link: 'off' },
   resetAt: null, resetTimer: 0,
   zoomByTask: lsGet(LS_ZOOM, {}) || {},
   interactedTasks: new Set(),
@@ -208,6 +207,7 @@ function artType(a) {
   if (isRuntimeArt(a)) return { cls: 'runtime', text: '运行时' };
   if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '按操作状态还原' }; return { cls: 'standard', text: '旧版还原' }; }
   if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.layout === 'flat' ? '操作状态 · 平铺' : (s.parts > 1 ? `操作状态 ${s.part}/${s.parts}` : '按操作状态还原') }; }
+  if (a.method === 'auto') return { cls: 'snapshot', text: '自动多页还原' };
   if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
   if (a.method === 'standard') return { cls: 'standard', text: '按页面还原' };
   if (a.method === 'full') return { cls: 'full', text: '完整交互' };
@@ -301,12 +301,13 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型。想整张网页原样保留，用「按页面还原」；想留下点按后的各种画面，用「按操作状态还原」。文件只在本机处理。</p>
+      <p>把本地 HTML 还原成可编辑的 Axure 原型。「整页还原」只还原当前这一页；「自动多页」自动识别网页里的主要画面并直接生成多页跳转原型；「操作状态还原」先扫描再让你挑要保留的画面。文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
-      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">按页面还原</button>
+      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">整页还原</button>
+      <button type="button" class="m0-method" data-method="auto" role="tab" aria-selected="false">自动多页</button>
       <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">按操作状态还原</button>
-      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看两种还原方式的区别">方式怎么选？</button>
+      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看三种还原方式的区别">方式怎么选？</button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
@@ -334,10 +335,11 @@ function buildFileDom() {
     <div class="m0-help-mask" id="m0ModeHelpMask" hidden>
       <div class="m0-help-card" role="dialog" aria-modal="true" aria-labelledby="m0ModeHelpTitle">
         <button type="button" class="m0-help-x" id="m0ModeHelpX" aria-label="关闭">✕</button>
-        <h3 id="m0ModeHelpTitle">两种还原方式怎么选？</h3>
-        <div class="m0-help-sec"><b>按页面还原</b><p>还原你拖进来的这张网页：浏览器里看到的整页内容原样还原成 Axure 原型，页面很长时会自动拆成多页。适合只需要看这一整页、不需要点开后画面的网页。</p></div>
-        <div class="m0-help-sec"><b>按操作状态还原</b><p>按你在页面上点一点之后出现的画面来还原：点页签、开弹窗、展开筛选、点按钮等产生的不同画面，会自动扫描并归类，由你挑想保留的画面，再还原成 Axure。可以生成可点击跳转的多页原型，也可以把所有画面平铺到同一页里一起看。适合点一点会变内容、想把各种状态都留下的网页。</p></div>
-        <p class="m0-help-foot">两种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
+        <h3 id="m0ModeHelpTitle">三种还原方式怎么选？</h3>
+        <div class="m0-help-sec"><b>整页还原</b><p>还原你拖进来的这张网页：浏览器里看到的整页内容原样还原成 Axure 原型，页面很长时会自动拆成多页。适合只需要看这一整页、不需要点开后画面的网页。</p></div>
+        <div class="m0-help-sec"><b>自动多页</b><p>本地自动扫描网页里的页签、菜单、弹窗、展开筛选等可交互项，按类别自己挑好代表画面（页签取前两个，其他每类取代表），直接生成一份可点击跳转的多页 Axure 原型，不用手动勾选。适合想尽量保留主要交互、又不想一个个挑的网页。</p></div>
+        <div class="m0-help-sec"><b>按操作状态还原</b><p>按你在页面上点一点之后出现的画面来还原：点页签、开弹窗、展开筛选、点按钮等产生的不同画面，会自动扫描并归类，由你挑想保留的画面，再还原成 Axure。可以生成可点击跳转的多页原型，也可以把所有画面平铺到同一页里一起看。适合想自己挑画面、保留特定状态的网页。</p></div>
+        <p class="m0-help-foot">三种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
       </div>
     </div>
   </div>`;
@@ -410,7 +412,6 @@ function buildResultDom() {
       <button type="button" class="m0-btn" id="m0Reveal">在文件夹中显示</button>
       <button type="button" class="m0-btn" id="m0OpenBrowser">在浏览器打开原网页</button>
       <span class="m0-sp"></span>
-      <label class="m0-chk m0-linkchk" title="开启后：重置原网页时联动右侧当前产物一起回到首页；关闭则只重置左侧网页"><input type="checkbox" id="m0Link" checked><span>重置联动</span></label>
       <button type="button" class="m0-btn" id="m0HomeBtn" title="让右侧 Axure 原型回到第 1 页（不动左侧网页）">⌂ 回到首页</button>
       <span class="m0-rst-hint" id="m0RstHint"></span>
     </div>
@@ -661,7 +662,8 @@ function renderFilePage() {
 }
 function modeNoteText() {
   const m = S.opt.method;
-  if (m === 'snapshot') return '按操作状态还原：把页签、弹窗、展开筛选等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转原型或平铺到一页。';
+    if (m === 'snapshot') return '按操作状态还原：把页签、弹窗、展开筛选等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转原型或平铺到一页。';
+  if (m === 'auto') return '自动多页还原：本地自动识别网页里的页签、菜单、弹窗、展开等画面，按类别挑好代表，直接生成可点击跳转的多页 Axure 原型，不用手动勾选。';
   return '按页面还原：把拖进来的这张网页原样还原成 Axure，页面很长时会自动拆成多页。';
 }
 function renderMethods() {
@@ -670,7 +672,7 @@ function renderMethods() {
   const note = E('m0ModeNote'); if (note) note.textContent = modeNoteText();
 }
 function setMethod(m, silent) {
-  if (!['local', 'snapshot'].includes(m)) return;
+  if (!['local', 'auto', 'snapshot'].includes(m)) return;
   S.opt.method = m; S.opt.snapshot = (m === 'snapshot');
   S.router.saveDraft('web', { method: m, snapshot: S.opt.snapshot });
   const w = E('m0SceneWrap'), sv = E('sceneView');
@@ -698,7 +700,8 @@ function renderGo() {
   const m = S.opt.method; const running = !!S.running;
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
-  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : '开始按页面还原';
+  const auto = m === 'auto';
+  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : (auto ? (S.file ? '重新自动多页还原' : '开始自动多页还原') : '开始整页还原');
   if (running) label = '还原中…';
   else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
@@ -714,6 +717,7 @@ function renderRunHint() {
   else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
   else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始还原。');
   else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
+  else if (m === 'auto') t = '选好文件就会自动扫描主要画面并生成多页原型，全程在本机处理；完成后右边直接显示 Axure 结果。';
   else t = '选好文件就会自动开始按页面还原，网页不会离开本机。';
   hint.textContent = t;
 }
@@ -732,7 +736,7 @@ function renderRunPanel() {
     const arts = run.detail ? (run.detail.artifacts || []).filter((a) => !run.artifactIds || !run.artifactIds.length || run.artifactIds.includes(a.id)) : [];
     const a = arts[0]; const stg = a ? (a.status || '') : '';
     const wait = Math.round((Date.now() - run.t0) / 1000);
-    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${run.method === 'full' ? '正在生成完整交互版' : '正在本机转换'}</b><span class="m0-run-t" id="m0RunClock">已等待 ${wait} 秒</span><span class="m0-sp"></span>${run.method !== 'ai' ? '<button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button>' : ''}</div>
+    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${run.method === 'full' ? '正在生成完整交互版' : (run.method === 'auto' ? '正在自动识别多页并还原' : '正在本机转换')}</b><span class="m0-run-t" id="m0RunClock">已等待 ${wait} 秒</span><span class="m0-sp"></span>${run.method !== 'ai' ? '<button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button>' : ''}</div>
       <div class="m0-bar ind"><i></i></div>
       <div class="m0-steps">${step('提交网页', (run.phase === 'reading' || run.phase === 'encoding' || run.phase === 'submitting') ? 'on' : 'done')}${step('本机解析与转换', stg === 'done' ? 'done' : (run.phase === 'waiting' ? 'on' : ''))}${step('写出 Axure 文件', stg === 'done' ? 'done' : '')}</div>
       <div class="m0-note">${a ? `后端状态：${esc(artStatusText(a))}${run.queuedWait ? '（已等待 ' + run.queuedWait + ' 秒，执行器还没开始）' : ''}${a.stage ? '（' + esc(a.stage) + '）' : ''}` : (run.legacyStage ? '本机解析中：' + esc(run.legacyStage) : (run.method === 'full' ? '正在创建任务并等待执行器…' : '正在上传并解析网页…'))} · 完成后会自动打开结果工作区。</div>`;
@@ -764,12 +768,16 @@ function pickFile(file) {
   S.file = { file, name, size: file.size, cid: newId('m0c') };
   S.lastRun = null;
   renderFilePage();
-  if (S.opt.method === 'snapshot') startScene(file); else startConvert('local');
+  if (S.opt.method === 'snapshot') startScene(file);
+  else if (S.opt.method === 'auto') startConvert('auto');
+  else startConvert('local');
 }
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   if (!S.file) { E('m0FileIn').click(); return; }
-  if (S.opt.method === 'snapshot') startScene(S.file.file); else startConvert('local');
+  if (S.opt.method === 'snapshot') startScene(S.file.file);
+  else if (S.opt.method === 'auto') startConvert('auto');
+  else startConvert('local');
 }
 function startScene(file) {
   if (S.running) { toast('还在还原页面，完成后再读取网页'); return; }
@@ -798,7 +806,7 @@ async function startConvert(method) {
   const jobId = 'm0h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: taskNameOf(f.name), rpVersion: rpV, legacyStage: '' };
   // pendingJob 状态机：提交前先落 localStorage；刷新后按 jobId 继续查进度，不重复提交
-  savePending({ cid, kind: method === 'full' ? 'convert-full' : 'convert-standard', method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
+  savePending({ cid, kind: method === 'full' ? 'convert-full' : (method === 'auto' ? 'convert-auto' : 'convert-standard'), method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
   runNewApi(run, f);
 }
 
@@ -878,13 +886,13 @@ async function runNewApi(run, f) {
     const htmlBase64 = await fileToBase64(f.file);
     if (S.running !== run) return;
     run.phase = 'submitting'; renderRunPanel();
-    const bodyMethod = run.method === 'full' ? 'full' : 'standard';
+    const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'auto' ? 'auto' : 'standard');
     const r = await api('/api/tasks/convert', { method: 'POST', body: { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name } });
     if (S.running !== run) return;
     run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
-    savePending({ cid: run.cid, kind: run.method === 'full' ? 'convert-full' : 'convert-standard', method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
+    savePending({ cid: run.cid, kind: run.method === 'full' ? 'convert-full' : (run.method === 'auto' ? 'convert-auto' : 'convert-standard'), method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
     renderRunPanel();
-    if (run.method === 'local') {
+    if (run.method === 'local' || run.method === 'auto') {
       // 拖入即见：任务创建后马上进结果工作区的左右对照（左原网页 iframe，右排队/生成中占位），
       // 转换在后台继续；完成后工作区自己的轮询会把右栏自动换成 Axure 结果。不干等运行面板。
       try { await refreshTasks(); } catch (e) {}
@@ -969,7 +977,9 @@ async function cancelConvert() {
 function renderAiModelSelect() {
   const sel = E('aiModel'); if (!sel) return;
   const ms = configuredModels(); const cur = activeModel();
-  sel.innerHTML = ms.length ? ms.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.model || m.provider || m.id)}</option>`).join('') : '<option value="">（还没有配置模型）</option>';
+  sel.title = ms.length > 1 ? `生成使用的模型（共 ${ms.length} 个已配置，可在「设置 → 模型」里管理）` : '生成使用的模型（在「设置 → 模型」里添加或切换）';
+  sel.setAttribute('aria-label', '生成使用的模型');
+  sel.innerHTML = ms.length ? ms.map((m) => `<option value="${esc(m.id)}">模型：${esc(m.name || m.model || m.provider || m.id)}</option>`).join('') : '<option value="">尚未配置模型</option>';
   sel.disabled = !ms.length;
   if (cur) sel.value = cur.id;
 }
@@ -1348,7 +1358,8 @@ async function regenWithAxureVersion(target) {
   const curRp = Number(art.rpVersionUsed || art.rpVersionRequested || ver.rpVersionRequested || task.rpVersionRequested || 11) === 9 ? 9 : 11;
   if (curRp === target) return;
   if (nativeArts().some((a) => ['queued', 'running'].includes(a.status))) { toast('当前版本还有产物在生成，请等它完成后再切换 Axure 版本', 3200); return; }
-  const method = String(art.method || 'standard') === 'snapshot' ? 'snapshot' : 'standard';
+  const rawMethod = String(art.method || 'standard');
+  const method = (rawMethod === 'snapshot' || rawMethod === 'auto') ? rawMethod : 'standard';
   let options = null;
   if (method === 'snapshot') {
     const s = art.snapshot || {};
@@ -1364,7 +1375,7 @@ async function regenWithAxureVersion(target) {
     const newVid = rv.versionId;
     const body = method === 'snapshot'
       ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + newVid + '-' + Date.now().toString(36), options }
-      : { method: 'standard', rpVersion: target, clientRequestId: 'm0revart-' + newVid + '-' + Date.now().toString(36) };
+      : { method, rpVersion: target, clientRequestId: 'm0revart-' + newVid + '-' + Date.now().toString(36) };
     const ar = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions/' + encodeURIComponent(newVid) + '/artifacts', { method: 'POST', body });
     if (!ar || !ar.ok) throw new Error((ar && ar.error && (ar.error.message || ar.error)) || '提交重新生成失败');
     const d = await api('/api/tasks/' + encodeURIComponent(task.id));
@@ -1561,7 +1572,6 @@ function renderResult() {
   res.classList.toggle('is-full', !!S.full);
   // 全屏时 #m0Res 是 fixed + z-index 的层叠上下文；把源 iframe 舞台挂进去，保证在全屏里盖在面板之上、又被悬浮重置按钮与确认气泡盖住
   const stg = E('m0Stage'); if (stg) { const host = S.full ? res : document.body; if (stg.parentElement !== host) host.appendChild(stg); }
-  E('m0Link').checked = S.rst.link !== 'off';
   ensureSlot(task, ver);
   if (scOp) {
     // 场景快照：复用同一套左右工作区——左边原网页 iframe 立即预览，右边是场景选择与生成操作；
@@ -1744,11 +1754,6 @@ function exitFull() {
   S.rst = setViewContext(S.rst, { view: v ? v.view : 'cmp', full: true, ab: !!(v && v.ab), rightAvailable: !!curArtifact() && !!v && v.view !== 'shot', link: S.rst.link });
   const r = exitFullscreen(S.rst); S.rst = r.state;
   S.full = false; document.body.classList.remove('m0-full');
-  if (r.effects && (r.effects.syncOnExit || r.effects.updateMemoryOnExit)) {
-    const scope = r.effects.syncOnExit ? ((v && v.ab) ? 'ab' : 'current') : 'current';
-    homeArtifacts(scope, { silent: true });
-    toast('已退出全屏，并把右侧原型回到首页（按「重置联动」）', 2600);
-  }
   renderResult(); updateResetUI();
 }
 
@@ -1973,11 +1978,6 @@ function bindResultDom() {
   E('m0ZoomIn').addEventListener('click', () => zoomStep(0.1));
   E('m0ZoomOut').addEventListener('click', () => zoomStep(-0.1));
   E('m0ZoomVal').addEventListener('click', () => zoomStep(0));
-  E('m0Link').addEventListener('change', () => {
-    S.rst = setLink(S.rst, E('m0Link').checked ? 'on' : 'off');
-    lsSet(LS_LINK, S.rst.link);
-    toast(S.rst.link === 'on' ? '重置联动已开启：重置原网页时右侧当前产物一起回到首页' : '重置联动已关闭：重置只影响左侧网页', 2800);
-  });
   E('m0OpenAxure').addEventListener('click', () => actOpen('open-axure'));
   E('m0Reveal').addEventListener('click', () => actOpen('reveal'));
   E('m0OpenBrowser').addEventListener('click', () => actOpen('browser'));
@@ -2013,7 +2013,7 @@ function bindShell() {
   window.addEventListener('beforeunload', () => { captureViewState(); });
 }
 function confirmTextFor() {
-  try { return S.rst.link === 'on' ? '重置网页到初始页面？你在网页里点到/输入的内容会丢失；右侧 Axure 也会回到首页/初始面板状态（可在对照工具条关闭「重置联动」）；转换继续进行。' : '重置网页到初始页面？你在网页里点到/输入的内容会丢失，右侧原型不受影响，转换继续进行。'; } catch (e) { return '重置网页到初始页面？'; }
+  return '重置网页到初始页面？你在网页里点到/输入的内容会丢失，右侧原型不受影响，转换继续进行。';
 }
 
 /* ---------------- 路由恢复 / 启动 ---------------- */

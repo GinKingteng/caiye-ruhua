@@ -2789,7 +2789,10 @@ function fillAiModels(pick) {
   sel.style.display = '';
   sel.disabled = false;
   const cur = pick || (CFG && CFG.activeModelId) || usable[0].id;
-  sel.innerHTML = usable.map(m => `<option data-no-i18n value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${esc(m.name || m.model || m.id)}</option>`).join('');
+  const m0 = !!window.__M0_SHELL__;
+  sel.title = m0 ? (usable.length > 1 ? `生成使用的模型（共 ${usable.length} 个已配置，可在「设置 → 模型」里管理）` : '生成使用的模型（在「设置 → 模型」里添加或切换）') : '用哪套模型生成';
+  if (m0) sel.setAttribute('aria-label', '生成使用的模型');
+  sel.innerHTML = usable.map(m => `<option data-no-i18n value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${m0 ? '模型：' : ''}${esc(m.name || m.model || m.id)}</option>`).join('');
   return usable.some(m => m.id === cur) ? cur : usable[0].id;
 }
 
