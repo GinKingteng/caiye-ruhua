@@ -842,7 +842,7 @@ body.set-open #body{padding:0}
           <div class="t1">把网页拖进来</div>
           <div class="t2">按实际渲染拆成能改的元件，产出一个 Axure 能打开的原型</div>
           <button id="btnPick">选择文件…</button>
-          <div class="t3">.html / .htm 文件，单个不超过 8 MB　·　本地转换，不需要 AI</div>
+          <div class="t3">.html / .htm 文件，单个不超过 8 MB　·　只在本机处理，不需要 AI</div>
         </div>
         <div class="e-sub">手上还没有网页？切到「AI 起草」，让 AI 先画一个</div>
       </div>
@@ -876,8 +876,8 @@ body.set-open #body{padding:0}
       <div id="aiPanel" class="wsp" hidden>
   <div class="ai-box">
     <div class="ai-hd">
-      <h2>说一句，AI 先画一个网页</h2>
-      <p>写清页面叫什么、有哪些区块。生成后先看到能打开的网页，满意了再转成 Axure 原型。</p>
+      <h2>说清楚要什么页面，AI 帮你画出来</h2>
+      <p>用一句话写清页面叫什么、有哪些区块。配置好模型后，可以先生成网页看看，也可以一步直接生成 Axure 原型。</p>
     </div>
     <textarea id="ta" placeholder="例如：做一个项目列表页，顶部标题栏带「新建项目」按钮，下面三个筛选标签，再下面一张表格，八行数据"></textarea>
     <div id="designRow" class="drow" hidden>
@@ -890,22 +890,22 @@ body.set-open #body{padding:0}
       <label>密度<select id="dDensity"><option value="compact">紧凑</option><option value="normal">标准</option><option value="loose">宽松</option></select></label>
       <label>字号<input id="dFont" type="number" min="11" max="20" step="1"></label>
       <label>圆角<input id="dRadius" type="number" min="2" max="24" step="1"></label>
-      <button type="button" id="btnRerender" class="ghost">按这份设定重渲染</button>
+      <button type="button" id="btnRerender" class="ghost" title="只在本机按新设定重新排版，不重新调用模型">应用这份设定（本机重排）</button>
       <span class="dmsg" id="dRowMsg"></span>
     </div>
     <div class="ai-ft">
       <div id="mode">
-        <button data-mode="html" class="on">先出网页看</button>
-        <button data-mode="rp">一步出原型</button>
-        <div class="seg" id="genSeg" title="产出哪个版本的 Axure 稿"><button type="button" data-rp="9" class="on">Axure 9</button><button type="button" data-rp="11">Axure 11</button></div>
+        <button data-mode="html" class="on">先看网页版</button>
+        <button data-mode="rp">直接出原型</button>
+        <div class="seg" id="genSeg" title="直接出原型时生成的 Axure 版本"><button type="button" data-rp="9" class="on">Axure 9</button><button type="button" data-rp="11">Axure 11</button></div>
       </div>
       <span class="p-hint" id="pTime">大约 15–30 秒</span>
       <select id="aiModel" class="aimodel" title="用哪套模型生成"></select>
-      <button id="btnDesign" class="ghost" title="先看这份需求会被拆成哪些页面、什么风格，再决定生成">设计设定</button>
+      <button id="btnDesign" class="ghost" title="先整理需求要拆成哪些页面、用什么风格，你确认后再生成">设计设定</button>
       <button id="btnAiGo" class="prim">生成</button>
     </div>
-    <div class="p-hint">「先出网页看」先给一个能看的网页，满意了再转；「一步出原型」一路做完，中间那份网页也能回看。</div>
-    <div class="p-hint" id="aiLimit">复杂页面会自动拆成多页 / 分块生成，不再被单次输出长度截断。<span id="aiLimitNum">实测上限：8 页后台（每页 3–6 区块）→ 8 页原型 47 区块 303 KB，约 16 秒；单表 60 行只是数据数组，不占模型输出；一页装不下会自动拆页。</span></div>
+    <div class="p-hint">「先看网页版」先生成能打开的网页，你满意后再转成 Axure 原型；「直接出原型」一步做完，中间那份网页也能回看。</div>
+    <div class="p-hint" id="aiLimit">复杂页面会自动分页、分块生成，不会因为输出太长被截断。<span id="aiLimitNum">页面里的长表格只作为数据带过，不占模型输出；一页装不下会自动拆成多页。</span></div>
     <div id="aiNote" hidden></div>
   </div>
 </div>
@@ -1096,7 +1096,7 @@ body.set-open #body{padding:0}
                   </div>
                   <div id="setAbout"><div class="kv"><span>版本</span><span>读取中…</span></div></div>
                 </div>
-                <div class="tip">本地转换在当前电脑完成；AI 生成使用你配置的服务商；检查更新与匿名使用统计会联系青藤坊官网，统计用于了解版本与功能的使用情况、帮助改进产品。</div>
+                <div class="tip">HTML 还原在当前电脑完成，网页不会上传；AI 生成使用你配置的服务商；检查更新与匿名使用统计会联系青藤坊官网，统计用于了解版本与功能的使用情况、帮助改进产品。</div>
               </section>
 
             </div>

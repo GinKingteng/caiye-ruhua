@@ -25,40 +25,41 @@
   const hashStr = s => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
   const M0 = () => window.__M0__ || null;
   const refreshM0 = () => { try { const m = M0(); if (m && m.refreshGo) m.refreshGo(); } catch (e) {} };
+  const curRpVersion = () => { try { const m = M0(); return (m && m.state && m.state.opt && Number(m.state.opt.rpVersion) === 9) ? 9 : 11; } catch (e) { return 11; } };
 
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
     <div class="sc-head">
-      <div><h2>场景快照</h2><p>把网页里能点的页签、弹窗、按钮状态逐个拍成 Axure 页面，串成多页原型。按类别分好组，每类默认只挑一两个代表，想多看哪些就自己勾；纯本地生成，不调用模型。</p></div>
-      <span class="sc-tag">本地处理 · 只读页面</span>
+      <div><h2>按操作状态还原</h2><p>同一个网页，点页签、开弹窗、展开筛选……每变一个画面就留 1 页。先把整页读一遍，再按类别挑想保留的画面（每类默认帮选一两个代表），最后只在本机生成多页 Axure 原型。</p></div>
+      <span class="sc-tag">只在本机处理 · 不修改原网页</span>
     </div>
     <div class="sc-banner" data-r="banner" hidden></div>
     <div class="sc-fileinfo" data-r="filestate" hidden style="margin:0 2px 12px">
       <span class="sc-dot"></span><b data-r="fname"></b>
-      <span class="sc-scan" data-r="scanline" hidden style="margin:0"><span class="sc-spin"></span><span data-r="scantext">正在读取页面、识别可交互控件…</span></span>
+      <span class="sc-scan" data-r="scanline" hidden style="margin:0"><span class="sc-spin"></span><span data-r="scantext">正在读取网页、找出点按后会变化的地方…</span></span>
       <span class="sc-meta" data-r="fmeta"></span>
     </div>
 
     <section class="sc-card" data-r="step2" hidden>
-      <div class="sc-card-hd"><b>① 选择要生成的交互场景</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-card-hd"><b>① 勾选想保留的画面</b><span data-r="selCount">已选 0 个</span></div>
       <div class="sc-tools">
-        <button class="sc-mini" data-r="selRec" type="button">每类选代表（推荐）</button>
+        <button class="sc-mini" data-r="selRec" type="button">按类别选代表（推荐）</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
         <button class="sc-mini" data-r="selNone" type="button">清空</button>
-        <span class="sc-tools-tip" data-r="tooltip">已按类别默认勾好代表场景；同类别里想看更多，再自己勾上</span>
+        <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面；同一类想看更多，再自己勾</span>
       </div>
       <div class="sc-list" data-r="list"></div>
-      <div class="sc-help">每个勾选的场景都会变成 Axure 里的一页（弹窗类带遮罩；要先点别的控件才出现的场景，会写明前置操作）。同类别只挑一两个代表就能看出主要交互；场景多时自动分成几份 .rp，每份都带初始页、可单独打开。</div>
+      <div class="sc-help">每个勾选的画面会变成 Axure 里的一页（弹窗保留遮罩；需要先点别的按钮才出现的画面，标题会写明前置操作）。同一类挑一两个代表就能看出主要操作；勾选很多时会自动分成几份 .rp，每份都带第一页、可单独打开。</div>
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
-      <div class="sc-card-hd"><b>② 生成原型</b><span>本地编译，生成后可直接用 Axure 打开</span></div>
+      <div class="sc-card-hd"><b>② 生成 Axure 原型</b><span class="sc-hd-tools"><span>生成后可直接用 Axure 打开</span><label class="sc-rp" for="scRpVer"><span>Axure 版本</span><select id="scRpVer" data-r="rpver" aria-label="Axure 版本"><option value="11">Axure 11（推荐）</option><option value="9">Axure 9</option></select></label></span></div>
       <div class="sc-goal">
-        <div class="sc-goal-hd"><b>多场景 Axure</b><span data-r="planInfo"></span></div>
+        <div class="sc-goal-hd"><b>多页 Axure 原型</b><span data-r="planInfo"></span></div>
         <p class="sc-goal-desc" data-r="planDesc"></p>
       </div>
       <div class="sc-warn" data-r="warn" hidden></div>
-      <div class="sc-go"><button class="sc-primary" data-r="go" type="button">开始生成</button><span data-r="goHint"></span></div>
+      <div class="sc-go"><button class="sc-primary" data-r="go" type="button">生成 Axure 原型</button><span data-r="goHint"></span></div>
     </section>
 
     <section class="sc-card" data-r="step4" hidden>
@@ -69,7 +70,7 @@
     <section class="sc-card" data-r="result" hidden>
       <div class="sc-card-hd"><b>生成结果</b><span data-r="resMeta"></span></div>
       <div class="sc-outputs" data-r="outputs"></div>
-      <div class="sc-note">说明：这是可编辑的多页原型，页内控件尽量跳转到对应状态页来模拟交互；原网页里的实时计算、拖拽曲线等动态逻辑不在其中。</div>
+      <div class="sc-note">说明：生成的是可编辑的多页 Axure 原型，页面里的按钮、链接可跳到对应画面的一页，用来还原主要操作路径；原网页里的实时计算、拖拽等动态逻辑不在其中。</div>
     </section>
   </div></div>`;
 
@@ -121,7 +122,7 @@
         const el = host.querySelector('[data-gcnt="' + (window.CSS && CSS.escape ? CSS.escape(g.groupId) : g.groupId) + '"]');
         if (el) el.textContent = (g.states || []).filter(s => st.selected.has(s.stateId)).length + '/' + (g.states || []).length;
       }
-      r('selCount').textContent = '已选 ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' 个场景';
+      r('selCount').textContent = '已选 ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' 个画面';
       renderStep3();
     }
     function renderStep3() {
@@ -129,14 +130,15 @@
       const volCount = n > 0 ? Math.ceil(n / max) : 0;
       const totalPages = n > 0 ? n + volCount : 0;
       const info = st.info;
-      r('planInfo').textContent = n === 0 ? '还没有勾选场景' : `已选 ${n} 个场景 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${totalPages} 页）`;
-      r('planDesc').textContent = n === 0 ? '先在上面勾选至少 1 个想生成的场景；也可以点「每类选代表（推荐）」。' : (volCount > 1 ? `每个场景一页，每 ${max} 个场景自动分一卷，每卷都带一张初始页，可单独打开。` : '每个勾选的场景变成 Axure 里的一页，页内控件可跳到对应状态页；点开始生成后在本机编译。');
+      const rv = r('rpver'); if (rv) { rv.value = String(curRpVersion()); rv.disabled = !!(st.busy || st.gen); }
+      r('planInfo').textContent = n === 0 ? '还没有勾选画面' : `已选 ${n} 个画面 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${totalPages} 页）`;
+      r('planDesc').textContent = n === 0 ? '先在上面勾选至少 1 个想保留的画面；也可以点「按类别选代表（推荐）」。' : (volCount > 1 ? `每个画面一页，每 ${max} 个画面自动分一卷，每卷都有第一页，可单独打开。` : '每个勾选的画面变成 Axure 里的一页，页内的按钮和链接可跳到对应画面页；点「生成 Axure 原型」后只在本机生成。');
       const warnings = [];
-      if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有候选场景，生成页数较多、会更慢；建议只保留每类需要的代表。');
+      if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有画面，生成页数较多、会更慢；建议只保留每类需要的代表。');
       r('warn').hidden = warnings.length === 0; r('warn').textContent = warnings.join(' ');
       const go = r('go'); go.disabled = n === 0 || !!st.busy || !!st.gen;
-      go.textContent = st.gen ? '生成中…' : (st.busy === 'scanning' ? '扫描中…' : '开始生成');
-      r('goHint').textContent = n === 0 ? '至少勾选 1 个场景' : (st.gen ? '正在本地生成，完成会自动显示结果' : '本地生成，不调用模型；只选需要的场景会更快');
+      go.textContent = st.gen ? '生成中…' : (st.busy === 'scanning' ? '正在读取…' : '生成 Axure 原型');
+      r('goHint').textContent = n === 0 ? '至少勾选 1 个画面' : (st.gen ? '正在本机生成，完成会自动显示结果' : '只在本机生成；只挑需要的画面会更快');
     }
 
     async function pollOnce() {
@@ -193,7 +195,7 @@
       const box = r('outputs'); const sec = r('result');
       let h = '';
       if (bad.length) {
-        const msg = (bad[0].error && (bad[0].error.message || bad[0].error)) || '生成没有完成，可以再点一次开始生成重试。';
+        const msg = (bad[0].error && (bad[0].error.message || bad[0].error)) || '生成没有完成，可以再点一次「生成 Axure 原型」重试。';
         h += `<div class="sc-banner bad" style="margin-bottom:10px">${esc(typeof msg === 'string' ? msg : '生成没有完成，请重试')}</div>`;
       }
       for (const a of done) {
@@ -201,7 +203,7 @@
         const labels = (a.snapshot && Array.isArray(a.snapshot.stateLabels)) ? a.snapshot.stateLabels : [];
         const idx = pg >= 1 ? `<img src="/api/artifacts/${encodeURIComponent(a.id)}/preview?page=1" alt="第 1 页预览" loading="lazy">` : '';
         const partTxt = (a.snapshot && a.snapshot.parts > 1) ? ` · 第 ${a.snapshot.part}/${a.snapshot.parts} 卷` : '';
-        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || '多场景原型.rp')}</div><div class="sc-ometa">${pg} 页${partTxt} · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x</div>${labels.length ? `<div class="sc-oscenes">含场景：${esc(labels.join('、'))}</div>` : ''}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
+        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || '多页原型.rp')}</div><div class="sc-ometa">${pg} 页${partTxt} · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x</div>${labels.length ? `<div class="sc-oscenes">含画面：${esc(labels.join('、'))}</div>` : ''}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
       }
       box.innerHTML = h;
       sec.hidden = !(done.length || bad.length);
@@ -213,13 +215,13 @@
       if (!file) return;
       const seq = ++st.seq; stopPoll();
       st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
-      r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取页面、识别可交互控件…';
+      r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取网页、找出点按后会变化的地方…';
       setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
       r('outputs').innerHTML = '';
       try {
         const b64 = await fileToBase64(file);
         if (seq !== st.seq) return;
-        const created = await post('/api/tasks', { htmlBase64: b64, name: st.fileName, title: st.fileName.replace(/\.html?$/i, '') || st.fileName, kind: 'web', subkind: 'scene', method: 'snapshot', deferArtifact: true, clientRequestId: 'm0snap-create-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) });
+        const created = await post('/api/tasks', { htmlBase64: b64, name: st.fileName, title: st.fileName.replace(/\.html?$/i, '') || st.fileName, kind: 'web', subkind: 'scene', method: 'snapshot', rpVersionRequested: curRpVersion(), deferArtifact: true, clientRequestId: 'm0snap-create-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) });
         if (seq !== st.seq) return;
         if (!created.ok) { throw new Error((created.error && (created.error.message || created.error)) || '创建扫描任务失败'); }
         const tid = created.taskId || (created.task && created.task.id); const vid = created.versionId || (created.version && created.version.id) || 'v1';
@@ -229,12 +231,12 @@
         try { if (M0() && M0().refreshTasks) await M0().refreshTasks(); } catch (e) {}
         if (M0() && typeof M0().enterSceneTask === 'function') { try { await M0().enterSceneTask(tid, vid); } catch (e) {} }
         if (seq !== st.seq) return;
-        r('scantext').textContent = '正在打开页面、归类可交互场景…';
+        r('scantext').textContent = '正在打开网页、按类别整理可选的画面…';
         const g = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(vid) + '/snapshot-groups');
         if (seq !== st.seq) return;
-        if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取场景列表失败');
+        if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取可选画面失败');
         st.info = g; st.selected = new Set((g.defaultSelection && g.defaultSelection.stateIds) || []);
-        r('scanline').hidden = true; r('fmeta').textContent = `识别到 ${g.candidateCount || 0} 个可交互控件，分成 ${(g.groups || []).length} 类`;
+        r('scanline').hidden = true; r('fmeta').textContent = `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true);
         renderGroups();
@@ -242,21 +244,21 @@
       } catch (e) {
         if (seq !== st.seq) return;
         st.busy = ''; refreshM0(); r('scanline').hidden = true; r('fmeta').textContent = '读取失败';
-        setBanner('读取页面失败：' + ((e && e.message) || String(e)) + '。请确认文件是完整的本地 .html（单个不超过 8 MB）。', 'bad');
+        setBanner('读取网页失败：' + ((e && e.message) || String(e)) + '。请确认文件是完整的本地 .html（单个不超过 8 MB）。', 'bad');
       }
     }
 
     async function onGenerate() {
       if (!st.info || !st.taskId || st.gen || st.busy) return;
       const ids = orderedSelection();
-      if (!ids.length) { setBanner('先勾选至少 1 个要生成的场景。', 'warn'); return; }
-      const rpVersion = (M0() && M0().state && M0().state.opt && Number(M0().state.opt.rpVersion) === 9) ? 9 : 11;
+      if (!ids.length) { setBanner('先勾选至少 1 个想保留的画面。', 'warn'); return; }
+      const rpVersion = curRpVersion();
       const cid = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + ids.join(','));
       setBanner('');
       st.busy = 'generating'; refreshM0(); stopPoll();
       st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: 1, totalPages: ids.length + Math.ceil(ids.length / maxPerVolume()), t0: Date.now() };
       showSection('result', false); r('outputs').innerHTML = ''; showSection('step4', true);
-      r('bar').style.width = '3%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = `已选 ${ids.length} 个场景`;
+      r('bar').style.width = '3%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = `已选 ${ids.length} 个画面`;
       renderStep3();
       try {
         const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cid, options: { selectedStateIds: ids } });
@@ -277,14 +279,14 @@
           st.lastArts = arts; st.gen = null; st.busy = '';
           showSection('step4', false); renderStep3(); refreshM0();
           try { await M0().sceneHandoff(tid, arts); }
-          catch (e) { setBanner('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次开始生成。', 'bad'); }
+          catch (e) { setBanner('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次「生成 Axure 原型」。', 'bad'); }
           return;
         }
         await pollOnce();
         if (st.gen) startPoll();
       } catch (e) {
         if (!st.gen) return;
-        st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '生成失败'; r('detail').textContent = (e && e.message) || String(e); setBanner('生成失败：' + ((e && e.message) || String(e)) + '，可以再点一次开始生成重试。', 'bad'); renderStep3();
+        st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '生成失败'; r('detail').textContent = (e && e.message) || String(e); setBanner('生成失败：' + ((e && e.message) || String(e)) + '，可以再点一次「生成 Axure 原型」重试。', 'bad'); renderStep3();
       }
     }
 
@@ -300,6 +302,12 @@
     r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); renderGroups(); });
     r('selNone').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); renderGroups(); });
     r('go').addEventListener('click', () => { onGenerate().catch(() => {}); });
+    r('rpver').addEventListener('change', () => {
+      const rv = r('rpver');
+      if (st.gen || st.busy) { rv.value = String(curRpVersion()); return; }
+      try { if (M0() && M0().setRpVersion) M0().setRpVersion(rv.value); } catch (e) {}
+      rv.value = String(curRpVersion()); renderStep3();
+    });
     r('outputs').addEventListener('click', async (e) => {
       const b = e.target && e.target.closest ? e.target.closest('[data-open],[data-reveal]') : null; if (!b) return;
       const isOpen = b.hasAttribute('data-open'); const id = b.getAttribute(isOpen ? 'data-open' : 'data-reveal');
@@ -317,7 +325,8 @@
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();
     }
-    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info) };
+    function syncRp() { const rv = r('rpver'); if (rv) rv.value = String(curRpVersion()); }
+    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp };
     return host.__sceneApp;
   }
 
@@ -330,6 +339,7 @@
     enter: () => { ensure(); },
     leave: () => { const app = ensure(); if (app && app.reset && !(app.isBusy && app.isBusy())) app.reset(); },
     reset: () => { const app = ensure(); if (app && app.reset) app.reset(); },
+    syncRp: () => { const el = document.getElementById('sceneView'); const app = el && el.__sceneApp; if (app && app.syncRp) app.syncRp(); },
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensure); else ensure();
 })();

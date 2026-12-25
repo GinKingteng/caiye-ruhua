@@ -177,7 +177,7 @@ async function sceneHandoff(tid, artifactIds) {
 }
 function reopenScene() {
   const t = curTask(); if (!t || !isSceneSnapTask(t)) return;
-  if (!sceneHasSession(t.id)) { toast('这条任务的场景清单已不在本次会话中：重新拖入原 HTML 扫描即可调整。', 3600); return; }
+  if (!sceneHasSession(t.id)) { toast('这条任务的可选画面已经不在当前页面里：重新拖入原 HTML，再读取一次即可调整。', 3600); return; }
   S.sceneOp = { taskId: t.id, on: true };
   S.full = false; document.body.classList.remove('m0-full');
   hideResetPop(); closeResetPop(false); closeEnhPanel();
@@ -206,10 +206,10 @@ function taskSubText(t) {
 function artLabel(a) { if (!a) return '产物'; if (a.rpName) return String(a.rpName).replace(/\.rp$/i, ''); return a.artifactName || a.label || '产物'; }
 function artType(a) {
   if (isRuntimeArt(a)) return { cls: 'runtime', text: '运行时' };
-  if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '场景快照' }; return { cls: 'standard', text: '旧版转换' }; }
-  if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.parts > 1 ? `结构快照 ${s.part}/${s.parts}` : '结构快照' }; }
+  if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '操作状态还原' }; return { cls: 'standard', text: '旧版还原' }; }
+  if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.parts > 1 ? `操作状态 ${s.part}/${s.parts}` : '操作状态还原' }; }
   if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
-  if (a.method === 'standard') return { cls: 'standard', text: '整页版' };
+  if (a.method === 'standard') return { cls: 'standard', text: '页面还原' };
   if (a.method === 'full') return { cls: 'full', text: '完整交互' };
   return { cls: 'standard', text: '产物' };
 }
@@ -301,17 +301,25 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>拖入本地 HTML 立即进入左右对照：左边原网页马上能看，右边转换成可编辑的 Axure 原型；文件只在本机处理。</p>
+      <p>把本地 HTML 还原成可编辑的 Axure 原型。先选还原方式，再把网页拖进来；文件只在本机处理。</p>
     </div>
-    <div class="m0-methods" id="m0Methods" role="tablist" aria-label="转换方式">
-      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">本地转换</button>
-      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">场景快照</button>
+    <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
+      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">
+        <span class="m0-method-hd"><b>按页面还原</b><span class="m0-method-tag">只还原当前这一页</span></span>
+        <span class="m0-method-desc">把网页现在打开的这一页，原样还原成 1 页 Axure 原型。</span>
+        <span class="m0-method-fit">适合：只要这一页，不需要点开后的其它画面</span>
+      </button>
+      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">
+        <span class="m0-method-hd"><b>按操作状态还原</b><span class="m0-method-tag">点一点会变内容时选</span></span>
+        <span class="m0-method-desc">把点页签、开弹窗、展开筛选等操作后的画面，各还原成 1 页 Axure。</span>
+        <span class="m0-method-fit">适合：网页点一点会变内容，想把各个状态都留下</span>
+      </button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
         <span class="m0-dz-icon" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 8h18"/><path d="M12 15.5V11m0 0l-2.2 2.2M12 11l2.2 2.2"/></svg></span>
         <b class="m0-dz-t1">把网页拖进来</b>
-        <span class="m0-dz-t2">按实际渲染拆成能改的元件，产出一个 Axure 能打开的原型</span>
+        <span class="m0-dz-t2">自动拆成可编辑的文字、图片和按钮，生成 Axure 能直接打开的原型</span>
         <span class="m0-dz-btn">选择文件…</span>
         <small>.html / .htm 文件，单个文件不超过 8 MB</small>
         <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
@@ -327,7 +335,7 @@ function buildFileDom() {
     </div>
     <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0SceneWrap" class="m0-scene" hidden>
-      <div class="m0-sec-t"><span>场景快照</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
+      <div class="m0-sec-t"><span>按操作状态还原</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
       <div id="m0SceneSlot"></div>
     </div>
   </div>`;
@@ -336,10 +344,10 @@ function buildFileDom() {
 function buildAiDom() {
   const host = E('wsAi');
   host.innerHTML = `<div class="m0-ai-host">
-    <div class="m0-page-hd"><h1>AI 生成原型</h1><p>说一句要什么页面，让配置好的模型起草成网页或原型。旧版「AI 起草」面板的功能都在这里：设计设定、Axure 版本、模型选择。</p></div>
+    <div class="m0-page-hd"><h1>AI 生成原型</h1><p>用一句话说清楚想要什么页面，已配置的 AI 会先起草网页，再转成可编辑的 Axure 原型。</p></div>
     <div id="m0AiRun" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0AiHost"></div>
-    <div class="m0-note">模型调用使用你在「设置」里配置的服务与密钥；密钥只保存在本机设置里，页面不会显示或记录它。</div>
+    <div class="m0-note">生成时使用你在「设置」里配置的模型和密钥；密钥只保存在本机，不会显示，也不会发到青藤坊。</div>
   </div>`;
 }
 function buildCheckDom() {
@@ -364,7 +372,7 @@ function buildResultDom() {
         <button type="button" data-v="web" role="tab" aria-selected="false">网页</button>
         <button type="button" data-v="shot" role="tab" aria-selected="false">结果图</button>
       </div>
-      <div class="m0-res-head-r"><button type="button" id="m0SceneEdit" class="m0-btn sm ghost" hidden title="回到场景选择，调整勾选后再生成">调整场景</button><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
+      <div class="m0-res-head-r"><button type="button" id="m0SceneEdit" class="m0-btn sm ghost" hidden title="回到选择界面，重新勾选要保留的画面">重选画面</button><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
     </div>
     <div class="m0-artbar" id="m0ArtBar" role="tablist" aria-label="产物切换"></div>
     <div class="m0-banner" id="m0Banner" hidden></div>
@@ -519,7 +527,7 @@ function renderChrome() {
 function openPrimary(p) {
   if (!PRIMARY_IDS.includes(p)) return;
   if (S.running && p !== 'web') { toast('转换还在进行中：完成或取消后再切到别的入口', 3000); return; }
-  if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('场景正在处理中：完成后再切换入口', 3000); return; }
+  if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('正在读取或生成多页原型：完成后再切换入口', 3000); return; }
   S.sceneOp = null;
   try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
   const sw0 = E('m0SceneWrap'); if (sw0) sw0.hidden = true;
@@ -544,7 +552,7 @@ function openPrimary(p) {
 function openNewTask() {
   if (S.running) { toast('还有转换在进行中：完成或取消后再新建', 3000); return; }
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  if (sceneBusy) { toast('场景正在扫描或生成，完成后再新建任务', 3000); return; }
+  if (sceneBusy) { toast('正在读取或生成多页原型，完成后再新建任务', 3000); return; }
   clearNewTaskDraft();
   const p = S.router.state.primary;
   openPrimary(p === 'check' ? 'check' : p);
@@ -613,15 +621,23 @@ function bindFileDom() {
   E('m0Opts').addEventListener('click', (e) => { const b = e.target.closest('[data-open-set]'); if (b) { e.preventDefault(); openSettings(b.dataset.openSet || 'model'); } });
   E('m0Opts').addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'm0Rp') { S.opt.rpVersion = Number(t.value) === 9 ? 9 : 11; S.router.saveDraft('web', { rpVersion: S.opt.rpVersion }); }
+    if (t.id === 'm0Rp') { setRpVersion(t.value); }
     else if (t.id === 'm0Model') { S.opt.modelId = t.value || ''; S.router.saveDraft('web', { modelId: S.opt.modelId }); }
   });
   const sh = E('m0SceneHide');
   if (sh) sh.addEventListener('click', () => {
-    if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('场景正在扫描或生成，完成后再收起'); return; }
+    if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('正在读取或生成多页原型，完成后再收起'); return; }
     try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
     E('m0SceneWrap').hidden = true;
   });
+}
+function setRpVersion(v) {
+  const n = Number(v) === 9 ? 9 : 11;
+  if (S.opt.rpVersion === n) return;
+  S.opt.rpVersion = n;
+  S.router.saveDraft('web', { rpVersion: n });
+  const sel = E('m0Rp'); if (sel) sel.value = String(n);
+  try { if (window.SceneUI && window.SceneUI.syncRp) window.SceneUI.syncRp(); } catch (e) {}
 }
 function renderFilePage() {
   if (!E('m0Methods')) return;
@@ -633,8 +649,8 @@ function renderFilePage() {
 }
 function modeNoteText() {
   const m = S.opt.method;
-  if (m === 'snapshot') return '场景快照：把页签、弹窗、按钮等状态分别生成 Axure 页面并串成多页原型，纯本机处理、不调用模型。';
-  return '本地转换：整页还原为可编辑的 Axure 原型，纯本机处理、不调用模型。';
+  if (m === 'snapshot') return '按操作状态还原：把页签、弹窗、展开/筛选等操作后的画面各存 1 页，适合网页点一点会变内容的情况。';
+  return '按页面还原：只生成 1 页，保留网页当前这一页的样子；适合只需要现在看到的这一页。';
 }
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
@@ -654,8 +670,6 @@ function setMethod(m, silent) {
 }
 function renderOpts() {
   const host = E('m0Opts'); if (!host) return;
-  const m = S.opt.method;
-  if (m !== 'local') { host.innerHTML = ''; return; }
   const rpSel = `<label class="m0-field" for="m0Rp"><span>Axure 版本</span><select id="m0Rp" class="m0-sel"><option value="11"${S.opt.rpVersion === 11 ? ' selected' : ''}>Axure 11（推荐）</option><option value="9"${S.opt.rpVersion === 9 ? ' selected' : ''}>Axure 9</option></select></label>`;
   host.innerHTML = `<div class="m0-opts-row" style="justify-content:flex-end">${rpSel}</div>`;
 }
@@ -672,9 +686,9 @@ function renderGo() {
   const m = S.opt.method; const running = !!S.running;
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
-  let label = snap ? (S.file ? '重新扫描场景' : '开始场景扫描') : '开始本地转换';
-  if (running) label = '转换中…';
-  else if (snap && sceneBusy) label = '场景处理中…';
+  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : '开始页面还原';
+  if (running) label = '还原中…';
+  else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
   go.disabled = running || (snap && sceneBusy);
   const cancel = E('m0GoCancel'); if (cancel) cancel.hidden = !running;
@@ -684,11 +698,11 @@ function renderRunHint() {
   const hint = E('m0GoHint'); if (!hint) return;
   const m = S.opt.method; let t = '';
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  if (S.running) t = '转换进行中，完成后会自动打开结果工作区。';
-  else if (m === 'snapshot' && sceneBusy) t = '场景正在本机处理，完成后可在下方查看结果。';
-  else if (!S.file) t = '先选择或拖入一个 HTML 文件（点击上方按钮也能选文件）。';
-  else if (m === 'snapshot') t = '已自动扫描：在下方按类别勾选想生成的场景，再点「开始生成」；想重新读取可点「重新扫描场景」。';
-  else t = '选好文件即开始本地转换，不调用模型、不上传网页。';
+  if (S.running) t = '正在还原页面，完成后会自动打开结果。';
+  else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
+  else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始还原。');
+  else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
+  else t = '选好文件就会自动开始页面还原，网页不会离开本机。';
   hint.textContent = t;
 }
 function renderRunPanel() {
@@ -746,13 +760,13 @@ function onGoClick() {
   if (S.opt.method === 'snapshot') startScene(S.file.file); else startConvert('local');
 }
 function startScene(file) {
-  if (S.running) { toast('转换进行中，完成后再扫描场景'); return; }
-  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('场景快照组件没有加载（/static/scene.js），无法扫描', 3400); return; }
+  if (S.running) { toast('还在还原页面，完成后再读取网页'); return; }
+  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('多页还原组件没有加载，请刷新页面或重启应用', 3400); return; }
   const wrap = E('m0SceneWrap'); if (!wrap) return;
   const slot = E('m0SceneSlot'), sv0 = E('sceneView');
   if (slot && sv0) { if (sv0.parentElement !== slot) slot.appendChild(sv0); sv0.hidden = false; }
   wrap.hidden = false;
-  try { window.SceneUI.scanFile(file); } catch (e) { toast('场景扫描启动失败：' + friendly(e), 3600); }
+  try { window.SceneUI.scanFile(file); } catch (e) { toast('读取网页失败：' + friendly(e), 3600); }
   renderGo();
 }
 function fileToBase64(file) {
@@ -913,7 +927,7 @@ async function pollRun(run) {
       const waitMs = Date.now() - queuedSince;
       run.queuedWait = Math.round(waitMs / 1000);
       if (waitMs > 15000) {
-        run.error = mkErr({ error: '后端还没有开始执行这个作业：任务与源网页已保存，但完整交互执行器可能尚未接入（作业一直停在排队中）。请回到「HTML 转原型」用「本地转换」先出整页版；等后端接入后再打开这个任务重试。', code: 'E_WORKER_NOT_READY' }, 503);
+        run.error = mkErr({ error: '后端还没有开始执行这个作业：任务与源网页已保存，但完整交互执行器可能尚未接入（作业一直停在排队中）。请回到「HTML 转原型」用「按页面还原」先出一版；等后端接入后再打开这个任务重试。', code: 'E_WORKER_NOT_READY' }, 503);
         break;
       }
     } else { queuedSince = 0; run.queuedWait = 0; }
@@ -956,7 +970,7 @@ async function enterAiFresh() {
 }
 function renderAiHint() {
   const go = E('btnAiGo'); if (go) { go.disabled = false; go.title = configuredModels().length ? '' : '还没有配置模型：点击会引导去设置'; }
-  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（或到「HTML 转原型」用本地转换，不需要模型）。'; }
+  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（也可以先用「按页面还原」，它不需要模型）。'; }
 }
 function renderAiRun(state, msg) {
   const el = E('m0AiRun'); if (!el) return;
@@ -1033,7 +1047,7 @@ async function openTask(id, opts = {}) {
   // 后续由工作区轮询自动换成完成的 Axure 对照。只放行这条正在转换的任务；别的任务仍需等它结束。
   if (S.running && !(opts.fromConvert && S.running.taskId === id)) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-  if (sceneBusy && !opts.fromScene) { toast('场景正在读取或处理中：完成后再切换任务', 3000); return; }
+  if (sceneBusy && !opts.fromScene) { toast('正在读取或生成多页原型：完成后再切换任务', 3000); return; }
   if (!opts.fromScene && S.sceneOp && S.sceneOp.taskId !== id) S.sceneOp = null;
   const my = ++S.curToken;
   captureViewState();
@@ -1401,7 +1415,7 @@ function updateBanner() {
   if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
   if (task && isSceneSnapTask(task)) {
     const failed = arts.filter((a) => ['failed', 'canceled', 'interrupted'].includes(a.status));
-    if (failed.length) notes.push({ kind: 'bad', html: '有 ' + failed.length + ' 份场景原型没有生成成功。' + (sceneHasSession(task.id) ? ' 可点右上角「调整场景」减少选择后重试。' : ' 可重新拖入原 HTML 再生成。') });
+    if (failed.length) notes.push({ kind: 'bad', html: '有 ' + failed.length + ' 份多页原型没有生成成功。' + (sceneHasSession(task.id) ? ' 可点右上角「重选画面」少选几个再试。' : ' 可重新拖入原 HTML 再生成。') });
   }
   if (S.enhNote) notes.push({ kind: S.enhNote.kind || 'warn', html: esc(S.enhNote.text) });
   if (S.bannerNote) notes.push(S.bannerNote);
@@ -1487,9 +1501,9 @@ function renderResult() {
     E('m0RhdSingle').hidden = false;
     const sin = E('m0Single'); if (sin) sin.hidden = true;
     const ab = E('m0Ab'); if (ab) ab.hidden = true;
-    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '场景快照';
-    E('m0RhdName').textContent = '选要生成的场景，再点开始生成';
-    E('m0RhdHint').textContent = '本地 · 不调用模型';
+    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '按操作状态还原';
+    E('m0RhdName').textContent = '勾选想保留的画面，再生成 Axure 原型';
+    E('m0RhdHint').textContent = '只在本机处理';
     const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
     renderSourceDecor(); updateResetUI(); applyZoom(); syncStage(); stopPolling();
     return;
@@ -1543,7 +1557,7 @@ function setPage(side, page) {
 function toggleAB() {
   const v = curView(); if (!v) return;
   if (v.ab) { v.ab = false; saveViews(); renderResult(); return; }
-  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如整页版 + 场景多页版）', 3200); return; }
+  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如页面还原版 + 操作状态还原版）', 3200); return; }
   const arts = nativeArts(); const cur = curArtifact();
   let other = arts.find((a) => a.id === v.bArtifactId && a.id !== (cur && cur.id)) || arts.find((a) => a.id !== (cur && cur.id));
   if (!other) { toast('没有可以和当前产物对比的第二个原生产物', 3000); return; }
@@ -1707,7 +1721,7 @@ function enhFail(e, err, what) {
   const unsupported = st === 404 || st === 501 || code === 'E_NOT_IMPLEMENTED';
   e.stage = unsupported ? 'unsupported' : 'error';
   e.message = unsupported
-    ? `后端接口尚未接入 AI 增强（${what} → HTTP ${st || '?'}${code ? ' ' + code : ''}）。本地转换出的基线产物不受影响；等后端接入后再试。`
+    ? `后端接口尚未接入 AI 增强（${what} → HTTP ${st || '?'}${code ? ' ' + code : ''}）。已经还原出的原型不受影响；等后端接入后再试。`
     : `${what}失败：${friendly(err)}`;
   setEnhNote(unsupported ? 'warn' : 'bad', e.message);
   renderEnh();
@@ -1805,7 +1819,7 @@ function renderEnh() {
   const accepted = Object.keys(e.review || {}).filter((k) => e.review[k] === 'accept');
   let h = `<h3><span>✦ AI 增强</span><span class="m0-badge">${esc(artLabel(art))}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0EnhClose" aria-label="关闭 AI 增强面板">✕</button></h3>`;
   h += `<label class="m0-field" for="m0EnhModel"><span>用哪个模型</span><select id="m0EnhModel" class="m0-sel"${models.length ? '' : ' disabled'}><option value="">${models.length ? '请选择模型' : '（尚未配置模型）'}</option>${models.map((m) => `<option value="${esc(m.id)}"${m.id === (e.modelId || '') ? ' selected' : ''}>${esc(m.name || m.model || m.provider || m.id)}</option>`).join('')}</select></label>`;
-  if (!models.length) h += '<div class="m0-note warn">还没有配置可用的模型：<button type="button" class="m0-link" id="m0EnhSet">去设置配置模型</button>。也可以继续用本地转换的结果。</div>';
+  if (!models.length) h += '<div class="m0-note warn">还没有配置可用的模型：<button type="button" class="m0-link" id="m0EnhSet">去设置配置模型</button>。也可以继续用「按页面还原」的结果。</div>';
   h += '<div class="m0-note">流程：模型读产物结构与页面语义 → 给出修改建议 → 你逐条同意 / 拒绝（拒绝时可写理由）→ 应用到新产物；旧产物保留。数据只在本机后端和你配置的模型服务之间传输，密钥不会显示或记录。</div>';
   if (st === 'idle') h += `<div><button type="button" class="m0-btn pri" id="m0EnhRun"${models.length ? '' : ' disabled'}>生成建议</button></div>`;
   else if (st === 'nomodel') h += `<div class="m0-note warn">${esc(e.message)}</div>`;
@@ -1941,7 +1955,7 @@ async function resumeLegacyPending(p) {
       if (pr.done) {
         if (pr.status === 'failed' || pr.canceled) {
           S.running = null; clearPending(); run.phase = 'failed';
-          run.error = mkErr({ error: pr.error || (pr.canceled ? '上次的本地转换已取消' : '上次的本地转换失败'), code: 'E_LEGACY_FAILED' }, 500);
+          run.error = mkErr({ error: pr.error || (pr.canceled ? '上次的页面还原已取消' : '上次的页面还原失败'), code: 'E_LEGACY_FAILED' }, 500);
           renderGo(); renderRunPanel(); refreshTasks(); return;
         }
         break;
@@ -1951,7 +1965,7 @@ async function resumeLegacyPending(p) {
       if (hit) break;
       misses += 1;
       if (misses >= 3) {
-        if (S.running === run) { S.running = null; clearPending(); toast('上次的本地转换没有找到结果记录（可能服务重启或已取消），请重新选择文件', 4200); renderGo(); renderRunPanel(); }
+        if (S.running === run) { S.running = null; clearPending(); toast('上次的页面还原没有找到结果记录（可能服务重启或已取消），请重新选择文件', 4200); renderGo(); renderRunPanel(); }
         return;
       }
     }
@@ -1962,7 +1976,7 @@ async function resumeLegacyPending(p) {
   const taskId = await findLegacyTaskByJob(run.jobId);
   renderTaskList();
   if (taskId) { run.phase = 'done'; run.doneCount = 1; renderRunPanel(); try { await openTask(taskId, { fromConvert: true, thenEnhance: run.method === 'ai' }); } catch (e) {} await refreshTasks(); }
-  else { run.phase = 'failed'; run.error = mkErr({ error: '上次的本地转换结束了，但统一任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。', code: 'E_TASK_SYNC' }, 404); renderRunPanel(); await refreshTasks(); }
+  else { run.phase = 'failed'; run.error = mkErr({ error: '上次的页面还原结束了，但任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。', code: 'E_TASK_SYNC' }, 404); renderRunPanel(); await refreshTasks(); }
 }
 async function restoreRoute() {
   // 0) 上次的本地转换还没结束/刚结束：按 jobId 续查进度（不重复提交）
@@ -2026,7 +2040,7 @@ async function bootShell() {
   try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
   try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
   const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
-  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask };
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, setRpVersion, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask };
   await refreshConfig();
   renderAiModelSelect();
   await refreshTasks();

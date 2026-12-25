@@ -1130,7 +1130,7 @@ function startClock(t) {
         h.style.cssText = 'margin-top:8px;font-size:12px;line-height:1.6;color:#8a6d3b;background:#fff8e1;border:1px solid #ffe0a3;border-radius:8px;padding:7px 11px;';
         el.parentNode.insertBefore(h, el.nextSibling);
       }
-      if (h) h.textContent = '模型响应偏慢。超过 3 分钟还没出网页时，可以点「取消这个任务」再重试，或先用「先出网页看」出网页。';
+      if (h) h.textContent = '模型响应偏慢。超过 3 分钟还没出网页时，可以点「取消这个任务」再重试，或先用「先看网页版」出网页。';
     }
   };
   tick();
@@ -3227,12 +3227,12 @@ function bind() {
   }
   if ($s('#btnDesign')) $s('#btnDesign').onclick = async () => {
     const prompt = (($('#ta') && $('#ta').value) || '').trim();
-    if (!prompt) { toast('先写需求，再点「设计设定」'); return; }
+    if (!prompt) { toast('先写清楚页面需求，再点「设计设定」'); return; }
     const btn = $s('#btnDesign');
     const msg = $s('#dRowMsg');
     const old = btn.textContent;
-    btn.disabled = true; btn.textContent = '抽取需求…';
-    if (msg) { msg.className = 'dmsg'; msg.textContent = '模型正在抽需求清单、规划页面（约 10–30 秒）…'; }
+    btn.disabled = true; btn.textContent = '整理中…';
+    if (msg) { msg.className = 'dmsg'; msg.textContent = '模型正在整理需求要拆成哪些页面、用什么风格（约 10–30 秒）…'; }
     try {
       const r = await post('/api/preview-design', { prompt });
       _designPreview = r;
@@ -3243,10 +3243,10 @@ function bind() {
       if (msg) {
         if (r.req && r.req.items && r.req.items.length) {
           msg.className = 'dmsg ok';
-          msg.textContent = '需求 ' + r.req.items.length + ' 条 · ' + r.pages + ' 页 · 页数下限 ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · 改完点「按这份设定重渲染」';
+          msg.textContent = '需求 ' + r.req.items.length + ' 条 · ' + r.pages + ' 页 · 页数下限 ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · 改完点「应用这份设定」';
         } else {
           msg.className = 'dmsg bad';
-          msg.textContent = (r.warnings && r.warnings[0]) || '需求抽取失败';
+          msg.textContent = (r.warnings && r.warnings[0]) || '需求整理失败';
         }
       }
     } catch (e) {
@@ -3254,11 +3254,11 @@ function bind() {
     } finally { btn.disabled = false; btn.textContent = old; }
   };
   if ($s('#btnRerender')) $s('#btnRerender').onclick = async () => {
-    if (!_designPreview || !_designPreview.jobId) { toast('先点「设计设定」抽出规格，再改设定重渲染'); return; }
+    if (!_designPreview || !_designPreview.jobId) { toast('先点「设计设定」整理需求与风格，再按新设定生成'); return; }
     const msg = $s('#dRowMsg');
     const btn = $s('#btnRerender');
     btn.disabled = true;
-    if (msg) { msg.className = 'dmsg'; msg.textContent = '本地重渲染中（不调模型）…'; }
+    if (msg) { msg.className = 'dmsg'; msg.textContent = '正在本机按新设定重排（不调用模型）…'; }
     try {
       const ov = readDesignRow();
       const r = await post('/api/rerender-spec', { jobId: _designPreview.jobId, overrides: ov });
@@ -3311,10 +3311,10 @@ function bind() {
     const seg = $s('#genSeg');
     if (!seg) return;
     seg.classList.toggle('is-off', MODE !== 'axure');
-    seg.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「一步出原型」时生效';
+    seg.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「直接出原型」时生效';
     // 灰化状态下仍要有悬停提示：样式不再用 pointer-events:none，按钮的 title 同步挂上
     [...seg.querySelectorAll('button[data-rp]')].forEach(b => {
-      b.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「一步出原型」时生效';
+      b.title = MODE === 'axure' ? '生成的 Axure 文件格式' : '只在「直接出原型」时生效';
     });
   };
   $$('#mode > button[data-mode]').forEach(b => b.onclick = () => {
@@ -3413,7 +3413,7 @@ function bind() {
   $s('#btnRegen').onclick = async () => {
     const t = TASKS.find(x => x.id === CUR);
     if (!t) return;
-    if (t.kind !== 'prompt') { toast('这条是本地转换，用「换一个网页重转」'); return; }
+    if (t.kind !== 'prompt') { toast('这条是页面还原，用「换一个网页重转」'); return; }
     // 改文案再生成：把原文案放回输入框，改完再点生成
     openAiPanel();
     const ta = $('#ta');
