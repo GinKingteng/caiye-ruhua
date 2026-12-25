@@ -410,3 +410,21 @@ body.m0 #side{flex:none;min-width:0}
   .m0-method{padding:10px 12px 11px;font-size:13px}
   .m0-mode-help{padding:6px 4px;font-size:11.5px}
 }
+
+/* 2026-12-25 结果页换 Axure 版本重新生成：原产物旁的小切换 */
+.m0-axsw{display:inline-flex;align-items:center;gap:4px;flex:none;white-space:nowrap}
+.m0-axsw[hidden]{display:none}
+.m0-axsw-lbl{font-size:11.5px;color:var(--muted);margin-right:1px}
+.m0-axsw button{height:24px;padding:0 8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--muted);font:inherit;font-size:11.5px;line-height:1;cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+.m0-axsw button:hover{border-color:var(--brand-b);color:var(--brand)}
+.m0-axsw button.on{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,var(--card));color:var(--brand);font-weight:650}
+.m0-axsw button:disabled{opacity:.5;cursor:not-allowed}
+.m0-axsw-busy{font-size:11.5px;color:var(--brand);margin-left:2px}
+@media (max-width:700px){
+  .m0-rhd{flex-wrap:wrap;height:auto;min-height:36px;padding:6px 8px 6px 12px;row-gap:4px}
+  .m0-rhd>.m0-dot,.m0-rhd>b{flex:none}
+  .m0-rhd .nm{flex:1 1 auto;min-width:0;max-width:100%}
+  .m0-rhd>span.m0-sp{display:none}
+  .m0-axsw{margin-left:auto;flex:none}
+  .m0-rhd-hint{flex:0 1 auto;max-width:100%}
+}

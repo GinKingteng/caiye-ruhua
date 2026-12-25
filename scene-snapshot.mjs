@@ -277,6 +277,76 @@ function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
   return header + outs.join('\n');
 }
 
+/**
+ * 平铺一页：把「初始页面 + 所选操作状态」各自的 Axure 页面并排放进同一个页面的网格里。
+ * 每个状态保留自己的布局与样式，只改顶层位置、重命名局部 id（避免多份页面 id 冲突），
+ * 并去掉跳到其它页面的动作（平铺页只有一页，没有可跳的目标）。纯本地文本合并，不调模型。
+ */
+export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad = 28, titleH = 44 } = {}) {
+  if (!Array.isArray(pages) || !pages.length) throw new Error('没有可平铺的页面');
+  let head = '';
+  const chunks = [];
+  for (const p of pages) {
+    const text = String((p && p.rp1Text) || '');
+    const idx = text.indexOf('page #page_');
+    if (idx < 0) throw new Error('页面「' + ((p && p.label) || '?') + '」没有转出内容');
+    if (!head) head = text.slice(0, idx);
+    chunks.push(text.slice(idx));
+  }
+  const headLines = head.split('\n').filter((l) => !/^#\s*HTML 行为接管/.test(l));
+  const fpi = headLines.findIndex((l) => /^page #page_/.test(l));
+  let header = (fpi >= 0 ? headLines.slice(0, fpi) : headLines).join('\n').trimEnd() + '\n';
+  header = header.replace(/^(rp\/1\b[^\n]*?)\bname="[^"]*"/m, (m, a) => `${a}name="${String(specName).replace(/"/g, '')}"`);
+  const parsed = chunks.map((chunk, i) => {
+    const ls = chunk.replace(/\s+$/, '').split('\n');
+    const m = ls[0].match(/^page #page_\d+\s+\[(\d+)x(\d+)\]/);
+    if (!m) throw new Error('无法解析页面尺寸：' + ((pages[i] && pages[i].label) || (i + 1)));
+    return {
+      lines: ls.slice(1), w: Number(m[1]), h: Number(m[2]),
+      label: String((pages[i] && pages[i].label) || ('画面 ' + (i + 1))).replace(/"/g, '').slice(0, 80),
+    };
+  });
+  const cols = Math.max(1, Math.min(Number(columns) || 2, parsed.length));
+  const rows = Math.ceil(parsed.length / cols);
+  const maxW = Math.max(...parsed.map((p) => p.w));
+  const rowH = [];
+  for (let r = 0; r < rows; r++) rowH[r] = Math.max(...parsed.slice(r * cols, r * cols + cols).map((p) => p.h));
+  const pageW = pad * 2 + cols * maxW + (cols - 1) * gap;
+  const pageH = pad * 2 + rowH.reduce((a, b) => a + b, 0) + rows * titleH + (rows - 1) * gap;
+  const out = [`page #page_1 [${pageW}x${pageH}] name="平铺 · ${parsed.length} 个画面"`];
+  let yRow = pad;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (idx >= parsed.length) break;
+      const st = parsed[idx];
+      const x0 = pad + c * (maxW + gap);
+      const y0 = yRow + titleH;
+      const esc = st.label.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      out.push(`  label #flat_title_${idx} [${st.w}x${titleH}] "${esc}" x=${x0} y=${yRow} name="${esc}" fill=#FFFFFF color=#1C2B45 fontSize=16 fontWeight=700 textPaddingX=12 lineHeight=24`);
+      for (let line of st.lines) {
+        if (!line.trim()) continue;
+        // 单页平铺没有可跳转的其它页面：去掉跨页动作，保留普通文本与控件样式
+        line = line.replace(/ nav="to:[^"]*"/g, '');
+        line = line.replace(/\s\+click="[^"]*\bgoto page_\d+[^"]*"/g, '');
+        if (idx > 0) {
+          // 只改元素声明的 id 与 target 引用，避免误改颜色(#FFFFFF)、文本中的 #话题
+          line = line.replace(/^(\s*[a-z][a-z0-9_]*\s+)#([A-Za-z0-9_]+)/, (m, a, id) => `${a}#f${idx}_${id}`);
+          line = line.replace(/\btarget=([A-Za-z0-9_]+)/g, (m, id) => `target=f${idx}_${id}`);
+        }
+        if (/^ {2}[a-z][a-z0-9_]*\s+#/.test(line)) {
+          // 顶层元素平移到网格单元；子元素坐标是相对父级的，保持不动
+          line = line.replace(/(\s)x=(-?\d+(?:\.\d+)?)/, (m, s, v) => `${s}x=${Math.round(Number(v) + x0)}`);
+          line = line.replace(/(\s)y=(-?\d+(?:\.\d+)?)/, (m, s, v) => `${s}y=${Math.round(Number(v) + y0)}`);
+        }
+        out.push(line);
+      }
+    }
+    yRow += rowH[r] + titleH + gap;
+  }
+  return header + out.join('\n') + '\n';
+}
+
 export function planSceneOutputs(baseState, selectedStates, modes, base, perFile = SCENES_PER_RP) {
   const plans = [];
   if (modes.includes('whole')) plans.push({ kind: 'whole', label: '整页', states: [baseState], title: `整页-${base}` });
@@ -769,6 +839,7 @@ export function mountScene(ctx) {
     const t0 = Date.now();
     if (!artifact) throw Object.assign(new Error('缺少产物记录'), { code: 'E_NO_ARTIFACT' });
     const snap = artifact.snapshot || {};
+    const flatLayout = String((artifact.options && artifact.options.layout) || snap.layout || '') === 'flat';
     const baseName = cleanBase(name || (task && task.title) || '页面');
     const progress = typeof hooks.progress === 'function' ? hooks.progress : () => {};
     const check = typeof hooks.check === 'function' ? hooks.check : () => {};
@@ -794,17 +865,21 @@ export function mountScene(ctx) {
     check();
     const baseState = captured[0];
     const selectedStates = captured.slice(1);
-    const merged = mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false });
+    const merged = flatLayout
+      ? mergeFlatPagesRp1([baseState, ...selectedStates], `平铺-${baseName}`)
+      : mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false });
     const specPath = join(meta.dir, `task-${safeId(artifact.id)}.rp1`);
     writeFileSync(specPath, merged, 'utf8');
-    progress('compile', 3, 4, `写成 Axure：${captured.length} 页（初始页面 + ${selectedStates.length} 个场景）`);
+    progress('compile', 3, 4, flatLayout
+      ? `写成 Axure：平铺 1 页（含初始页面 + ${selectedStates.length} 个画面）`
+      : `写成 Axure：${captured.length} 页（初始页面 + ${selectedStates.length} 个场景）`);
     const built = await compileAndBuild(loadConfig(), specPath, artifact.id, (ev) => {
       if (ev === 'pack') { try { hooks.stage && hooks.stage('pack'); } catch {} }
     }, rpVersion);
     check();
     const outRoot = dirname(built.rpPath);
     const internalDir = String(artifact.id);
-    const title = `合集-${baseName}-${internalDir.slice(-4)}`;
+    const title = `${flatLayout ? '平铺' : '合集'}-${baseName}-${internalDir.slice(-4)}`;
     const rpName = publishReadable(built.rpPath, title);
     if (!rpName) throw new Error('生成后没能发布可读文件');
     let pages = [];
@@ -827,7 +902,7 @@ export function mountScene(ctx) {
       rpName,
       internalDir,
       pages,
-      pageCount: pages.length || captured.length,
+      pageCount: pages.length || (flatLayout ? 1 : captured.length),
       rpVersionUsed: built.rpVersionUsed || rpVersion || 11,
       rpWarning: built.rpWarning || '',
       elapsedMs: Date.now() - t0,

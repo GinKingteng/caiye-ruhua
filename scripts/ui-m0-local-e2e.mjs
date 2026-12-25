@@ -57,6 +57,7 @@ try {
     log.artChip = (document.querySelector('#m0ArtBar .m0-art') || {}).innerText ? (document.querySelector('#m0ArtBar .m0-art').innerText.replace(/\\n/g,' ').slice(0,80)) : '';
     log.artbarHidden = document.getElementById('m0ArtBar').hidden;
     log.axHint = (document.getElementById('m0RhdHint') || {}).textContent || '';
+    log.axSwitch = (() => { const s = document.getElementById('m0AxSw'); return { hidden: !s || s.hidden, btns: Array.from(document.querySelectorAll('#m0AxSw button[data-ax]')).map(b => b.dataset.ax), on: (Array.from(document.querySelectorAll('#m0AxSw button.on')).map(b => b.dataset.ax)[0] || '') }; })();
     log.shotImgLoaded = Array.from(document.querySelectorAll('#m0Res img')).filter(i => i.complete && i.naturalWidth > 0).length;
     const fr = document.querySelector('iframe.m0-frame'); log.hasSourceFrame = !!(fr && fr.src.indexOf('/source') >= 0);
     document.getElementById('m0ResetBtn1').click(); await sleep(300);
@@ -68,7 +69,7 @@ try {
   })()`, { timeoutMs: 60000 });
   const r = typeof res === 'string' ? JSON.parse(res) : res;
   console.log(JSON.stringify(r));
-  const checks = [['拖入后立刻进入左右对照', !!r.immediate && r.immediate.visible && r.immediate.view === 'cmp' && r.immediate.hasSource], ['转换中右栏显示排队/生成占位', !!r.immediate && r.immediate.placeholder], ['转换成功并自动刷新出结果', !!r.done && r.name === 'M0本地转换自检'], ['三视图切换正常', Array.isArray(r.views) && r.views.join(',') === 'web=web/true,shot=shot/true,cmp=cmp/true'], ['单产物不占顶部条（信息在结果栏）', r.artbarHidden === true && /Axure\s*11/.test(r.axHint || '')], ['结果图已加载', r.shotImgLoaded >= 1], ['原网页 iframe 存在', !!r.hasSourceFrame], ['重置弹层出现', !!r.resetPop], ['确认重置后弹层关闭', !!r.popClosed]];
+  const checks = [['拖入后立刻进入左右对照', !!r.immediate && r.immediate.visible && r.immediate.view === 'cmp' && r.immediate.hasSource], ['转换中右栏显示排队/生成占位', !!r.immediate && r.immediate.placeholder], ['转换成功并自动刷新出结果', !!r.done && r.name === 'M0本地转换自检'], ['三视图切换正常', Array.isArray(r.views) && r.views.join(',') === 'web=web/true,shot=shot/true,cmp=cmp/true'], ['单产物不占顶部条（信息在结果栏）', r.artbarHidden === true && r.axSwitch && r.axSwitch.hidden === false && r.axSwitch.btns.join(',') === '9,11' && r.axSwitch.on === '11' && !!r.axHint], ['结果图已加载', r.shotImgLoaded >= 1], ['原网页 iframe 存在', !!r.hasSourceFrame], ['重置弹层出现', !!r.resetPop], ['确认重置后弹层关闭', !!r.popClosed]];
   for (const [name, ok] of checks) { console.log((ok ? '  ok   ' : '  FAIL ') + name); if (!ok) failed = true; }
 } catch (e) { console.error('E2E 异常：' + e.message); failed = true; }
 finally { try { await browser?.close?.(); } catch {} }

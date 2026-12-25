@@ -146,3 +146,15 @@
 @media (max-width:720px){
   .sc-card-hd .sc-hd-tools{justify-content:flex-start}
 }
+
+/* 2026-12-25 操作状态还原保留平铺一页输出：多页跳转 / 网格平铺 */
+.sc-layout{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 12px}
+.sc-layout-opt{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:var(--card);cursor:pointer;transition:border-color .14s,background .14s}
+.sc-layout-opt:hover{border-color:var(--brand-b)}
+.sc-layout-opt:has(input:checked){border-color:var(--brand);background:color-mix(in srgb,var(--brand) 6%,var(--card))}
+.sc-layout-opt input{margin-top:2px;accent-color:var(--brand);width:14px;height:14px;flex:none}
+.sc-layout-opt b{display:block;font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.45}
+.sc-layout-opt em{display:block;font-style:normal;font-size:11.5px;color:var(--muted);line-height:1.55;margin-top:2px}
+@media (max-width:720px){
+  .sc-layout{grid-template-columns:1fr}
+}
