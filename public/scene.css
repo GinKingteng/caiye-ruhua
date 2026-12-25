@@ -129,6 +129,11 @@
 .sc-gtitle{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
 .sc-gdesc{font-size:11.5px;color:var(--muted);font-weight:450;letter-spacing:0;line-height:1.5}
 .sc-gcnt{font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.sc-gtools{display:inline-flex;align-items:center;gap:2px;flex:none;margin-left:auto}
+.sc-gbulk{border:0;background:transparent;color:var(--brand);font-family:inherit;font-size:11.5px;font-weight:550;line-height:1.4;padding:2px 5px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.sc-gbulk:hover{background:var(--brand-w)}
+.sc-gbulk:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.sc-gtools .sc-gcnt{margin-left:6px;padding-left:8px;border-left:1px solid var(--line);min-width:28px;text-align:right}
 .sc-item .sc-ilabel{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .sc-item .sc-badge{margin-top:0}
 

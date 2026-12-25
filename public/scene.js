@@ -30,7 +30,7 @@
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
     <div class="sc-head">
-      <div><h2>按操作状态还原</h2><p>同一个网页，点页签、开弹窗、展开筛选……每变一个画面就留 1 页。先把整页读一遍，再按类别挑想保留的画面（每类默认帮选一两个代表），最后只在本机生成多页 Axure 原型。</p></div>
+      <div><h2>操作状态还原</h2><p>同一个网页，点页签、开弹窗、展开筛选……每变一个画面就留 1 页。先把整页读一遍，再按类别挑想保留的画面（每类默认帮选一两个代表），最后只在本机生成多页 Axure 原型。</p></div>
       <span class="sc-tag">只在本机处理 · 不修改原网页</span>
     </div>
     <div class="sc-banner" data-r="banner" hidden></div>
@@ -45,7 +45,7 @@
       <div class="sc-tools">
         <button class="sc-mini" data-r="selRec" type="button">按类别选代表（推荐）</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
-        <button class="sc-mini" data-r="selNone" type="button">清空</button>
+        <button class="sc-mini" data-r="selNone" type="button">取消全选</button>
         <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面；同一类想看更多，再自己勾</span>
       </div>
       <div class="sc-list" data-r="list"></div>
@@ -101,9 +101,11 @@
       const info = st.info; const list = r('list'); if (!info || !list) return;
       let h = '';
       for (const g of (info.groups || [])) {
+        const total = (g.states || []).length;
         const sel = (g.states || []).filter(s => st.selected.has(s.stateId)).length;
         const desc = g.desc ? `<span class="sc-gdesc">${esc(g.desc)}</span>` : '';
-        h += `<div class="sc-group"><span class="sc-gtitle"><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span>${desc}</span><span class="sc-gcnt" data-gcnt="${esc(g.groupId)}">${sel}/${(g.states || []).length}</span></div>`;
+        const gid = esc(g.groupId);
+        h += `<div class="sc-group" data-gid="${gid}"><span class="sc-gtitle"><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span>${desc}</span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button><span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
         for (const s of (g.states || [])) {
           const on = st.selected.has(s.stateId);
           const steps = (s.steps || []).map(x => x.label).filter(Boolean);
@@ -113,7 +115,9 @@
           h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span></label>`;
         }
       }
+      const keepTop = list.scrollTop;
       list.innerHTML = h;
+      list.scrollTop = keepTop;
       syncSelection();
     }
     function syncSelection() {
@@ -297,6 +301,17 @@
       const id = cb.getAttribute('data-sid');
       if (cb.checked) st.selected.add(id); else st.selected.delete(id);
       syncSelection();
+    });
+    list.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-gact]') : null;
+      if (!btn || !st.info || st.gen || st.busy) return;
+      const gid = btn.getAttribute('data-gid'); const act = btn.getAttribute('data-gact');
+      const g = (st.info.groups || []).find(x => String(x.groupId) === String(gid));
+      if (!g) return;
+      for (const s of (g.states || [])) {
+        if (act === 'all') st.selected.add(s.stateId); else st.selected.delete(s.stateId);
+      }
+      renderGroups();
     });
     r('selRec').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set((st.info.defaultSelection && st.info.defaultSelection.stateIds) || []); renderGroups(); });
     r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); renderGroups(); });

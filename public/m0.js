@@ -209,7 +209,7 @@ function artType(a) {
   if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '操作状态还原' }; return { cls: 'standard', text: '旧版还原' }; }
   if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.parts > 1 ? `操作状态 ${s.part}/${s.parts}` : '操作状态还原' }; }
   if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
-  if (a.method === 'standard') return { cls: 'standard', text: '页面还原' };
+  if (a.method === 'standard') return { cls: 'standard', text: '整页还原' };
   if (a.method === 'full') return { cls: 'full', text: '完整交互' };
   return { cls: 'standard', text: '产物' };
 }
@@ -301,19 +301,12 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型。先选还原方式，再把网页拖进来；文件只在本机处理。</p>
+      <p>拖入本地 HTML，按看到的整页或操作后的状态还原成可编辑的 Axure 原型；文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
-      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">
-        <span class="m0-method-hd"><b>按页面还原</b><span class="m0-method-tag">只还原当前这一页</span></span>
-        <span class="m0-method-desc">把网页现在打开的这一页，原样还原成 1 页 Axure 原型。</span>
-        <span class="m0-method-fit">适合：只要这一页，不需要点开后的其它画面</span>
-      </button>
-      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">
-        <span class="m0-method-hd"><b>按操作状态还原</b><span class="m0-method-tag">点一点会变内容时选</span></span>
-        <span class="m0-method-desc">把点页签、开弹窗、展开筛选等操作后的画面，各还原成 1 页 Axure。</span>
-        <span class="m0-method-fit">适合：网页点一点会变内容，想把各个状态都留下</span>
-      </button>
+      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">整页还原</button>
+      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">操作状态还原</button>
+      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看两种还原方式的区别">方式怎么选？</button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
@@ -335,8 +328,17 @@ function buildFileDom() {
     </div>
     <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0SceneWrap" class="m0-scene" hidden>
-      <div class="m0-sec-t"><span>按操作状态还原</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
+      <div class="m0-sec-t"><span>操作状态还原</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
       <div id="m0SceneSlot"></div>
+    </div>
+    <div class="m0-help-mask" id="m0ModeHelpMask" hidden>
+      <div class="m0-help-card" role="dialog" aria-modal="true" aria-labelledby="m0ModeHelpTitle">
+        <button type="button" class="m0-help-x" id="m0ModeHelpX" aria-label="关闭">✕</button>
+        <h3 id="m0ModeHelpTitle">两种还原方式怎么选？</h3>
+        <div class="m0-help-sec"><b>整页还原</b><p>按你看到的整个网页还原成 Axure 原型，保留当前页面的完整内容和样子。页面很长时会自动拆成多页（不是只生成一页）。适合只要这一整页、不需要点开后画面的网页。</p></div>
+        <div class="m0-help-sec"><b>操作状态还原</b><p>按操作状态快照来还原：点页签、开弹窗、展开筛选等操作后变成的新画面，各还原成一页 Axure。可以先扫描网页，再按类别挑选想保留的操作状态。适合点一点会变内容、想把各个状态都留下的网页。</p></div>
+        <p class="m0-help-foot">两种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
+      </div>
     </div>
   </div>`;
   bindFileDom();
@@ -612,6 +614,16 @@ function taskNameOf(fileName) { return String(fileName || '未命名页面').rep
 function bindFileDom() {
   const methods = E('m0Methods');
   methods.addEventListener('click', (e) => { const c = e.target.closest('.m0-method'); if (c) setMethod(c.dataset.method); });
+  const openHelp = (on) => {
+    const m = E('m0ModeHelpMask'); if (!m) return;
+    m.hidden = !on;
+    const b = E('m0ModeHelpBtn'); if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) { const x = E('m0ModeHelpX'); if (x && x.focus) x.focus(); }
+  };
+  E('m0ModeHelpBtn').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openHelp(E('m0ModeHelpMask').hidden); });
+  E('m0ModeHelpMask').addEventListener('click', (e) => { if (e.target === E('m0ModeHelpMask')) openHelp(false); });
+  E('m0ModeHelpX').addEventListener('click', () => openHelp(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && E('m0ModeHelpMask') && !E('m0ModeHelpMask').hidden) openHelp(false); });
   const dz = E('m0Dz');
   dz.addEventListener('click', () => E('m0FileIn').click());
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); E('m0FileIn').click(); } });
@@ -649,8 +661,8 @@ function renderFilePage() {
 }
 function modeNoteText() {
   const m = S.opt.method;
-  if (m === 'snapshot') return '按操作状态还原：把页签、弹窗、展开/筛选等操作后的画面各存 1 页，适合网页点一点会变内容的情况。';
-  return '按页面还原：只生成 1 页，保留网页当前这一页的样子；适合只需要现在看到的这一页。';
+  if (m === 'snapshot') return '操作状态还原：把页签、弹窗、筛选等操作后的画面各存入一页，可自己挑要保留哪些状态。';
+  return '整页还原：按看到的整个网页还原，页面很长时会自动拆成多页。';
 }
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
@@ -686,7 +698,7 @@ function renderGo() {
   const m = S.opt.method; const running = !!S.running;
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
-  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : '开始页面还原';
+  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : '开始整页还原';
   if (running) label = '还原中…';
   else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
@@ -702,7 +714,7 @@ function renderRunHint() {
   else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
   else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始还原。');
   else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
-  else t = '选好文件就会自动开始页面还原，网页不会离开本机。';
+  else t = '选好文件就会自动开始整页还原，网页不会离开本机。';
   hint.textContent = t;
 }
 function renderRunPanel() {
@@ -761,7 +773,7 @@ function onGoClick() {
 }
 function startScene(file) {
   if (S.running) { toast('还在还原页面，完成后再读取网页'); return; }
-  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('多页还原组件没有加载，请刷新页面或重启应用', 3400); return; }
+  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('操作状态还原组件没有加载，请刷新页面或重启应用', 3400); return; }
   const wrap = E('m0SceneWrap'); if (!wrap) return;
   const slot = E('m0SceneSlot'), sv0 = E('sceneView');
   if (slot && sv0) { if (sv0.parentElement !== slot) slot.appendChild(sv0); sv0.hidden = false; }
@@ -927,7 +939,7 @@ async function pollRun(run) {
       const waitMs = Date.now() - queuedSince;
       run.queuedWait = Math.round(waitMs / 1000);
       if (waitMs > 15000) {
-        run.error = mkErr({ error: '后端还没有开始执行这个作业：任务与源网页已保存，但完整交互执行器可能尚未接入（作业一直停在排队中）。请回到「HTML 转原型」用「按页面还原」先出一版；等后端接入后再打开这个任务重试。', code: 'E_WORKER_NOT_READY' }, 503);
+        run.error = mkErr({ error: '后端还没有开始执行这个作业：任务与源网页已保存，但完整交互执行器可能尚未接入（作业一直停在排队中）。请回到「HTML 转原型」用「整页还原」先出一版；等后端接入后再打开这个任务重试。', code: 'E_WORKER_NOT_READY' }, 503);
         break;
       }
     } else { queuedSince = 0; run.queuedWait = 0; }
@@ -970,7 +982,7 @@ async function enterAiFresh() {
 }
 function renderAiHint() {
   const go = E('btnAiGo'); if (go) { go.disabled = false; go.title = configuredModels().length ? '' : '还没有配置模型：点击会引导去设置'; }
-  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（也可以先用「按页面还原」，它不需要模型）。'; }
+  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（也可以先用「整页还原」，它不需要模型）。'; }
 }
 function renderAiRun(state, msg) {
   const el = E('m0AiRun'); if (!el) return;
@@ -1501,7 +1513,7 @@ function renderResult() {
     E('m0RhdSingle').hidden = false;
     const sin = E('m0Single'); if (sin) sin.hidden = true;
     const ab = E('m0Ab'); if (ab) ab.hidden = true;
-    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '按操作状态还原';
+    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '操作状态还原';
     E('m0RhdName').textContent = '勾选想保留的画面，再生成 Axure 原型';
     E('m0RhdHint').textContent = '只在本机处理';
     const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
@@ -1557,7 +1569,7 @@ function setPage(side, page) {
 function toggleAB() {
   const v = curView(); if (!v) return;
   if (v.ab) { v.ab = false; saveViews(); renderResult(); return; }
-  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如页面还原版 + 操作状态还原版）', 3200); return; }
+  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如整页还原版 + 操作状态还原版）', 3200); return; }
   const arts = nativeArts(); const cur = curArtifact();
   let other = arts.find((a) => a.id === v.bArtifactId && a.id !== (cur && cur.id)) || arts.find((a) => a.id !== (cur && cur.id));
   if (!other) { toast('没有可以和当前产物对比的第二个原生产物', 3000); return; }
@@ -1819,7 +1831,7 @@ function renderEnh() {
   const accepted = Object.keys(e.review || {}).filter((k) => e.review[k] === 'accept');
   let h = `<h3><span>✦ AI 增强</span><span class="m0-badge">${esc(artLabel(art))}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0EnhClose" aria-label="关闭 AI 增强面板">✕</button></h3>`;
   h += `<label class="m0-field" for="m0EnhModel"><span>用哪个模型</span><select id="m0EnhModel" class="m0-sel"${models.length ? '' : ' disabled'}><option value="">${models.length ? '请选择模型' : '（尚未配置模型）'}</option>${models.map((m) => `<option value="${esc(m.id)}"${m.id === (e.modelId || '') ? ' selected' : ''}>${esc(m.name || m.model || m.provider || m.id)}</option>`).join('')}</select></label>`;
-  if (!models.length) h += '<div class="m0-note warn">还没有配置可用的模型：<button type="button" class="m0-link" id="m0EnhSet">去设置配置模型</button>。也可以继续用「按页面还原」的结果。</div>';
+  if (!models.length) h += '<div class="m0-note warn">还没有配置可用的模型：<button type="button" class="m0-link" id="m0EnhSet">去设置配置模型</button>。也可以继续用「整页还原」的结果。</div>';
   h += '<div class="m0-note">流程：模型读产物结构与页面语义 → 给出修改建议 → 你逐条同意 / 拒绝（拒绝时可写理由）→ 应用到新产物；旧产物保留。数据只在本机后端和你配置的模型服务之间传输，密钥不会显示或记录。</div>';
   if (st === 'idle') h += `<div><button type="button" class="m0-btn pri" id="m0EnhRun"${models.length ? '' : ' disabled'}>生成建议</button></div>`;
   else if (st === 'nomodel') h += `<div class="m0-note warn">${esc(e.message)}</div>`;
@@ -1955,7 +1967,7 @@ async function resumeLegacyPending(p) {
       if (pr.done) {
         if (pr.status === 'failed' || pr.canceled) {
           S.running = null; clearPending(); run.phase = 'failed';
-          run.error = mkErr({ error: pr.error || (pr.canceled ? '上次的页面还原已取消' : '上次的页面还原失败'), code: 'E_LEGACY_FAILED' }, 500);
+          run.error = mkErr({ error: pr.error || (pr.canceled ? '上次的整页还原已取消' : '上次的整页还原失败'), code: 'E_LEGACY_FAILED' }, 500);
           renderGo(); renderRunPanel(); refreshTasks(); return;
         }
         break;
@@ -1965,7 +1977,7 @@ async function resumeLegacyPending(p) {
       if (hit) break;
       misses += 1;
       if (misses >= 3) {
-        if (S.running === run) { S.running = null; clearPending(); toast('上次的页面还原没有找到结果记录（可能服务重启或已取消），请重新选择文件', 4200); renderGo(); renderRunPanel(); }
+        if (S.running === run) { S.running = null; clearPending(); toast('上次的整页还原没有找到结果记录（可能服务重启或已取消），请重新选择文件', 4200); renderGo(); renderRunPanel(); }
         return;
       }
     }
@@ -1976,7 +1988,7 @@ async function resumeLegacyPending(p) {
   const taskId = await findLegacyTaskByJob(run.jobId);
   renderTaskList();
   if (taskId) { run.phase = 'done'; run.doneCount = 1; renderRunPanel(); try { await openTask(taskId, { fromConvert: true, thenEnhance: run.method === 'ai' }); } catch (e) {} await refreshTasks(); }
-  else { run.phase = 'failed'; run.error = mkErr({ error: '上次的页面还原结束了，但任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。', code: 'E_TASK_SYNC' }, 404); renderRunPanel(); await refreshTasks(); }
+  else { run.phase = 'failed'; run.error = mkErr({ error: '上次的整页还原结束了，但任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。', code: 'E_TASK_SYNC' }, 404); renderRunPanel(); await refreshTasks(); }
 }
 async function restoreRoute() {
   // 0) 上次的本地转换还没结束/刚结束：按 jobId 续查进度（不重复提交）

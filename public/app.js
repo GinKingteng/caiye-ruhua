@@ -3413,7 +3413,7 @@ function bind() {
   $s('#btnRegen').onclick = async () => {
     const t = TASKS.find(x => x.id === CUR);
     if (!t) return;
-    if (t.kind !== 'prompt') { toast('这条是页面还原，用「换一个网页重转」'); return; }
+    if (t.kind !== 'prompt') { toast('这条是整页还原，用「换一个网页重转」'); return; }
     // 改文案再生成：把原文案放回输入框，改完再点生成
     openAiPanel();
     const ta = $('#ta');
