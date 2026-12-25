@@ -9,7 +9,7 @@
 // 页面本身（Resources/server/public）不改一行，mac 与 Windows 共用同一份前端。
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -81,6 +81,23 @@ let cdpEndpoint = '';
 // 体检专用隐藏窗口 + 控制口（/set-out、/print-pdf），见 win/shell-checkup.js
 let checkupShell = null;
 
+// 网页里的 window.open / target=_blank 不允许凭空弹出 Electron 原生窗口。
+// 隐藏转换窗口一律拒绝；主窗口只有明确的站外 http(s) 链接交给系统浏览器打开。
+function guardWindowOpen(webContents, opts = {}) {
+  if (!webContents || typeof webContents.setWindowOpenHandler !== 'function') return;
+  webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const u = new URL(String(url || ''));
+      const base = new URL(BASE);
+      const isHttp = u.protocol === 'http:' || u.protocol === 'https:';
+      if (opts.external && isHttp && u.origin !== base.origin) {
+        shell.openExternal(u.toString()).catch(() => {});
+      }
+    } catch {}
+    return { action: 'deny' };
+  });
+}
+
 async function startWorkerWindow() {
   workerWin = new BrowserWindow({
     show: false,
@@ -95,6 +112,9 @@ async function startWorkerWindow() {
       spellcheck: false,
     },
   });
+  // 转换时页面脚本/链接可能尝试新开窗口（如 target=_blank 的登录页），
+  // 隐藏窗口绝对不能真的弹到桌面上，否则会反复冒出游离窗口。
+  guardWindowOpen(workerWin.webContents);
   // 标题是 server 认出这个窗口的唯一线索（导航到别处后标题会变，server 会记住页面 id）
   await workerWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
     '<!doctype html><title>caiye-worker</title><body></body>'
@@ -285,6 +305,9 @@ function createWindow() {
   });
 
   win.once('ready-to-show', () => win.show());
+
+  // 主窗口也不允许网页自己开系统级新窗口；站外链接交给默认浏览器。
+  guardWindowOpen(win.webContents, { external: true });
 
   // 页面自带的快捷键（重新载入 / 实际大小）在菜单里；这里再兜一层浏览器行为
   win.webContents.on('before-input-event', (e, input) => {
