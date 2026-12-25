@@ -40,7 +40,7 @@
     </div>
 
     <section class="sc-card" data-r="step2" hidden>
-      <div class="sc-card-hd"><b>② 选择要生成的交互场景</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-card-hd"><b>① 选择要生成的交互场景</b><span data-r="selCount">已选 0 个</span></div>
       <div class="sc-tools">
         <button class="sc-mini" data-r="selRec" type="button">每类选代表（推荐）</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
@@ -52,7 +52,7 @@
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
-      <div class="sc-card-hd"><b>③ 生成原型</b><span>本地编译，生成后可直接用 Axure 打开</span></div>
+      <div class="sc-card-hd"><b>② 生成原型</b><span>本地编译，生成后可直接用 Axure 打开</span></div>
       <div class="sc-goal">
         <div class="sc-goal-hd"><b>多场景 Axure</b><span data-r="planInfo"></span></div>
         <p class="sc-goal-desc" data-r="planDesc"></p>
@@ -225,7 +225,10 @@
         const tid = created.taskId || (created.task && created.task.id); const vid = created.versionId || (created.version && created.version.id) || 'v1';
         if (!tid) throw new Error('本地服务没有返回任务编号');
         st.taskId = tid; st.versionId = vid;
-        try { if (M0() && M0().refreshTasks) M0().refreshTasks(); } catch (e) {}
+        // 进入与本地转换一致的左右工作区：左栏立刻预览原网页，右栏显示本场景面板（先扫描提示，随后展开分类选择）
+        try { if (M0() && M0().refreshTasks) await M0().refreshTasks(); } catch (e) {}
+        if (M0() && typeof M0().enterSceneTask === 'function') { try { await M0().enterSceneTask(tid, vid); } catch (e) {} }
+        if (seq !== st.seq) return;
         r('scantext').textContent = '正在打开页面、归类可交互场景…';
         const g = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(vid) + '/snapshot-groups');
         if (seq !== st.seq) return;
@@ -269,6 +272,14 @@
         gen.partCount = Math.max(1, Number(res.plan && res.plan.volumeCount) || gen.artifactIds.length || 1);
         gen.totalPages = Number(res.plan && res.plan.totalPages) || (ids.length + gen.partCount);
         r('detail').textContent = `已提交：${gen.partCount > 1 ? '分 ' + gen.partCount + ' 份 .rp' : '1 份 .rp'}，共 ${gen.totalPages} 页消息` .replace('页消息', '页');
+        if (M0() && typeof M0().sceneHandoff === 'function') {
+          const tid = st.taskId; const arts = gen.artifactIds.slice();
+          st.lastArts = arts; st.gen = null; st.busy = '';
+          showSection('step4', false); renderStep3(); refreshM0();
+          try { await M0().sceneHandoff(tid, arts); }
+          catch (e) { setBanner('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次开始生成。', 'bad'); }
+          return;
+        }
         await pollOnce();
         if (st.gen) startPoll();
       } catch (e) {
@@ -306,7 +317,7 @@
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();
     }
-    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState };
+    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info) };
     return host.__sceneApp;
   }
 
@@ -315,8 +326,9 @@
     ensure,
     scanFile: (file) => { const app = ensure(); if (!app) return; app.scanFile(file).catch(() => {}); },
     isBusy: () => { const el = document.getElementById('sceneView'); return !!(el && el.__sceneApp && el.__sceneApp.isBusy()); },
+    hasSession: (id) => { const el = document.getElementById('sceneView'); return !!(el && el.__sceneApp && el.__sceneApp.hasSession && el.__sceneApp.hasSession(id)); },
     enter: () => { ensure(); },
-    leave: () => {},
+    leave: () => { const app = ensure(); if (app && app.reset && !(app.isBusy && app.isBusy())) app.reset(); },
     reset: () => { const app = ensure(); if (app && app.reset) app.reset(); },
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensure); else ensure();

@@ -67,6 +67,7 @@ const S = {
   interactedTasks: new Set(),
   leaveCheck: false,
   enh: null, enhNote: null, bannerNote: null,
+  sceneOp: null,
   poll: { timer: 0, taskId: null, since: 0 },
 };
 let CFG_LAST = {};
@@ -152,6 +153,35 @@ function kindOfTask(t) {
   if (ok === 'checkup' || ok === 'spec') return ok;
   if (k === 'ai' || k === 'prompt' || ok === 'ai' || ok === 'prompt') return 'ai';
   return 'web';
+}
+/* ---------------- 场景快照工作区辅助 ---------------- */
+function isSceneSnapTask(t) { return !!(t && (t.subkind === 'scene' || t.method === 'snapshot' || t.kind === 'scene')); }
+function sceneOpActiveFor(t) { return !!(t && S.sceneOp && S.sceneOp.on && S.sceneOp.taskId === t.id); }
+function sceneHasSession(id) { try { return !!(id && window.SceneUI && window.SceneUI.hasSession && window.SceneUI.hasSession(id)); } catch (e) { return false; } }
+function ensureSceneViewInOp() {
+  const host = E('m0SceneOp'), sv = E('sceneView');
+  if (host && sv) { host.hidden = false; if (sv.parentElement !== host) host.appendChild(sv); sv.hidden = false; }
+}
+async function enterSceneTask(tid, vid) {
+  if (!tid) return;
+  S.sceneOp = { taskId: tid, on: true };
+  const wrap = E('m0SceneWrap'); if (wrap) wrap.hidden = true;
+  await openTask(tid, { fromScene: true });
+}
+async function sceneHandoff(tid, artifactIds) {
+  if (!tid) return;
+  if (S.sceneOp && S.sceneOp.taskId === tid) S.sceneOp = null;
+  const arts = Array.isArray(artifactIds) ? artifactIds : [];
+  await openTask(tid, { fromScene: true, preferArtifactId: arts[0] || '' });
+  try { if (S.tasksLoaded) await refreshTasks(); } catch (e) {}
+}
+function reopenScene() {
+  const t = curTask(); if (!t || !isSceneSnapTask(t)) return;
+  if (!sceneHasSession(t.id)) { toast('这条任务的场景清单已不在本次会话中：重新拖入原 HTML 扫描即可调整。', 3600); return; }
+  S.sceneOp = { taskId: t.id, on: true };
+  S.full = false; document.body.classList.remove('m0-full');
+  hideResetPop(); closeResetPop(false); closeEnhPanel();
+  renderResult(); renderTaskList();
 }
 function primaryOfTask(t) { const k = kindOfTask(t); return k === 'ai' ? 'ai' : (k === 'checkup' || k === 'spec' ? 'check' : 'web'); }
 function kindLabel(k) { return k === 'ai' ? 'AI 生成' : k === 'checkup' ? '原型体检' : k === 'spec' ? '设计规范' : 'HTML 转原型'; }
@@ -334,7 +364,7 @@ function buildResultDom() {
         <button type="button" data-v="web" role="tab" aria-selected="false">网页</button>
         <button type="button" data-v="shot" role="tab" aria-selected="false">结果图</button>
       </div>
-      <div class="m0-res-head-r"><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
+      <div class="m0-res-head-r"><button type="button" id="m0SceneEdit" class="m0-btn sm ghost" hidden title="回到场景选择，调整勾选后再生成">调整场景</button><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
     </div>
     <div class="m0-artbar" id="m0ArtBar" role="tablist" aria-label="产物切换"></div>
     <div class="m0-banner" id="m0Banner" hidden></div>
@@ -354,7 +384,7 @@ function buildResultDom() {
       </div>
       <div class="m0-pane m0-pane-right" id="m0PaneRight">
         <div class="m0-rhd" id="m0RhdSingle">
-          <span class="m0-dot b" aria-hidden="true"></span><b>Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
+          <span class="m0-dot b" aria-hidden="true"></span><b id="m0RhdTitle">Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
         </div>
         <div class="m0-pagebar" id="m0PageBar"></div>
         <div class="m0-single" id="m0Single"><div class="m0-shot" id="m0ShotSingle"></div></div>
@@ -362,6 +392,7 @@ function buildResultDom() {
           <div class="m0-ab-col"><div class="m0-rhd"><span class="m0-abtag a">A</span><b id="m0HdA"></b><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0HdAHint"></span></div><div class="m0-shot" id="m0ShotA"></div></div>
           <div class="m0-ab-col"><div class="m0-rhd"><span class="m0-abtag b">B</span><b id="m0HdB"></b><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0HdBHint"></span></div><div class="m0-shot" id="m0ShotB"></div></div>
         </div>
+        <div class="m0-sc-op" id="m0SceneOp" hidden></div>
       </div>
     </div>
     <div class="m0-actions" id="m0Actions">
@@ -441,6 +472,8 @@ async function deleteTask(id) {
     } else {
       await api('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' });
     }
+    if (S.sceneOp && S.sceneOp.taskId === id) S.sceneOp = null;
+    if (sceneHasSession(id)) { try { window.SceneUI.reset(); } catch (e) {} const sv = E('sceneView'); if (sv) sv.hidden = true; }
     toast('已删除任务');
     if (S.router.state.taskId === id) {
       captureViewState();
@@ -486,6 +519,10 @@ function renderChrome() {
 function openPrimary(p) {
   if (!PRIMARY_IDS.includes(p)) return;
   if (S.running && p !== 'web') { toast('转换还在进行中：完成或取消后再切到别的入口', 3000); return; }
+  if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('场景正在处理中：完成后再切换入口', 3000); return; }
+  S.sceneOp = null;
+  try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
+  const sw0 = E('m0SceneWrap'); if (sw0) sw0.hidden = true;
   captureViewState();
   S.router.setPrimary(p);
   if (p === 'check' && !CHECK_PANELS.includes(S.router.state.checkPanel)) S.router.state.checkPanel = 'checkup';
@@ -493,10 +530,6 @@ function openPrimary(p) {
   hideResetPop(); closeResetPop(false); closeEnhPanel(); S.enhNote = null; S.bannerNote = null;
   if (p !== 'check') {
     try { if (window.CheckupUI && window.CheckupUI.leave) { S.leaveCheck = true; window.CheckupUI.leave(); S.leaveCheck = false; } } catch (e) { S.leaveCheck = false; }
-  }
-  if (p !== 'web') {
-    const busy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
-    if (!busy) { try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {} const sw = E('m0SceneWrap'); if (sw) sw.hidden = true; }
   }
   if (S.cur && S.cur.task && S.cur.task.id !== S.router.state.taskId) { S.cur = null; S.curSig = ''; }
   if (p !== 'web' && p !== 'ai') { S.cur = null; S.curSig = ''; }
@@ -518,12 +551,14 @@ function openNewTask() {
 }
 function clearNewTaskDraft() {
   S.file = null; S.lastRun = null; S.bannerNote = null; S.enhNote = null; S.pending = null;
+  S.sceneOp = null;
   try { localStorage.removeItem(LS_PENDING); } catch (e) {}
   const fi = E('m0FileIn'); if (fi) fi.value = '';
   const fc = E('m0FileChip'); if (fc) { fc.hidden = true; fc.innerHTML = ''; }
   const rp = E('m0Run'); if (rp) { rp.hidden = true; rp.innerHTML = ''; }
   const sw = E('m0SceneWrap'); if (sw) sw.hidden = true;
   const sv = E('sceneView'); if (sv) sv.hidden = true;
+  const op = E('m0SceneOp'); if (op) op.hidden = true;
   try { if (window.SceneUI && window.SceneUI.reset) window.SceneUI.reset(); } catch (e) {}
 }
 function ourWorkspace(kind) {
@@ -714,11 +749,11 @@ function startScene(file) {
   if (S.running) { toast('转换进行中，完成后再扫描场景'); return; }
   if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('场景快照组件没有加载（/static/scene.js），无法扫描', 3400); return; }
   const wrap = E('m0SceneWrap'); if (!wrap) return;
+  const slot = E('m0SceneSlot'), sv0 = E('sceneView');
+  if (slot && sv0) { if (sv0.parentElement !== slot) slot.appendChild(sv0); sv0.hidden = false; }
   wrap.hidden = false;
-  const sv = E('sceneView'); if (sv) sv.hidden = false;
   try { window.SceneUI.scanFile(file); } catch (e) { toast('场景扫描启动失败：' + friendly(e), 3600); }
   renderGo();
-  setTimeout(() => { const r = E('m0SceneSlot'); if (r && r.scrollIntoView) r.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 120);
 }
 function fileToBase64(file) {
   return new Promise((res, rej) => {
@@ -997,6 +1032,9 @@ async function openTask(id, opts = {}) {
   // 本地转换拿到 taskId 后会立刻打开它自己的结果工作区：左边原网页马上可预览、右边显示排队/生成中占位，
   // 后续由工作区轮询自动换成完成的 Axure 对照。只放行这条正在转换的任务；别的任务仍需等它结束。
   if (S.running && !(opts.fromConvert && S.running.taskId === id)) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
+  const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+  if (sceneBusy && !opts.fromScene) { toast('场景正在读取或处理中：完成后再切换任务', 3000); return; }
+  if (!opts.fromScene && S.sceneOp && S.sceneOp.taskId !== id) S.sceneOp = null;
   const my = ++S.curToken;
   captureViewState();
   const taskMeta = S.tasks.find((t) => t.id === id) || null;
@@ -1049,6 +1087,9 @@ function normalizeViewForCur(initial, opts = {}) {
   v.page = Math.max(1, Number(v.page) || 1); v.bPage = Math.max(1, Number(v.bPage) || 1);
   const ver = curVersion(); if (ver) v.versionId = ver.id;
   const arts = nativeArts(); const ids = arts.map((a) => a.id);
+  if (opts.preferArtifactId && ids.includes(opts.preferArtifactId) && v.artifactId !== opts.preferArtifactId) {
+    v.artifactId = opts.preferArtifactId; v.page = 1; v.ab = false; v.bArtifactId = null;
+  }
   if (!ids.includes(v.artifactId)) {
     let pick = null;
     if (opts.baselineArtIds && opts.baselineArtIds.length) pick = arts.find((a) => opts.baselineArtIds.includes(a.id) && a.status === 'done') || null;
@@ -1358,6 +1399,10 @@ function updateBanner() {
   }
   const dg = downgradeOf(art);
   if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
+  if (task && isSceneSnapTask(task)) {
+    const failed = arts.filter((a) => ['failed', 'canceled', 'interrupted'].includes(a.status));
+    if (failed.length) notes.push({ kind: 'bad', html: '有 ' + failed.length + ' 份场景原型没有生成成功。' + (sceneHasSession(task.id) ? ' 可点右上角「调整场景」减少选择后重试。' : ' 可重新拖入原 HTML 再生成。') });
+  }
   if (S.enhNote) notes.push({ kind: S.enhNote.kind || 'warn', html: esc(S.enhNote.text) });
   if (S.bannerNote) notes.push(S.bannerNote);
   if (task && isLegacyTask(task)) notes.push({ kind: 'info', html: '旧版任务：以只读方式打开，旧数据保持原样；要得到新格式产物请新建任务重新转换。' });
@@ -1393,7 +1438,21 @@ function updateResetUI() {
 function renderResult() {
   const res = E('m0Res'); if (!res) return;
   if (!S.cur) {
-    if (S.curLoading) { E('m0ResName').textContent = '正在打开任务…'; E('m0ResKind').textContent = '加载中'; E('m0ResLegacy').hidden = true; E('m0ResVer').hidden = true; E('m0ArtBar').innerHTML = ''; E('m0PageBar').innerHTML = ''; E('m0Banner').hidden = true; E('m0ShotSingle').innerHTML = '<div class="m0-shot-ph"><span class="m0-spin"></span>正在打开任务…</div>'; E('m0RhdName').textContent = ''; updateResetUI(); updateActions(); return; }
+    res.classList.remove('sc-op');
+    const op0 = E('m0SceneOp'); if (op0) op0.hidden = true;
+    const sv0 = E('sceneView'); if (sv0) sv0.hidden = true;
+    const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
+    const rht0 = E('m0RhdTitle'); if (rht0) rht0.textContent = 'Axure 原型';
+    E('m0FullBtn').hidden = false;
+    if (S.curLoading) {
+      E('m0ResName').textContent = '正在打开任务…'; E('m0ResKind').textContent = '加载中'; E('m0ResLegacy').hidden = true; E('m0ResVer').hidden = true; E('m0ArtBar').innerHTML = ''; E('m0PageBar').innerHTML = ''; E('m0Banner').hidden = true;
+      const sin0 = E('m0Single'); if (sin0) sin0.hidden = false;
+      const ab0 = E('m0Ab'); if (ab0) ab0.hidden = true;
+      const rh0 = E('m0RhdSingle'); if (rh0) rh0.hidden = false;
+      E('m0RhdName').textContent = ''; E('m0RhdHint').textContent = '';
+      E('m0ShotSingle').innerHTML = '<div class="m0-shot-ph"><span class="m0-spin"></span>正在打开任务…</div>';
+      updateResetUI(); updateActions(); return;
+    }
     E('m0ResName').textContent = '无法打开任务'; E('m0ResKind').textContent = 'HTML 转原型'; E('m0ResLegacy').hidden = true; E('m0ResVer').hidden = true; E('m0ArtBar').innerHTML = ''; E('m0PageBar').innerHTML = '';
     const bn = E('m0Banner'); bn.hidden = false; bn.className = 'm0-banner bad'; bn.innerHTML = `<div class="m0-note bad">打开任务失败：${esc(friendly(S.curError))} <button type="button" class="m0-link" data-go="retry-open">重试</button></div>`;
     E('m0ShotSingle').innerHTML = '<div class="m0-shot-ph err"><b>没有打开任务</b><span>请重试，或回到左侧选择别的任务。</span></div>';
@@ -1407,14 +1466,38 @@ function renderResult() {
   const vs = versionsOfCur();
   E('m0ResVer').hidden = vs.length < 2;
   if (vs.length > 1) E('m0ResVer').textContent = '版本 v' + ((ver && ver.n) || 1) + ' · 共 ' + vs.length + ' 版';
-  res.dataset.view = v.view;
+  const scOp = sceneOpActiveFor(task);
+  res.classList.toggle('sc-op', scOp);
+  res.dataset.view = scOp ? 'cmp' : v.view;
   $$('#m0Vt button').forEach((b) => { const on = b.dataset.v === v.view; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
   E('m0FullBtn').textContent = S.full ? '⤡ 退出全屏' : '⛶ 全屏';
+  E('m0FullBtn').hidden = scOp;
   res.classList.toggle('is-full', !!S.full);
   // 全屏时 #m0Res 是 fixed + z-index 的层叠上下文；把源 iframe 舞台挂进去，保证在全屏里盖在面板之上、又被悬浮重置按钮与确认气泡盖住
   const stg = E('m0Stage'); if (stg) { const host = S.full ? res : document.body; if (stg.parentElement !== host) host.appendChild(stg); }
   E('m0Link').checked = S.rst.link !== 'off';
   ensureSlot(task, ver);
+  if (scOp) {
+    // 场景快照：复用同一套左右工作区——左边原网页 iframe 立即预览，右边是场景选择与生成操作；
+    // 提交生成后由 sceneHandoff 切回正常结果视图，在右侧展示 Axure 原型。
+    ensureSceneViewInOp();
+    E('m0PageBar').innerHTML = '';
+    E('m0ArtBar').hidden = true; E('m0ArtBar').innerHTML = '';
+    E('m0Banner').hidden = true; E('m0Banner').innerHTML = '';
+    E('m0RhdSingle').hidden = false;
+    const sin = E('m0Single'); if (sin) sin.hidden = true;
+    const ab = E('m0Ab'); if (ab) ab.hidden = true;
+    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '场景快照';
+    E('m0RhdName').textContent = '选要生成的场景，再点开始生成';
+    E('m0RhdHint').textContent = '本地 · 不调用模型';
+    const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
+    renderSourceDecor(); updateResetUI(); applyZoom(); syncStage(); stopPolling();
+    return;
+  }
+  const opHidden = E('m0SceneOp'); if (opHidden) opHidden.hidden = true;
+  const svHidden = E('sceneView'); if (svHidden) svHidden.hidden = true;
+  const rhtNormal = E('m0RhdTitle'); if (rhtNormal) rhtNormal.textContent = 'Axure 原型';
+  const ed = E('m0SceneEdit'); if (ed) ed.hidden = !(isSceneSnapTask(task) && sceneHasSession(task.id));
   renderArtBar(); renderPageBar(); renderHeadAB(); renderShots(); renderSourceDecor();
   updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
 }
@@ -1776,6 +1859,7 @@ function renderEnh() {
 /* ---------------- 事件绑定 ---------------- */
 function bindResultDom() {
   E('m0Vt').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); });
+  E('m0SceneEdit').addEventListener('click', () => reopenScene());
   E('m0FullBtn').addEventListener('click', () => toggleFull());
   E('m0AB').addEventListener('click', () => toggleAB());
   E('m0SwapAB').addEventListener('click', () => swapAB());
@@ -1942,7 +2026,7 @@ async function bootShell() {
   try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
   try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
   const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
-  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo };
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask };
   await refreshConfig();
   renderAiModelSelect();
   await refreshTasks();
