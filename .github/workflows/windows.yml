@@ -422,6 +422,25 @@ jobs:
           gh release upload "$TAG" win/dist/*.zip --clobber
           echo "已发布 $TAG"
 
+      # macOS 包在本地产出后先上传官网，再由 CI 从官网同步到同一个 Release：
+      # 本地网络到 GitHub 上传极慢，runner 下载站内包很快。站点还没放同版本 mac 包时跳过，不阻断 Windows 发布。
+      - name: Sync macOS package from site to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./win/package.json').version")
+          TAG="v${VERSION}"
+          MAC_ZIP="$RUNNER_TEMP/caiye-${VERSION}-macos-arm64.zip"
+          MAC_URL="https://www.jianqingteng.com/qingtengfang/downloads/caiye/caiye-${VERSION}-macos-arm64.zip"
+          if curl -fsSL --retry 3 --retry-delay 5 --max-time 600 -o "$MAC_ZIP" "$MAC_URL" && unzip -tq "$MAC_ZIP" > /dev/null; then
+            gh release upload "$TAG" "$MAC_ZIP" --clobber
+            echo "已同步 macOS 包到 $TAG: $(stat -c %s "$MAC_ZIP" 2>/dev/null || stat -f %z "$MAC_ZIP") 字节"
+          else
+            echo "::warning::站内暂无同版本 macOS 包 ${VERSION}，跳过 Release 同步"
+          fi
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
