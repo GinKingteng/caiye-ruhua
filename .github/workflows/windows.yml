@@ -2,7 +2,7 @@ name: Windows
 
 # 两个 job：
 #   smoke    —— 纯服务端冒烟（用 runner 自己的 node/python），历史用途，保留
-#   package  —— 组装随包资源 → 用「包里那份」python + 外壳自带的 Chromium 真转一份 → 打 zip
+#   package  —— 组装随包资源 → 用「包里那份」python + 外壳自带的 Chromium 真转一份 → 打 NSIS 安装程序 → 外层压 zip 供下载
 #
 # runner 上能验的：服务能起、内置 python 能 import Pillow/jsonschema、外壳能用 CDP
 # 驱动转换、转换能出 .rp、安装包结构完整。
@@ -257,28 +257,48 @@ jobs:
           }
 
 
-      - name: Build zip
+      - name: Build installer (NSIS)
         working-directory: win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --win zip --x64
+        run: npx electron-builder --win nsis --x64
 
-      - name: Verify package layout
+      - name: Pack zip (setup inside) and verify silent install
         shell: pwsh
         run: |
-          $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
-          if (-not $zip) { throw '没产出 zip' }
+          $setup = Get-ChildItem win/dist/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw '没产出 NSIS 安装程序 (*-setup.exe)' }
+          Write-Host "installer: $($setup.Name) $([Math]::Round($setup.Length/1MB,1)) MB"
+          $pkg = Get-Content win/package.json -Raw | ConvertFrom-Json
+          $zipPath = Join-Path (Resolve-Path win/dist) "caiye-$($pkg.version)-win-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $setup.FullName -DestinationPath $zipPath -CompressionLevel Optimal
+          $zip = Get-Item $zipPath
           Write-Host "zip: $($zip.Name) $([Math]::Round($zip.Length/1MB,1)) MB"
-          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
-          Expand-Archive -Path $zip.FullName -DestinationPath $dir
-          # electron-builder 的 zip 是平铺的（exe 与 resources 都在根），但保险起见兼容外层目录
-          $base = $dir
-          if (-not (Test-Path (Join-Path $base 'resources'))) {
-            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
-            if ($sub) { $base = $sub.FullName }
-          }
-          $exe = Get-ChildItem $base -Filter '*.exe' | Where-Object { $_.DirectoryName -eq $base -and $_.Name -notmatch 'chrome' } | Select-Object -First 1
-          if (-not $exe) { throw '压缩包里没有主程序 exe' }
+
+          # 下载包解压后必须是安装程序（不是平铺的绿色版目录）
+          $unzip = Join-Path $env:RUNNER_TEMP 'unzip'
+          if (Test-Path $unzip) { Remove-Item -Recurse -Force $unzip }
+          Expand-Archive -Path $zip.FullName -DestinationPath $unzip
+          $inner = Get-ChildItem $unzip -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $inner) { throw 'zip 解压后没有安装程序 exe' }
+          if (@(Get-ChildItem $unzip).Count -ne 1) { throw 'zip 里应当只有安装程序一个文件' }
+          Write-Host "inner setup: $($inner.Name)"
+
+          # 按常规安装流程静默安装（等价于向导点下一步）：/S 静默，/D 指定安装目录且必须在最后
+          $installDir = Join-Path $env:LOCALAPPDATA 'caiye-ci-install'
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          $proc = Start-Process -FilePath $inner.FullName -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
+          Write-Host "installer exit: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) { throw "安装程序退出码 $($proc.ExitCode)" }
+          if (-not (Test-Path (Join-Path $installDir 'resources'))) { throw "静默安装后目录不完整: $installDir" }
+
+          $base = $installDir
+          $exe = Get-ChildItem $base -Filter '*.exe' | Where-Object { $_.DirectoryName -eq $base -and $_.Name -notmatch '^Uninstall|uninstall' } | Select-Object -First 1
+          if (-not $exe) { throw '安装后的程序目录里没有主程序 exe' }
+          # 安装器还应在开始菜单创建快捷方式（当前用户）
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\裁页入画.lnk'
+          if (-not (Test-Path $lnk)) { Write-Host 'WARN: 开始菜单快捷方式未找到（安装器仍成功）' } else { Write-Host "start menu shortcut ok" }
           foreach ($p in @(
             'resources/server/server.mjs',
             'resources/server/vendor/zee-rp/scripts/proto.py',
@@ -288,58 +308,37 @@ jobs:
             'resources/server/scripts/checkup-pdf.py',
             'resources/server/vendor/pypdf/pypdf/__init__.py',
             'resources/pyenv/python/python.exe',
-            'resources/pyenv/python/Lib/site-packages/PIL'
+            'resources/pyenv/python/Lib/site-packages/PIL',
+            'resources/app.asar'
           )) {
-            if (-not (Test-Path (Join-Path $base $p))) { throw "包里缺 $p" }
+            if (-not (Test-Path (Join-Path $base $p))) { throw "安装目录缺 $p" }
           }
           # 转换链路已改用外壳自带 Chromium，包里不该再有 chrome 目录
           if (Test-Path (Join-Path $base 'resources/chrome')) { throw '包里还带着 chrome 目录' }
           # 体检测试不发布（体积门禁 D21）
           if (Test-Path (Join-Path $base 'resources/server/checkup/tests')) { throw '包里不该带 checkup/tests' }
-          Write-Host "包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
+          Write-Host "安装后包内检查通过：$($exe.Name) / $([Math]::Round($zip.Length/1MB,1)) MB"
 
       - name: Verify app.asar whitelist
         shell: pwsh
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
-          $base = $dir
-          if (-not (Test-Path (Join-Path $base 'resources'))) {
-            $sub = Get-ChildItem $dir -Directory | Select-Object -First 1
-            if ($sub) { $base = $sub.FullName }
-          }
+          $base = Join-Path $env:LOCALAPPDATA 'caiye-ci-install'
           $asar = Join-Path $base 'resources/app.asar'
           if (-not (Test-Path $asar)) { throw "包里没有 app.asar: $asar" }
           node scripts/pack-win.mjs --verify-asar $asar
           if ($LASTEXITCODE -ne 0) { throw "app.asar 白名单校验失败" }
 
-      # 解压后的真实包做一次运行级冒烟：用包里的 resources/server 起服务（Electron 外壳替身提供 Chromium），
+      # 静默安装后的真实包做一次运行级冒烟：用安装目录里的 resources/server 起服务（Electron 外壳替身提供 Chromium），
       # /api/health → 最小 HTML 转换（rpVersion=11，含 1 标题 + 1 输入框 + 1 表格）→ 产物 >1KB → rp-read 结构三零。
       # 命令逻辑与本地同一入口：scripts/win-smoke.mjs（跨平台 Node 脚本，失败非零退出）。
-      - name: Smoke unpacked app server
+      - name: Smoke installed app server
         shell: pwsh
         env:
           PROTO_API_TOKEN: ci-token-winsmoke
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
-          $base = $dir
-          if (-not (Test-Path (Join-Path $base 'resources'))) {
-            $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($sub) { $base = $sub.FullName }
-          }
+          $base = Join-Path $env:LOCALAPPDATA 'caiye-ci-install'
           $serverDir = Join-Path $base 'resources/server'
-          if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) {
-            # Verify package layout 已解压到同一目录；没有就重新解一次（步骤单独跑也成立）
-            $zip = Get-ChildItem win/dist/*.zip | Select-Object -First 1
-            if (-not $zip) { throw '没产出 zip' }
-            Expand-Archive -Path $zip.FullName -DestinationPath $dir -Force
-            $base = $dir
-            if (-not (Test-Path (Join-Path $base 'resources'))) {
-              $sub = Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($sub) { $base = $sub.FullName }
-            }
-            $serverDir = Join-Path $base 'resources/server'
-            if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) { throw "解压包缺 server: $serverDir" }
-          }
+          if (-not (Test-Path (Join-Path $serverDir 'server.mjs'))) { throw "安装目录缺 server: $serverDir" }
 
           # 转换用的浏览器：外壳替身（隐藏 Electron 窗口 + CDP），与上面的 Smoke with bundled runtime 同一套
           $shell = Join-Path $env:GITHUB_WORKSPACE 'win/node_modules/.bin/electron.cmd'

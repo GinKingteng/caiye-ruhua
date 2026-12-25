@@ -26,9 +26,21 @@ electronLanguages:
   - en-US
 win:
   target:
-    - target: zip
+    - target: nsis
       arch:
         - x64
   icon: assets/icon.ico
-  artifactName: caiye-${version}-win-${arch}.${ext}
+  artifactName: caiye-${version}-win-${arch}-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 裁页入画
+  uninstallDisplayName: 裁页入画
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  deleteAppDataOnUninstall: false
 compression: maximum

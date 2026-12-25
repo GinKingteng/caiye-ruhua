@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  extractNumbers, missingNumbers, triageSource, evaluateGate, cleanArhHtml, validateArhHtml, summarizeConversion,
+  extractNumbers, missingNumbers, triageSource, evaluateGate, cleanArhHtml, validateArhHtml, summarizeConversion, declaredInteractions,
 } from '../lib/ai-rules.mjs';
 import { createAiEnhancer, parseJsonLoose } from '../lib/ai-enhance.mjs';
 import { createTaskStore } from '../lib/task-store.mjs';
@@ -161,4 +161,37 @@ test('task-worker：ai 分支走 ai 钩子、写回 artifactPatch，且进度/�
   assert.equal(art.options.modelId, 'm1');
   assert.equal(art.rpName, 'AI测试-ai.rp');
   assert.equal(art.pageCount, 1);
+});
+
+test('declaredInteractions 统计 details / aria tab / dialog 声明式交互', () => {
+  const html = `<!doctype html><html><body>
+    <details><summary>更多</summary><p>内容</p></details>
+    <button aria-controls="p1" aria-expanded="true">总览</button>
+    <button aria-controls="p2" aria-expanded="false">明细</button>
+    <button aria-haspopup="dialog" aria-controls="dlg">打开设置</button>
+    <div id="dlg" role="dialog" aria-modal="true" hidden>设置</div>
+  </body></html>`;
+  const r = declaredInteractions(html);
+  assert.equal(r.details, 1);
+  assert.equal(r.tabs, 2);
+  assert.equal(r.dialogs, 1);
+  assert.equal(r.total, 4);
+});
+
+test('AI门禁拒绝丢失原页面声明式交互的候选（交互不变量）', () => {
+  const base = {
+    score: 10, auditOk: false, failures: [{ gate: 'text_clip', detail: '1 处裁剪' }], warnings: [],
+    metrics: { interactions: 0, panels: 0, nativeTables: 0, nativeRepeaters: 0 },
+    data: { missingCount: 0, missingNumbers: [] },
+    inventory: { demand: { details: 1, tabs: 2, dialogs: 1, total: 4 }, declared: { details: 1, tabs: 2, dialogs: 1, total: 4 } },
+  };
+  const cand = {
+    score: 0, auditOk: true, failures: [], warnings: [],
+    metrics: { interactions: 0, panels: 0, nativeTables: 0, nativeRepeaters: 0 },
+    data: { missingCount: 0, missingNumbers: [] },
+    inventory: { demand: { details: 1, tabs: 2, dialogs: 1, total: 4 }, declared: { details: 0, tabs: 0, dialogs: 0, total: 0 } },
+  };
+  const g = evaluateGate(base, cand);
+  assert.equal(g.pass, false);
+  assert.ok(g.issues.some(x => /声明式交互退步/.test(x)));
 });

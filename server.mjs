@@ -5981,7 +5981,8 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
       const cls = ((el.className || '') + ' ' + ((el.parentElement && el.parentElement.className) || '')).toLowerCase();
       if (/(^|\\s)(active|selected|current|is-active|is-selected|chosen|on)(\\s|$)/.test(cls)) return true;
       if (el.getAttribute('aria-selected') === 'true') return true;
-      if (el.getAttribute('aria-current') != null) return true;
+      if (el.getAttribute('aria-pressed') === 'true') return true;
+      if (el.hasAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') return true;
       return false;
     }`;
     const findExpr = `(info) => {

@@ -78,4 +78,4 @@ mv /tmp/ChromeHiding.app /Applications/Google\ Chrome.app
 1. **Node 运行时省掉了**：`electron.exe` 用 `ELECTRON_RUN_AS_NODE=1` 直接跑 `server.mjs` 当服务进程，省一份 116 MB 的 node。
 2. **数据目录**：Windows 的安装目录不可写，配置与历史落到 `%APPDATA%\裁页入画\`（`config.json`、`history.json`、`proto-studio.log`），产物仍在 `%USERPROFILE%\Documents\青藤原型`。mac 侧仍读写 `Resources/server/` 下的同名文件。
 
-组装脚本 `scripts/pack-win.mjs`，打包在 `.github/workflows/windows.yml` 的 `package` job 里跑：先用组装好的 `resources`（不是 runner 自带的 python/chrome）真转一页，再 `electron-builder --win zip`。
+组装脚本 `scripts/pack-win.mjs`，打包在 `.github/workflows/windows.yml` 的 `package` job 里跑：先用组装好的 `resources`（不是 runner 自带的 python/chrome）真转一页，再 `electron-builder --win nsis` 产出安装程序；CI 把安装程序压成外层 `caiye-<版本>-win-x64.zip` 供下载，并静默安装到测试目录后验证资源、app.asar 与转换冒烟。

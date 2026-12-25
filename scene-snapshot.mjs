@@ -63,6 +63,22 @@ function inPageCollect() {
   const SEL = 'button, [role="tab"], [role="button"], [role="menuitem"], [role="switch"], summary, a[href], [data-act], [data-action], [onclick], input[type="button"], input[type="submit"], .btn, .tab';
   const raw = [];
   for (const el of document.querySelectorAll(SEL)) if (!raw.includes(el)) raw.push(el);
+  // 交互增强：真实页面常用普通 div/span/li + cursor:pointer + addEventListener 实现分段/tab/菜单，
+  // 只靠标签选择器会漏掉它们。补充扫描可点指针元素（限量、短文案，避免抓到大容器）。
+  if (raw.length < 600) {
+    const seenRaw = new Set(raw);
+    for (const el of document.querySelectorAll('div, span, li, label, td, th')) {
+      if (raw.length >= 600) break;
+      if (seenRaw.has(el)) continue;
+      if (el.children && el.children.length > 2) continue;
+      const cs = getComputedStyle(el);
+      if (cs.cursor !== 'pointer') continue;
+      if (!visible(el)) continue;
+      const t = norm(el.innerText || el.textContent || '');
+      if (!t || t.length > 28) continue;
+      raw.push(el); seenRaw.add(el);
+    }
+  }
   const items = [];
   const seen = new Set();
   for (const el of raw) {
@@ -89,7 +105,8 @@ function inPageCollect() {
     const inTablist = !!el.closest('[role="tablist"]');
     const inNav = !!el.closest('nav, [role="navigation"], .nav-tabs, .nav-bar, .navbar, .topnav, .top-nav, .head-nav, .header-nav, .main-nav, .nav-menu, .nav-list');
     const parentCls = el.parentElement ? String(el.parentElement.className || '') : '';
-    const isTab = role === 'tab' || el.hasAttribute('aria-selected') || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(cls) || /^tab([:_-]|$)/i.test(act) || inTablist || inNav || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(parentCls);
+    const segCls = /(?:^|[\s_-])(seg|segment|segmented|switcher|chip)(?:$|[\s_-])/i.test(cls) || /(?:^|[\s_-])(seg|segment|segmented|switcher|chip)(?:$|[\s_-])/i.test(parentCls) || el.hasAttribute('aria-pressed');
+    const isTab = role === 'tab' || el.hasAttribute('aria-selected') || segCls || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(cls) || /^tab([:_-]|$)/i.test(act) || inTablist || inNav || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(parentCls);
     const kind = isTab ? 'tab' : 'action';
     const key = kind + '|' + label;
     if (seen.has(key)) continue;
@@ -113,7 +130,7 @@ function inPageClick(sel, label) {
   let el = null;
   try { el = document.querySelector(sel); } catch (e) {}
   if (!el || !visible(el)) {
-    const cands = [...document.querySelectorAll('button, [role="tab"], [role="button"], [role="menuitem"], summary, [data-act], [data-action], [onclick], a[href], input[type="button"], .btn, .tab')].filter(visible);
+    const cands = [...document.querySelectorAll('button, [role="tab"], [role="button"], [role="menuitem"], summary, [data-act], [data-action], [onclick], a[href], input[type="button"], .btn, .tab, [aria-pressed], [class*="seg"]')].filter(visible);
     el = cands.find(x => norm(x.innerText || x.value || x.getAttribute('aria-label') || x.getAttribute('title') || '') === label) || null;
   }
   if (!el) return { ok: false, error: '找不到控件：' + label };

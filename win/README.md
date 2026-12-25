@@ -4,12 +4,12 @@
 
 ## 安装
 
-1. 下载 `caiye-<版本>-win-x64.zip`，解压到任意目录（不要放在 Program Files 里直接运行解压出来的单个 exe，整包解压即可）。
-2. 双击目录里的 `裁页入画.exe`。
+1. 下载 `caiye-<版本>-win-x64.zip`，解压后双击里面的 `caiye-<版本>-win-x64-setup.exe` 安装程序。
+2. 按安装向导操作：可自选安装目录，默认创建开始菜单和桌面快捷方式；装好后启动「裁页入画」。
 3. 第一次启动时 Windows 可能弹「Windows 已保护你的电脑」（未签名应用的常规提示）：
    点「更多信息」→「仍要运行」。
 
-不需要装 Node、Python 或 Chrome——这些都随包带着。
+安装程序为当前用户安装（不需要管理员权限；如选受保护目录会请求提权）。不需要装 Node、Python 或 Chrome——这些都随包带着。
 
 ## 文件与数据在哪
 
@@ -25,14 +25,15 @@
 
 ## 卸载
 
-删掉程序目录，再删 `%LOCALAPPDATA%\裁页入画`（配置与历史）和 `%APPDATA%\裁页入画`
+在 Windows「设置 → 应用」里卸载「裁页入画」，或运行安装目录里的卸载程序；卸载不会删除你的配置、历史与产物。
+如需彻底清理，再删 `%LOCALAPPDATA%\裁页入画`（配置与历史）和 `%APPDATA%\裁页入画`
 （日志与自检文件）；后者先确认不需要再删。
 
 ## 已知限制
 
 - 只提供 64 位（x64），Windows 10 / 11 可用。
 - 安装包未做代码签名，SmartScreen 会提示一次，见上面第 3 步。
-- 没有自动更新：新版本需要重新下载解压覆盖程序目录（配置与产物不受影响）。
+- 没有自动更新：新版本下载新的安装包后覆盖安装即可（配置与产物不受影响）。
 - 模型 Key 存在本机配置文件里，不上传。
 
 ## 排障
@@ -53,7 +54,8 @@ Windows 包在 GitHub Actions 的 `Windows / package` job 里产出：
 
 1. 准备一份 CPython 3.12（只装 `pillow jsonschema`，转换链不用 numpy）；
 2. `node scripts/pack-win.mjs --python <python目录>` 组装运行资源；
-3. `cd win && npm install && npx electron-builder --win zip --x64`。
+3. `cd win && npm install && npx electron-builder --win nsis --x64`，产出 `win/dist/caiye-<版本>-win-x64-setup.exe`；
+4. 把安装程序压成 `caiye-<版本>-win-x64.zip` 再上传（网站/Release 下载外层仍是 zip，解压后是安装程序）。
 
 壳代码在 `win/`（Electron），运行资源布局与 macOS 版一致：
 `<安装目录>/resources/{server,pyenv}`。

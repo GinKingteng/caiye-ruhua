@@ -1464,6 +1464,112 @@ async function extractInBrowserDom() {
         }
       }
 
+      // (b2) 通用 JavaScript 交互探测：无 aria-controls/aria-expanded 的 tab/分段按钮。
+      // 很多真实页面用 addEventListener 改 class / hidden / display 来切换内容；
+      // 这里在受控点击中观察「同组触发控件 + 内容块显隐矩阵」，归一成与 aria tabs
+      // 相同的 tabs 交互，交给同一套基座（动态面板 / 显隐 / 选中态 / 多页跳转）。
+      // 只处理小型同父组，探测后恢复原状态；识别失败或页面不稳定时不动原样。
+      try {
+        const jNorm = (x) => String(x == null ? '' : x).replace(/\s+/g, ' ').trim();
+        const jClass = (el) => String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || '');
+        const J_ACTIVE_RE = /(^|[\s_-])(active|selected|current|on|open|is-active|is-selected|is-current|is-on|checked)([\s_-]|$)/i;
+        const jHasAriaTabs = (el) => el.hasAttribute('aria-controls') && el.hasAttribute('aria-expanded');
+        const jRaw = [...document.querySelectorAll('button, a[href], [role="tab"], [role="button"], [data-tab], [data-target], [aria-pressed], [onclick], [class*="tab"], [class*="nav-item"], [class*="menu-item"], [class*="seg"]')]
+          .filter(el => ixVisible(el) && !jHasAriaTabs(el) && !el.hasAttribute('data-zi-nav') && !el.closest('[data-zi-nav]'));
+        const jParents = new Map();
+        for (const el of jRaw) {
+          const p = el.parentElement;
+          if (!p) continue;
+          if (!jParents.has(p)) jParents.set(p, []);
+          jParents.get(p).push(el);
+        }
+        let jGroupsDone = 0;
+        for (const [par, rawItems] of jParents) {
+          if (jGroupsDone >= 4) break;
+          if (par.getAttribute('role') === 'tablist' || par.closest('nav, [role="navigation"]')) continue;
+          const items = [];
+          for (const el of rawItems) {
+            if (!el.isConnected || !ixVisible(el)) continue;
+            if (el.tagName === 'A') {
+              const href = String(el.getAttribute('href') || '');
+              if (href && !/^#/.test(href) && !/^javascript:/i.test(href)) continue;
+            }
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+            if (el.tagName === 'INPUT' && (el.type === 'file' || el.type === 'hidden')) continue;
+            const txt = jNorm(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+            if (!txt || txt.length > 14) continue;
+            if (/^(关闭|取消|×|✕|收起|展开|上一页|下一页|返回|确定|保存|提交|搜索|重置)$/.test(txt)) continue;
+            items.push({ el, txt });
+          }
+          if (items.length < 2 || items.length > 8) continue;
+          if (new Set(items.map(x => x.txt)).size !== items.length) continue;
+          const container = par.parentElement;
+          if (!container || container === document.body || container === document.documentElement) continue;
+          const blocks = [...container.children].filter(ch => ch !== par && !/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(ch.tagName));
+          if (blocks.length < 2 || blocks.length > 8) continue;
+          const activeIdx = items.findIndex(x => x.el.getAttribute('aria-selected') === 'true' || x.el.getAttribute('aria-expanded') === 'true' || x.el.getAttribute('aria-pressed') === 'true' || J_ACTIVE_RE.test(jClass(x.el)));
+          if (activeIdx < 0) continue;
+          const visSig = blocks.map(b => ixVisible(b));
+          if (!visSig.some(Boolean)) continue;
+          const probeClick = (el) => {
+            try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+            const stop = (e) => { try { e.preventDefault(); } catch (_) {} };
+            el.addEventListener('click', stop, true);
+            try { if (typeof el.click === 'function') el.click(); else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+            try { el.removeEventListener('click', stop, true); } catch (_) {}
+          };
+          const sx = window.scrollX, sy = window.scrollY;
+          const matrix = [];
+          try {
+            for (let i = 0; i < items.length; i++) {
+              probeClick(items[i].el);
+              await new Promise(r => setTimeout(r, 30));
+              matrix.push(blocks.map(b => ixVisible(b)));
+            }
+          } catch (e) { matrix.length = 0; }
+          try { probeClick(items[activeIdx].el); } catch (e) {}
+          await new Promise(r => setTimeout(r, 30));
+          try { window.scrollTo(sx, sy); } catch (e) {}
+          if (matrix.length !== items.length) continue;
+          const restored = blocks.map(b => ixVisible(b));
+          if (restored.join('') !== visSig.join('')) continue;
+          const changedIdx = [];
+          for (let b = 0; b < blocks.length; b++) {
+            const col = matrix.map(row => row[b]);
+            if (col.some(Boolean) && col.some(v => !v)) changedIdx.push(b);
+          }
+          if (!changedIdx.length) continue;
+          const own = []; let valid = true; const used = new Set();
+          for (let i = 0; i < items.length; i++) {
+            const mine = changedIdx.filter(b => matrix[i][b]);
+            if (!mine.length || mine.some(b => used.has(b))) { valid = false; break; }
+            mine.forEach(b => used.add(b)); own.push(mine);
+          }
+          if (!valid || used.size !== changedIdx.length) continue;
+          const anchor = blocks[0].parentElement || container;
+          if (!tabGroups.has(anchor)) tabGroups.set(anchor, []);
+          for (let i = 0; i < items.length; i++) {
+            tabGroups.get(anchor).push({ btn: items[i].el, panels: own[i].map(b => blocks[b]), _jsTab: true, _active: i === activeIdx });
+          }
+          const groupButtons = items.map(x => ixId(x.el));
+          for (let i = 0; i < items.length; i++) {
+            const ownIds = own[i].map(b => ixId(blocks[b]));
+            const others = changedIdx.filter(b => own[i].indexOf(b) < 0).map(b => ixId(blocks[b]));
+            ixInteractions.push({
+              kind: 'tabs', event: 'click', mode: 'exclusive',
+              triggerId: ixId(items[i].el), targetIds: ownIds, otherTargetIds: others,
+              groupButtonIds: groupButtons.filter(id => id !== ixId(items[i].el)),
+              selected: i === activeIdx,
+              initiallyHidden: i !== activeIdx,
+              _jsTab: true,
+            });
+          }
+          jGroupsDone++;
+        }
+      } catch (e) {
+        ixSkipped.push({ kind: 'exception', reason: String((e && e.message) || e) });
+      }
+
       // (c) role=dialog / aria-modal：弹窗初始隐藏，触发按钮点击显示
       const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog')]
         .filter(el => !el.closest('[role="dialog"], [aria-modal="true"]') || el.getAttribute('role') === 'dialog' || el.hasAttribute('aria-modal'));
@@ -1692,11 +1798,12 @@ async function extractInBrowserDom() {
     // 把初始隐藏的交互目标临时显示出来（细节见上）
     try {
       for (const [, entries] of tabGroups) {
-        const anchorPanel = entries
-          .filter(e => e.btn.getAttribute('aria-expanded') === 'true')
-          .map(e => e.panels.find(p => ixVisible(p))).find(Boolean);
+        const activeEntry = entries.find(e => e._active === true)
+          || entries.find(e => e._active === undefined && e.btn.getAttribute('aria-expanded') === 'true');
+        const anchorPanel = (activeEntry && activeEntry.panels.find(p => ixVisible(p))) || entries[0].panels.find(p => ixVisible(p));
         for (const e of entries) {
-          if (e.btn.getAttribute('aria-expanded') === 'true') continue;
+          if (e === activeEntry) continue;
+          if (e._active === undefined && e.btn.getAttribute('aria-expanded') === 'true') continue;
           for (const p of e.panels) ixStackPanel(p, anchorPanel);
         }
       }

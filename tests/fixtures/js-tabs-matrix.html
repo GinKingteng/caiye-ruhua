@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>JS 切换标签</title>
+<style>
+body{margin:0;padding:32px;background:#f4f7fb;font:14px "PingFang SC",sans-serif;color:#1f2a37}
+.app{width:920px;margin:0 auto}
+.topnav{display:flex;gap:8px;margin-bottom:16px}
+.main-tab{height:36px;padding:0 18px;border:1px solid #d7e0ef;border-radius:8px;background:#fff;cursor:pointer}
+.main-tab.active{background:#2563eb;color:#fff;border-color:#2563eb}
+.view[hidden]{display:none}
+.card{background:#fff;border:1px solid #e5eaf2;border-radius:12px;padding:18px}
+.segbar{display:flex;gap:8px;margin-bottom:12px}
+.seg{padding:8px 16px;border-radius:8px;background:#eef2f8;cursor:pointer;font-weight:600}
+.seg.is-on{background:#2563eb;color:#fff}
+.segpanel{display:none;padding:12px;background:#f8fafc;border-radius:8px}
+.segpanel.on{display:block}
+.kpi{font-size:24px;font-weight:700}
+</style></head><body>
+<div class="app">
+  <div class="topnav">
+    <button type="button" class="main-tab active">总览</button>
+    <button type="button" class="main-tab">明细</button>
+  </div>
+  <section class="view" data-view="overview">
+    <div class="card">
+      <h2>运行指标</h2>
+      <div class="segbar">
+        <div class="seg is-on">请求量</div>
+        <div class="seg">错误量</div>
+      </div>
+      <div class="segpanel on"><div class="kpi">128,400 次</div><p>今日请求总量，较昨日 +12.6%。</p></div>
+      <div class="segpanel"><div class="kpi">37 次</div><p>今日错误请求，错误率 0.03%。</p></div>
+    </div>
+  </section>
+  <section class="view" data-view="detail" hidden>
+    <div class="card"><h2>请求明细</h2><p>订单接口 98,204 次；用户接口 75,610 次。</p></div>
+  </section>
+</div>
+<script>
+var tabs=[].slice.call(document.querySelectorAll('.main-tab'));
+var views=[].slice.call(document.querySelectorAll('.view'));
+tabs.forEach(function(t,i){t.addEventListener('click',function(){
+  tabs.forEach(function(x,j){x.classList.toggle('active',i===j);});
+  views.forEach(function(v,j){v.hidden=i!==j;});
+});});
+var segs=[].slice.call(document.querySelectorAll('.seg'));
+var pans=[].slice.call(document.querySelectorAll('.segpanel'));
+segs.forEach(function(s,i){s.addEventListener('click',function(){
+  segs.forEach(function(x,j){x.classList.toggle('is-on',i===j);});
+  pans.forEach(function(p,j){p.classList.toggle('on',i===j);});
+});});
+</script>
+</body></html>
