@@ -269,6 +269,7 @@ async function main() {
 
     // ---------- 5. 新版任务 API：按页面还原自动多页 ----------
     await runTaskAutoMultipageCheck();
+    await runJsInteractionCheck();
 
     if (CHECKUP_SHELL) await runCheckupShellChecks();
 
@@ -342,6 +343,38 @@ async function runTaskAutoMultipageCheck() {
     }
   }
   throw new Error(`任务 ${taskId} 在 ${TASK_TIMEOUT_MS}ms 内未完成（最后状态：${task && task.artifacts && task.artifacts[0] ? task.artifacts[0].status : '未知'}）`);
+}
+
+
+// 基座交互能力回归（Windows 包里的 server + 外壳 Chromium）：JS class 切换的页签与分段按钮应生成动态面板状态与切换交互。
+async function runJsInteractionCheck() {
+  const fixture = resolve(REPO_ROOT, 'tests/fixtures/js-tabs-matrix.html');
+  if (!existsSync(fixture)) throw new Error(`缺少交互夹具：${fixture}`);
+  const html = readFileSync(fixture, 'utf8');
+  const t0 = Date.now();
+  const r = await fetch(`${BASE}/api/import-html`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': TOKEN },
+    body: JSON.stringify({ html, name: 'win-smoke-js-tabs.html', rpVersion: 11 }),
+    signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS),
+  });
+  const text = await r.text();
+  let j = null; try { j = JSON.parse(text); } catch { /* ignore */ }
+  if (r.status !== 200 || !j || j.ok !== true || !j.rpPath) {
+    throw new Error(`JS 交互夹具转换失败：HTTP ${r.status} ${(j && j.error) || text.slice(0, 300)}`);
+  }
+  const rpPath = resolve(SERVER_DIR, String(j.rpPath));
+  const dir = dirname(rpPath);
+  const planPath = join(dir, 'compile-plan.json');
+  if (!existsSync(planPath)) throw new Error(`缺少编译计划：${planPath}`);
+  const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+  const plain = JSON.stringify(plan);
+  const pageCount = Number(j.source && j.source.pages || 0);
+  if (pageCount < 2) throw new Error(`JS 页签未识别为多页：source.pages=${pageCount}（应 ≥ 2）`);
+  if (!(Array.isArray(plan.dynamicPanels) && plan.dynamicPanels.length >= 2)) {
+    throw new Error(`JS 分段/页签未生成动态面板：dynamicPanels=${plan.dynamicPanels && plan.dynamicPanels.length}`);
+  }
+  if (!/set-panel-state/.test(plain)) throw new Error('JS 切换交互缺少 set-panel-state');
+  console.log(`[winsmoke] JS交互基座 OK：pages=${pageCount}，dynamicPanels=${plan.dynamicPanels.length}，含 set-panel-state，${Date.now() - t0}ms`);
 }
 
 // ================= 体检外壳链路（--checkup-shell） =================

@@ -122,6 +122,11 @@ jobs:
           node scripts/checkup-check.mjs --require-browser
           if ($LASTEXITCODE -ne 0) { throw "checkup-check 失败（退出码 $LASTEXITCODE）" }
 
+      - name: AI基础与交互门禁单测
+        run: |
+          node --test tests/ai-enhance.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "ai-enhance 单测失败（退出码 $LASTEXITCODE）" }
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
