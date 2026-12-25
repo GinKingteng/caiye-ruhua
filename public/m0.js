@@ -215,7 +215,8 @@ function errTextOf(a) {
   return e.message || e.error || e.code || JSON.stringify(e);
 }
 function emptyRightHtml() {
-  return '<div class="m0-shot-ph"><b>还没有原生产物</b><span>这个版本还在转换或生成时，结果图会显示在这里；也可以看上方产物切换条里的状态。</span></div>';
+  if (S.running) return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>正在生成原型</b><span>转换在本机进行，完成后结果图会自动显示在这里。</span></div>';
+  return '<div class="m0-shot-ph"><b>还没有原生产物</b><span>这个版本还在转换或生成时，完成后结果图会自动显示在这里。</span></div>';
 }
 function pendingArtHtml(a) {
   if (isRuntimeArt(a)) return '<div class="m0-shot-ph"><b>运行时产物</b><span>运行时产物没有结果图，会在浏览器里直接打开页面。</span></div>';
@@ -333,10 +334,9 @@ function buildResultDom() {
         <button type="button" data-v="web" role="tab" aria-selected="false">网页</button>
         <button type="button" data-v="shot" role="tab" aria-selected="false">结果图</button>
       </div>
-      <div class="m0-res-head-r"><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
+      <div class="m0-res-head-r"><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
     </div>
     <div class="m0-artbar" id="m0ArtBar" role="tablist" aria-label="产物切换"></div>
-    <div class="m0-pagebar" id="m0PageBar"></div>
     <div class="m0-banner" id="m0Banner" hidden></div>
     <div class="m0-stagewrap">
       <div class="m0-pane m0-pane-src" id="m0PaneSrc">
@@ -356,6 +356,7 @@ function buildResultDom() {
         <div class="m0-rhd" id="m0RhdSingle">
           <span class="m0-dot b" aria-hidden="true"></span><b>Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
         </div>
+        <div class="m0-pagebar" id="m0PageBar"></div>
         <div class="m0-single" id="m0Single"><div class="m0-shot" id="m0ShotSingle"></div></div>
         <div class="m0-ab" id="m0Ab" hidden>
           <div class="m0-ab-col"><div class="m0-rhd"><span class="m0-abtag a">A</span><b id="m0HdA"></b><span class="m0-sp"></span><span class="m0-rhd-hint" id="m0HdAHint"></span></div><div class="m0-shot" id="m0ShotA"></div></div>
@@ -509,8 +510,21 @@ function openPrimary(p) {
 }
 function openNewTask() {
   if (S.running) { toast('还有转换在进行中：完成或取消后再新建', 3000); return; }
+  const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
+  if (sceneBusy) { toast('场景正在扫描或生成，完成后再新建任务', 3000); return; }
+  clearNewTaskDraft();
   const p = S.router.state.primary;
   openPrimary(p === 'check' ? 'check' : p);
+}
+function clearNewTaskDraft() {
+  S.file = null; S.lastRun = null; S.bannerNote = null; S.enhNote = null; S.pending = null;
+  try { localStorage.removeItem(LS_PENDING); } catch (e) {}
+  const fi = E('m0FileIn'); if (fi) fi.value = '';
+  const fc = E('m0FileChip'); if (fc) { fc.hidden = true; fc.innerHTML = ''; }
+  const rp = E('m0Run'); if (rp) { rp.hidden = true; rp.innerHTML = ''; }
+  const sw = E('m0SceneWrap'); if (sw) sw.hidden = true;
+  const sv = E('sceneView'); if (sv) sv.hidden = true;
+  try { if (window.SceneUI && window.SceneUI.reset) window.SceneUI.reset(); } catch (e) {}
 }
 function ourWorkspace(kind) {
   if (S.leaveCheck) return;
@@ -1222,6 +1236,8 @@ function renderShots() {
   const v = curView(); if (!v || !S.cur) return;
   const single = E('m0Single'), abBox = E('m0Ab');
   single.hidden = !!v.ab; abBox.hidden = !v.ab;
+  const rhSingle = E('m0RhdSingle'); if (rhSingle) rhSingle.hidden = !!v.ab;
+  const hintEl = E('m0RhdHint'); if (hintEl) hintEl.textContent = (!v.ab && curArtifact()) ? (curArtifact().status && curArtifact().status !== 'done' ? artStatusText(curArtifact()) : (curArtifact().rpVersionUsed ? 'Axure ' + curArtifact().rpVersionUsed + (curArtifact().bytes ? ' · ' + fmtBytes(curArtifact().bytes) : '') : '')) : '';
   if (v.ab) {
     const a = curArtifact(), b = bArtifactOf();
     E('m0HdA').textContent = a ? artLabel(a) + ' · 第 ' + (v.page || 1) + ' 页' : 'A 未选择';
@@ -1234,7 +1250,7 @@ function renderShots() {
     return;
   }
   const art = curArtifact(); const el = E('m0ShotSingle');
-  if (!art) { E('m0RhdName').textContent = ''; el.innerHTML = emptyRightHtml(); return; }
+  if (!art) { E('m0RhdName').textContent = ''; const h0 = E('m0RhdHint'); if (h0) h0.textContent = S.running ? '转换中…' : ''; el.innerHTML = emptyRightHtml(); return; }
   E('m0RhdName').textContent = isLegacyArt(art) ? artLabel(art) + ' · 整份结果图（旧版）' : artLabel(art) + ' · 第 ' + (v.page || 1) + ' 页 / 共 ' + Math.max(1, pageCountOf(art)) + ' 页';
   renderShotInto(el, art, v.page || 1);
 }
@@ -1242,34 +1258,53 @@ function pageBtnHtml(p, cur, side) {
   const nm = p.title || p.name || ''; const txt = nm ? (p.index + ' ' + nm) : ('第 ' + p.index + ' 页');
   return `<button type="button" class="m0-pg${p.index === cur ? ' on' : ''}" data-side="${side}" data-page="${p.index}" aria-pressed="${p.index === cur}" title="${esc((p.name ? 'name: ' + p.name + ' · ' : '') + (p.title ? 'title: ' + p.title : '第 ' + p.index + ' 页'))}">${esc(txt)}</button>`;
 }
+function renderHeadAB() {
+  const v = curView(); const btn = E('m0AB'), sw = E('m0SwapAB'); if (!btn || !sw) return;
+  const ok = canAB(); const on = !!(v && v.ab);
+  btn.hidden = !(ok || on);
+  if (ok || on) {
+    btn.textContent = on ? '✓ 正在 A|B 对比' : 'A|B 并排对比';
+    btn.classList.toggle('pri', on);
+    btn.title = on ? '退出 A|B 对比' : '并排对比两个原生产物；左右各自选产物与页码';
+  }
+  sw.hidden = !on;
+}
 function renderPageBar() {
   const bar = E('m0PageBar'); if (!bar) return;
-  const v = curView(); const art = curArtifact(); if (!v || !art) { bar.innerHTML = ''; return; }
+  const v = curView(); const art = curArtifact();
+  if (!v || !art) { bar.innerHTML = ''; return; }
+  const abMode = !!v.ab;
   const legA = isLegacyArt(art);
   const n = legA ? 1 : Math.max(1, pageCountOf(art));
-  if (n <= 1 && !canAB() && !v.ab && !legA) { bar.innerHTML = ''; return; }
+  if (n <= 1 && !abMode && !legA) { bar.innerHTML = ''; return; }
   const listOf = (a) => { const pages = pagesOf(a); const cnt = Math.max(1, pageCountOf(a)); return pages.length ? pages : Array.from({ length: cnt }, (_, i) => ({ index: i + 1, name: '', title: '' })); };
   let h = '';
-  if (n > 1) {
-    h += `<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag a">A</i><span class="m0-pgs-nm" title="${esc(artLabel(art))}">${esc(artLabel(art))}</span></span><span class="m0-pglist">${listOf(art).map((p) => pageBtnHtml(p, v.page || 1, 'a')).join('')}</span></span>`;
+  if (n > 1 || abMode) {
+    const aList = n > 1 ? listOf(art).map((p) => pageBtnHtml(p, v.page || 1, 'a')).join('') : '<span class="m0-pg-hint">单页</span>';
+    if (abMode) {
+      h += `<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag a">A</i><span class="m0-pgs-nm" title="${esc(artLabel(art))}">${esc(artLabel(art))}</span></span><span class="m0-pglist">${aList}</span></span>`;
+    } else if (n > 1) {
+      h += `<span class="m0-pgs"><span class="m0-pgs-cap" title="右侧 Axure 原型的页面，点一下直接切换">页面</span><span class="m0-pglist">${aList}</span></span>`;
+    }
   }
-  if (v.ab) {
+  if (abMode) {
     const b = bArtifactOf();
     if (b) {
       const bn = isLegacyArt(b) ? 1 : Math.max(1, pageCountOf(b));
-      h += `${n > 1 ? '<span class="m0-pgs-sep"></span>' : ''}<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag b">B</i><span class="m0-pgs-nm" title="${esc(artLabel(b))}">${esc(artLabel(b))}</span></span><span class="m0-pglist">${bn > 1 ? listOf(b).map((p) => pageBtnHtml(p, v.bPage || 1, 'b')).join('') : `<span class="m0-pg-hint">单页</span>`}</span>${canAB() ? '<button type="button" class="m0-btn sm ghost" id="m0SwapAB" title="交换 A 与 B">⇄ 交换</button>' : ''}</span>`;
+      const bList = bn > 1 ? listOf(b).map((p) => pageBtnHtml(p, v.bPage || 1, 'b')).join('') : '<span class="m0-pg-hint">单页</span>';
+      h += `${(n > 1 || abMode) ? '<span class="m0-pgs-sep"></span>' : ''}<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag b">B</i><span class="m0-pgs-nm" title="${esc(artLabel(b))}">${esc(artLabel(b))}</span></span><span class="m0-pglist">${bList}</span></span>`;
     }
   }
-  h += '<span class="m0-sp"></span>';
-  if (legA) h += '<span class="m0-pg-hint" title="旧版任务只保存了整份结果图；分卷、整页版与场景多页版等多产物需在新任务里重新转换">旧版任务：只保留整份结果图，不支持逐页预览</span>';
-  else if (canAB()) h += `<button type="button" class="m0-btn sm${v.ab ? ' pri' : ''}" id="m0AB" aria-pressed="${!!v.ab}" title="并排对比两个原生产物；左右各自选产物与页码">${v.ab ? '✓ 正在 A|B 对比' : 'A|B 并排对比'}</button>`;
-  else h += '<span class="m0-pg-hint" title="需要同一版本里至少两个原生产物（如整页版 + 场景多页版）">A|B 对比需要 2 个原生产物</span>';
   bar.innerHTML = h;
 }
 function renderArtBar() {
   const bar = E('m0ArtBar'); if (!bar) return;
-  const v = curView(); if (!v) return;
+  const v = curView(); if (!v) { bar.hidden = true; bar.innerHTML = ''; return; }
   const arts = nativeArts(), rts = runtimeArts();
+  // 只有一个原生产物且没有运行时产物时不需要产物切换条：直接省掉整行空间
+  const need = arts.length > 1 || rts.length > 0;
+  bar.hidden = !need;
+  if (!need) { bar.innerHTML = ''; return; }
   let h = '';
   if (arts.length) {
     h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">原生产物</span>${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
@@ -1318,8 +1353,8 @@ function updateBanner() {
     const allQueued = active.every((a) => a.status === 'queued');
     const long = S.poll.since && (Date.now() - S.poll.since > 12000);
     const anyFull = arts.some((a) => a.method === 'full');
+    // 正常生成中的进度由右侧面板表头与占位区直接显示，不再占一整行横幅；只有长时间无进展才提示
     if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。' + (anyFull ? '如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「本地转换」先出整页版。' : '任务和原网页已保存，转换完成后这里会自动显示 Axure 原型；也可以稍候在左侧任务列表查看。') });
-    else notes.push({ kind: 'info', html: '<span class="m0-spin sm"></span> 产物' + (allQueued ? '排队中' : '生成中') + '：' + active.map((a) => esc(artLabel(a) + '（' + artStatusText(a) + '）')).join('、') + '，完成后这里会自动刷新。' });
   }
   const dg = downgradeOf(art);
   if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
@@ -1380,7 +1415,7 @@ function renderResult() {
   const stg = E('m0Stage'); if (stg) { const host = S.full ? res : document.body; if (stg.parentElement !== host) host.appendChild(stg); }
   E('m0Link').checked = S.rst.link !== 'off';
   ensureSlot(task, ver);
-  renderArtBar(); renderPageBar(); renderShots(); renderSourceDecor();
+  renderArtBar(); renderPageBar(); renderHeadAB(); renderShots(); renderSourceDecor();
   updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
 }
 
@@ -1409,7 +1444,7 @@ function setArtifact(aid) {
   }
   S.enh = null; S.enhNote = null; closeEnhPanel();
   interact(); saveViews();
-  renderArtBar(); renderPageBar(); renderShots(); renderSourceDecor(); updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
+  renderArtBar(); renderPageBar(); renderHeadAB(); renderShots(); renderSourceDecor(); updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
 }
 function setPage(side, page) {
   const v = curView(); if (!v) return;
@@ -1742,11 +1777,11 @@ function renderEnh() {
 function bindResultDom() {
   E('m0Vt').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); });
   E('m0FullBtn').addEventListener('click', () => toggleFull());
+  E('m0AB').addEventListener('click', () => toggleAB());
+  E('m0SwapAB').addEventListener('click', () => swapAB());
   E('m0ArtBar').addEventListener('click', (e) => { const b = e.target.closest('.m0-art'); if (!b) return; if (b.dataset.runtime) openRuntime(artById(b.dataset.aid)); else setArtifact(b.dataset.aid); });
   E('m0PageBar').addEventListener('click', (e) => {
     const pg = e.target.closest('button.m0-pg'); if (pg) { setPage(pg.dataset.side === 'b' ? 'b' : 'a', Number(pg.dataset.page) || 1); return; }
-    if (e.target.closest('#m0AB')) { toggleAB(); return; }
-    if (e.target.closest('#m0SwapAB')) { swapAB(); return; }
   });
   E('m0Banner').addEventListener('click', (e) => {
     const b = e.target.closest('[data-go]'); if (!b) return;

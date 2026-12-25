@@ -300,7 +300,13 @@
       finally { b.disabled = false; }
     });
 
-    host.__sceneApp = { scanFile, isBusy: () => !!st.busy };
+    function resetState() {
+      stopPoll(); st.seq++; st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.busy = ''; st.gen = null; st.lastArts = [];
+      ['filestate', 'step2', 'step3', 'step4', 'result'].forEach(n => showSection(n, false));
+      setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
+      refreshM0();
+    }
+    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState };
     return host.__sceneApp;
   }
 
@@ -311,6 +317,7 @@
     isBusy: () => { const el = document.getElementById('sceneView'); return !!(el && el.__sceneApp && el.__sceneApp.isBusy()); },
     enter: () => { ensure(); },
     leave: () => {},
+    reset: () => { const app = ensure(); if (app && app.reset) app.reset(); },
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensure); else ensure();
 })();
