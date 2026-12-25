@@ -30,9 +30,9 @@ const CHECK_JS = `(async () => {
     const nav = [...document.querySelectorAll('#m0Nav button[data-primary]')];
     log('M0 三入口可见', nav.length === 3 && nav.every(b => vis(b)) && nav.map(b => b.dataset.primary).join(',') === 'web,ai,check', nav.map(b => b.textContent.trim()).join('/'));
     const methods = [...document.querySelectorAll('#m0Methods .m0-method')];
-    log('M0 三个可用转换方式标签可见（整页还原/自动多页/按操作状态还原）', methods.length === 3 && methods.every(vis) && methods.every(m => m.tagName === 'BUTTON') && methods.map(c => c.dataset.method).join(',') === 'local,auto,snapshot', methods.map(c => c.dataset.method).join(','));
+    log('M0 两种还原方式标签可见（按页面还原/按操作还原）', methods.length === 2 && methods.every(vis) && methods.every(m => m.tagName === 'BUTTON') && methods.map(c => c.dataset.method).join(',') === 'local,snapshot' && methods.map(c => c.textContent.trim()).join(',') === '按页面还原,按操作还原', methods.map(c => c.dataset.method).join(','));
     log('M0 不展示未开放入口与死按钮', !document.getElementById('m0Snap') && !document.getElementById('m0EnhBtn') && methods.every(m => m.dataset.method !== 'ai' && m.dataset.method !== 'full'));
-    log('M0 默认本地转换', !!q('#m0Methods .m0-method.on[data-method="local"]'));
+    log('M0 默认按页面还原', !!q('#m0Methods .m0-method.on[data-method="local"]'));
     const dzBox = q('#m0Dz'); const dzRect = dzBox ? dzBox.getBoundingClientRect() : null;
     log('M0 大拖入文件框', !!(dzBox && dzRect && dzRect.height >= 220 && dzRect.width >= 700), dzRect ? Math.round(dzRect.width) + 'x' + Math.round(dzRect.height) : '');
     const note = q('.m0-pickcard #m0ModeNote');

@@ -30,8 +30,8 @@
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
     <div class="sc-head">
-      <div><h2>操作状态还原</h2><p>同一个网页，点页签、开弹窗、展开筛选……每变一个画面就留 1 页。先把整页读一遍，再按类别挑想保留的画面（每类默认帮选一两个代表），最后只在本机生成多页 Axure 原型。</p></div>
-      <span class="sc-tag">只在本机处理 · 不修改原网页</span>
+      <div><h2>按操作还原</h2><p>把网页里点按后的画面留下来：弹窗、菜单展开收起、页签按钮小层级切换等，自动归类后由你挑想保留的画面，再还原成 Axure 原型。</p></div>
+      <span class="sc-tag">只在本机处理</span>
     </div>
     <div class="sc-banner" data-r="banner" hidden></div>
     <div class="sc-fileinfo" data-r="filestate" hidden style="margin:0 2px 12px">
@@ -46,17 +46,18 @@
         <button class="sc-mini" data-r="selRec" type="button">按类别选代表（推荐）</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
         <button class="sc-mini" data-r="selNone" type="button">取消全选</button>
-        <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面；同一类想看更多，再自己勾</span>
+        <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾</span>
       </div>
       <div class="sc-list" data-r="list"></div>
-      <div class="sc-help">每个勾选的画面在原型里占一页（弹窗保留遮罩；需要先点别的按钮才出现的画面，标题会写明前置操作）。多页模式保留画面间跳转，勾选很多时自动分卷 .rp；选「平铺到一页」则把初始页面和所选画面并排铺在同一页里，一次看全。</div>
+      <div class="sc-help">每个勾选的画面会变成一个 Axure 画面（弹窗保留遮罩；需要先点别的按钮才出现的画面，标题会写明前置操作）。生成方式在下面可选：多页跳转保留画面间跳转、画面多时自动分卷；平铺一页把初始页面和所选画面铺在同一页。两种都选就各生成一份。</div>
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
-      <div class="sc-card-hd"><b>② 生成 Axure 原型</b><span class="sc-hd-tools"><span>生成后可直接用 Axure 打开</span><label class="sc-rp" for="scRpVer"><span>Axure 版本</span><select id="scRpVer" data-r="rpver" aria-label="Axure 版本"><option value="11">Axure 11（推荐）</option><option value="9">Axure 9</option></select></label></span></div>
-      <div class="sc-layout" role="radiogroup" aria-label="输出方式">
-        <label class="sc-layout-opt"><input type="radio" name="scLayout" value="collection" data-r="layCollection" checked><span><b>多页原型（可点击跳转）</b><em>每个画面一页；页内按钮可跳到对应画面，场景多时自动分卷 .rp</em></span></label>
-        <label class="sc-layout-opt"><input type="radio" name="scLayout" value="flat" data-r="layFlat"><span><b>平铺到一页</b><em>初始页面 + 所选画面按网格铺在同一页里，一次看全</em></span></label>
+      <div class="sc-card-hd"><b>② 生成 Axure 原型</b><span class="sc-hd-tools"><label class="sc-rp" for="scRpVer"><span>Axure 版本</span><select id="scRpVer" data-r="rpver" aria-label="Axure 版本"><option value="11">Axure 11（推荐）</option><option value="9">Axure 9</option></select></label></span></div>
+      <div class="sc-layout" role="group" aria-label="生成方式（可多选）">
+        <div class="sc-layout-hd"><b>生成方式</b><span>可多选；都选就各生成一份 Axure 原型，结果里可切换预览</span></div>
+        <label class="sc-layout-opt"><input type="checkbox" value="collection" data-r="layCollection" checked><span><b>多页跳转（推荐）</b><em>每个画面一页，页内按钮和链接可以点着跳到对应画面，保留画面间跳转；画面多时自动分卷 .rp</em></span></label>
+        <label class="sc-layout-opt"><input type="checkbox" value="flat" data-r="layFlat" checked><span><b>平铺一页</b><em>初始页面和所选画面按网格排在同一页 Axure 里，一次看全，不分卷</em></span></label>
       </div>
       <div class="sc-goal">
         <div class="sc-goal-hd"><b data-r="planTitle">多页 Axure 原型</b><span data-r="planInfo"></span></div>
@@ -74,7 +75,7 @@
     <section class="sc-card" data-r="result" hidden>
       <div class="sc-card-hd"><b>生成结果</b><span data-r="resMeta"></span></div>
       <div class="sc-outputs" data-r="outputs"></div>
-      <div class="sc-note" data-r="outNote">说明：生成的是可编辑的 Axure 原型，多页模式保留画面间跳转，平铺模式把所有画面铺在同一页；原网页里的实时计算、拖拽等动态逻辑不在其中。</div>
+      <div class="sc-note" data-r="outNote">说明：生成的是可编辑的 Axure 原型，多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页；原网页里的实时计算、拖拽等动态逻辑不在其中。</div>
     </section>
   </div></div>`;
 
@@ -85,7 +86,8 @@
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layout: 'collection', busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [] };
+    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [] };
+    const orderLayouts = () => ['collection', 'flat'].filter(x => st.layouts.has(x));
 
     function setBanner(msg, kind) {
       const b = r('banner'); if (!b) return;
@@ -135,23 +137,42 @@
     }
     function renderStep3() {
       const n = st.selected.size; const max = maxPerVolume();
-      const flat = st.layout === 'flat';
-      const volCount = n > 0 ? (flat ? 1 : Math.ceil(n / max)) : 0;
-      const totalPages = n > 0 ? (flat ? 1 : n + volCount) : 0;
+      const cols = orderLayouts();
+      const wantColl = cols.includes('collection'), wantFlat = cols.includes('flat');
+      const volCount = n > 0 && wantColl ? Math.ceil(n / max) : 0;
+      const collPages = n > 0 && wantColl ? n + volCount : 0;
       const info = st.info;
       const rv = r('rpver'); if (rv) { rv.value = String(curRpVersion()); rv.disabled = !!(st.busy || st.gen); }
       const lc = r('layCollection'); const lf = r('layFlat');
-      if (lc) { lc.checked = !flat; lc.disabled = !!(st.busy || st.gen); }
-      if (lf) { lf.checked = flat; lf.disabled = !!(st.busy || st.gen); }
-      const pt = r('planTitle'); if (pt) pt.textContent = flat ? '平铺一页 Axure 原型' : '多页 Axure 原型';
-      r('planInfo').textContent = n === 0 ? '还没有勾选画面' : (flat ? `已选 ${n} 个画面 → 1 页平铺（含初始页面共 ${n + 1} 个画面）` : `已选 ${n} 个画面 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${totalPages} 页）`);
-      r('planDesc').textContent = n === 0 ? '先在上面勾选至少 1 个想保留的画面；也可以点「按类别选代表（推荐）」。' : (flat ? '把初始页面和所选的每个画面按两列网格平铺在同一个 Axure 页面里，不分卷；适合一次看全所有状态。' : (volCount > 1 ? `每个画面一页，每 ${max} 个画面自动分一卷，每卷都有第一页，可单独打开。` : '每个勾选的画面变成 Axure 里的一页，页内的按钮和链接可跳到对应画面页；点「生成 Axure 原型」后只在本机生成。'));
+      if (lc) { lc.checked = wantColl; lc.disabled = !!(st.busy || st.gen); }
+      if (lf) { lf.checked = wantFlat; lf.disabled = !!(st.busy || st.gen); }
+      const pt = r('planTitle'); if (pt) pt.textContent = '';
+      let ptxt = '生成 Axure 原型', pinfo = '还没有勾选画面', pdesc = '先在上面勾选至少 1 个想保留的画面；也可以点「按类别选代表（推荐）」。';
+      if (n > 0 && cols.length === 0) {
+        ptxt = '至少选择一种生成方式'; pinfo = '还没有勾选生成方式';
+        pdesc = '在上面勾选「多页跳转」或「平铺一页」，也可以两个都选，一次生成两份可切换的 Axure 原型。';
+      } else if (n > 0 && wantColl && wantFlat) {
+        ptxt = '生成 2 份 Axure 原型';
+        pinfo = `已选 ${n} 个画面 → 多页跳转（${volCount > 1 ? '分 ' + volCount + ' 份 .rp，' : ''}共 ${collPages} 页） + 平铺一页（1 页，含初始页面共 ${n + 1} 个画面）`;
+        pdesc = '两份都会生成：多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页。生成后在结果里切换预览，用 Axure 打开跟随当前选中的那份。';
+      } else if (n > 0 && wantColl) {
+        ptxt = '生成多页跳转 Axure 原型';
+        pinfo = `已选 ${n} 个画面 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${collPages} 页）`;
+        pdesc = volCount > 1 ? `每个画面一页，每 ${max} 个画面自动分一卷，每卷都有第一页，可单独打开。` : '每个勾选的画面变成 Axure 里的一页，页内的按钮和链接可跳到对应画面页；点「生成 Axure 原型」后只在本机生成。';
+      } else if (n > 0 && wantFlat) {
+        ptxt = '生成平铺一页 Axure 原型';
+        pinfo = `已选 ${n} 个画面 → 1 页平铺（含初始页面共 ${n + 1} 个画面）`;
+        pdesc = '把初始页面和所选的每个画面按网格平铺在同一个 Axure 页面里，不分卷；适合一次看全所有状态。';
+      }
+      if (pt) pt.textContent = ptxt;
+      r('planInfo').textContent = pinfo; r('planDesc').textContent = pdesc;
       const warnings = [];
       if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有画面，生成页数较多、会更慢；建议只保留每类需要的代表。');
+      if (n > 0 && cols.length === 0) warnings.push('至少勾选一种生成方式：多页跳转 / 平铺一页。');
       r('warn').hidden = warnings.length === 0; r('warn').textContent = warnings.join(' ');
-      const go = r('go'); go.disabled = n === 0 || !!st.busy || !!st.gen;
+      const go = r('go'); go.disabled = n === 0 || cols.length === 0 || !!st.busy || !!st.gen;
       go.textContent = st.gen ? '生成中…' : (st.busy === 'scanning' ? '正在读取…' : '生成 Axure 原型');
-      r('goHint').textContent = n === 0 ? '至少勾选 1 个画面' : (st.gen ? '正在本机生成，完成会自动显示结果' : (flat ? '只在本机生成；平铺输出为 1 页 .rp，不分卷' : '只在本机生成；只挑需要的画面会更快'));
+      r('goHint').textContent = n === 0 ? '至少勾选 1 个画面' : (cols.length === 0 ? '至少选择一种生成方式' : (st.gen ? '正在本机生成，完成会自动显示结果' : (wantColl && wantFlat ? '只在本机生成；将生成两份，可在结果里切换预览' : (wantFlat ? '只在本机生成；平铺输出为 1 页 .rp，不分卷' : '只在本机生成；只挑需要的画面会更快'))));
     }
 
     async function pollOnce() {
@@ -231,7 +252,7 @@
     async function scanFile(file) {
       if (!file) return;
       const seq = ++st.seq; stopPoll();
-      st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.layout = 'collection'; st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
+      st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
       r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取网页、找出点按后会变化的地方…';
       setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
       r('outputs').innerHTML = '';
@@ -269,33 +290,37 @@
       if (!st.info || !st.taskId || st.gen || st.busy) return;
       const ids = orderedSelection();
       if (!ids.length) { setBanner('先勾选至少 1 个想保留的画面。', 'warn'); return; }
-      const layout = st.layout === 'flat' ? 'flat' : 'collection';
+      const layouts = orderLayouts();
+      if (!layouts.length) { setBanner('先选择生成方式：多页跳转、平铺一页，或两个都选。', 'warn'); return; }
       const rpVersion = curRpVersion();
-      const cid = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layout + '|' + ids.join(','));
+      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(','));
       setBanner('');
       st.busy = 'generating'; refreshM0(); stopPoll();
-      st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: 1, totalPages: layout === 'flat' ? 1 : ids.length + Math.ceil(ids.length / maxPerVolume()), t0: Date.now() };
+      st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: layouts.length, totalPages: 0, t0: Date.now() };
       showSection('result', false); r('outputs').innerHTML = ''; showSection('step4', true);
-      r('bar').style.width = '3%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = `已选 ${ids.length} 个画面`;
+      r('bar').style.width = '10%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = `已选 ${ids.length} 个画面 · 生成方式：${layouts.map(x => x === 'flat' ? '平铺一页' : '多页跳转').join(' + ')}`;
       renderStep3();
       try {
-        const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cid, options: { selectedStateIds: ids, layout } });
-        if (!st.gen) return;
-        if (!res.ok) {
-          const msg = (res.error && (res.error.message || res.error)) || '提交生成失败';
-          st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '提交失败'; r('detail').textContent = msg; setBanner(msg, 'bad'); renderStep3(); return;
+        const arts = []; let firstErr = '';
+        for (let i = 0; i < layouts.length; i++) {
+          const layout = layouts[i];
+          r('bar').style.width = (10 + Math.round((i / layouts.length) * 30)) + '%';
+          r('detail').textContent = `已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`;
+          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: { selectedStateIds: ids, layout } });
+          if (!st.gen) return;
+          if (!res.ok) { firstErr = (res.error && (res.error.message || res.error)) || '提交生成失败'; continue; }
+          const got = Array.isArray(res.artifactIds) ? res.artifactIds.slice() : [];
+          arts.push(...got); st.gen.artifactIds.push(...got); st.gen.jobIds.push(...(Array.isArray(res.jobIds) ? res.jobIds : []));
         }
-        const gen = st.gen;
-        gen.groupId = res.groupId || res.snapshotGroupId || res.optionsHash || '';
-        gen.artifactIds = Array.isArray(res.artifactIds) ? res.artifactIds.slice() : [];
-        gen.jobIds = Array.isArray(res.jobIds) ? res.jobIds : [];
-        gen.partCount = Math.max(1, Number(res.plan && res.plan.volumeCount) || gen.artifactIds.length || 1);
-        gen.totalPages = Number(res.plan && res.plan.totalPages) || (ids.length + gen.partCount);
-        r('detail').textContent = `已提交：${gen.partCount > 1 ? '分 ' + gen.partCount + ' 份 .rp' : '1 份 .rp'}，共 ${gen.totalPages} 页消息` .replace('页消息', '页');
+        if (!arts.length) {
+          st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '提交失败'; r('detail').textContent = firstErr || '提交生成失败'; setBanner(firstErr || '提交生成失败', 'bad'); renderStep3(); return;
+        }
+        r('bar').style.width = '45%'; r('state').textContent = '已提交，正在打开结果…';
         if (M0() && typeof M0().sceneHandoff === 'function') {
-          const tid = st.taskId; const arts = gen.artifactIds.slice();
-          st.lastArts = arts; st.gen = null; st.busy = '';
+          const tid = st.taskId;
+          st.lastArts = arts.slice(); st.gen = null; st.busy = '';
           showSection('step4', false); renderStep3(); refreshM0();
+          if (firstErr) { try { if (typeof M0().toast === 'function') M0().toast('部分生成方式提交失败：' + firstErr, 5000); } catch (e) {} }
           try { await M0().sceneHandoff(tid, arts); }
           catch (e) { setBanner('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次「生成 Axure 原型」。', 'bad'); }
           return;
@@ -330,10 +355,10 @@
     r('selRec').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set((st.info.defaultSelection && st.info.defaultSelection.stateIds) || []); renderGroups(); });
     r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); renderGroups(); });
     r('selNone').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); renderGroups(); });
-    host.querySelectorAll('input[name="scLayout"]').forEach(el => el.addEventListener('change', () => {
-      if (!el.checked) return;
+    host.querySelectorAll('input[type="checkbox"][data-r="layCollection"],input[type="checkbox"][data-r="layFlat"]').forEach(el => el.addEventListener('change', () => {
       if (st.gen || st.busy) { renderStep3(); return; }
-      st.layout = el.value === 'flat' ? 'flat' : 'collection';
+      const v = el.value === 'flat' ? 'flat' : 'collection';
+      if (el.checked) st.layouts.add(v); else st.layouts.delete(v);
       renderStep3();
     }));
     r('go').addEventListener('click', () => { onGenerate().catch(() => {}); });
@@ -355,13 +380,13 @@
     });
 
     function resetState() {
-      stopPoll(); st.seq++; st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layout = 'collection'; st.busy = ''; st.gen = null; st.lastArts = [];
+      stopPoll(); st.seq++; st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
       ['filestate', 'step2', 'step3', 'step4', 'result'].forEach(n => showSection(n, false));
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();
     }
     function syncRp() { const rv = r('rpver'); if (rv) rv.value = String(curRpVersion()); }
-    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layout: st.layout === 'flat' ? 'flat' : 'collection' }) };
+    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layouts: orderLayouts(), layout: orderLayouts()[0] || '' }) };
     return host.__sceneApp;
   }
 

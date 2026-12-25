@@ -87,8 +87,9 @@ function inPageCollect() {
     const act = String(el.getAttribute('data-act') || el.getAttribute('data-action') || '');
     const role = String(el.getAttribute('role') || '');
     const inTablist = !!el.closest('[role="tablist"]');
+    const inNav = !!el.closest('nav, [role="navigation"], .nav-tabs, .nav-bar, .navbar, .topnav, .top-nav, .head-nav, .header-nav, .main-nav, .nav-menu, .nav-list');
     const parentCls = el.parentElement ? String(el.parentElement.className || '') : '';
-    const isTab = role === 'tab' || el.hasAttribute('aria-selected') || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(cls) || /^tab([:_-]|$)/i.test(act) || inTablist || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(parentCls);
+    const isTab = role === 'tab' || el.hasAttribute('aria-selected') || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(cls) || /^tab([:_-]|$)/i.test(act) || inTablist || inNav || /(?:^|[\s_-])tabs?(?:$|[\s_-])/i.test(parentCls);
     const kind = isTab ? 'tab' : 'action';
     const key = kind + '|' + label;
     if (seen.has(key)) continue;
@@ -851,12 +852,16 @@ export function mountScene(ctx) {
     const allCands = Array.isArray(meta.candidates) ? meta.candidates : [];
     let stateIds = Array.isArray(snap.partStateIds) ? snap.partStateIds.map(String) : [];
     if (!stateIds.length && autoMode) {
-      // 自动多页：本地扫描后按类别自动挑代表（页签取前两个，其余每个操作类别取至多两个差异最大的代表），不用用户手动勾选。
+      // 按页面还原：只把页签 / 导航栏切换出的不同页面各成一张 Axure 页（页面里的弹窗、展开、按钮状态不算“页面”）。
       const built = buildSnapshotGroups(allCands);
-      stateIds = ((built.defaultSelection && built.defaultSelection.stateIds) || []).map(String);
+      const tabGroup = (built.groups || []).find((g) => g.kind === 'tab');
+      stateIds = ((tabGroup && tabGroup.states) || []).map((s) => String(s.stateId));
     }
     if (!stateIds.length) {
-      throw Object.assign(new Error(autoMode ? '没有识别到可保留的操作画面（单页网页可直接用「整页还原」）' : '这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
+      if (autoMode) {
+        throw Object.assign(new Error('这个网页没有识别到页签或导航栏切换出的多个页面，改按整页还原处理'), { code: 'E_AUTO_NO_PAGES' });
+      }
+      throw Object.assign(new Error('这个场景快照没有指定要生成的场景状态，请重新提交生成'), { code: 'E_EMPTY_SELECTION' });
     }
     const selectedCands = [];
     const missing = [];
@@ -886,7 +891,7 @@ export function mountScene(ctx) {
     check();
     const outRoot = dirname(built.rpPath);
     const internalDir = String(artifact.id);
-    const title = `${flatLayout ? '平铺' : (autoMode ? '自动多页' : '合集')}-${baseName}-${internalDir.slice(-4)}`;
+    const title = `${flatLayout ? '平铺一页' : (autoMode ? '按页面还原' : '操作还原')}-${baseName}-${internalDir.slice(-4)}`;
     const rpName = publishReadable(built.rpPath, title);
     if (!rpName) throw new Error('生成后没能发布可读文件');
     let pages = [];

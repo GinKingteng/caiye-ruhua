@@ -202,12 +202,26 @@ function taskSubText(t) {
 }
 
 /* ---------------- 产物显示辅助 ---------------- */
-function artLabel(a) { if (!a) return '产物'; if (a.rpName) return String(a.rpName).replace(/\.rp$/i, ''); return a.artifactName || a.label || '产物'; }
+function snapLayoutOf(a) { const s = (a && a.snapshot) || {}; return ((s.layout || (a && a.options && a.options.layout)) === 'flat') ? 'flat' : 'collection'; }
+function artLabel(a) {
+  if (!a) return '产物';
+  if (a.legacy || isRuntimeArt(a)) return a.rpName ? String(a.rpName).replace(/\.rp$/i, '') : (a.artifactName || a.label || '产物');
+  const m = String(a.method || 'standard');
+  if (m === 'snapshot') {
+    const s = a.snapshot || {};
+    if (snapLayoutOf(a) === 'flat') return '平铺一页';
+    const parts = Number(s.parts || 1), part = Number(s.part || 1);
+    return parts > 1 ? `多页跳转 ${Math.min(part, parts)}/${parts}` : '多页跳转';
+  }
+  if (m === 'auto' || m === 'standard') return '按页面还原';
+  if (m === 'full') return '完整交互';
+  return 'Axure 原型';
+}
 function artType(a) {
   if (isRuntimeArt(a)) return { cls: 'runtime', text: '运行时' };
-  if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '按操作状态还原' }; return { cls: 'standard', text: '旧版还原' }; }
-  if (a.method === 'snapshot') { const s = a.snapshot || {}; return { cls: 'snapshot', text: s.layout === 'flat' ? '操作状态 · 平铺' : (s.parts > 1 ? `操作状态 ${s.part}/${s.parts}` : '按操作状态还原') }; }
-  if (a.method === 'auto') return { cls: 'snapshot', text: '自动多页还原' };
+  if (a.legacy) { const ok = a.legacy.originalKind; if (ok === 'prompt' || ok === 'ai') return { cls: 'ai', text: '旧版 AI' }; if (a.legacy.source === 'scene' || ok === 'scene') return { cls: 'snapshot', text: '按操作还原' }; return { cls: 'standard', text: '旧版还原' }; }
+  if (a.method === 'snapshot') return { cls: 'snapshot', text: '按操作还原' };
+  if (a.method === 'auto') return { cls: 'standard', text: '按页面还原' };
   if (a.aiEnhanced) return { cls: 'ai', text: 'AI 增强' };
   if (a.method === 'standard') return { cls: 'standard', text: '按页面还原' };
   if (a.method === 'full') return { cls: 'full', text: '完整交互' };
@@ -301,13 +315,12 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型。「整页还原」只还原当前这一页；「自动多页」自动识别网页里的主要画面并直接生成多页跳转原型；「操作状态还原」先扫描再让你挑要保留的画面。文件只在本机处理。</p>
+      <p>把本地 HTML 还原成可编辑的 Axure 原型：按页面还原整页，或按操作把弹窗、展开收起、按钮切换等画面都还原成 Axure。选好方式再把网页拖进来，文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
-      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">整页还原</button>
-      <button type="button" class="m0-method" data-method="auto" role="tab" aria-selected="false">自动多页</button>
-      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">按操作状态还原</button>
-      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看三种还原方式的区别">方式怎么选？</button>
+      <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">按页面还原</button>
+      <button type="button" class="m0-method" data-method="snapshot" role="tab" aria-selected="false">按操作还原</button>
+      <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看两种还原方式的区别">方式怎么选？</button>
     </div>
     <div class="m0-pickcard">
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
@@ -329,17 +342,16 @@ function buildFileDom() {
     </div>
     <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0SceneWrap" class="m0-scene" hidden>
-      <div class="m0-sec-t"><span>按操作状态还原</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
+      <div class="m0-sec-t"><span>按操作还原</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0SceneHide">收起</button></div>
       <div id="m0SceneSlot"></div>
     </div>
     <div class="m0-help-mask" id="m0ModeHelpMask" hidden>
       <div class="m0-help-card" role="dialog" aria-modal="true" aria-labelledby="m0ModeHelpTitle">
         <button type="button" class="m0-help-x" id="m0ModeHelpX" aria-label="关闭">✕</button>
-        <h3 id="m0ModeHelpTitle">三种还原方式怎么选？</h3>
-        <div class="m0-help-sec"><b>整页还原</b><p>还原你拖进来的这张网页：浏览器里看到的整页内容原样还原成 Axure 原型，页面很长时会自动拆成多页。适合只需要看这一整页、不需要点开后画面的网页。</p></div>
-        <div class="m0-help-sec"><b>自动多页</b><p>本地自动扫描网页里的页签、菜单、弹窗、展开筛选等可交互项，按类别自己挑好代表画面（页签取前两个，其他每类取代表），直接生成一份可点击跳转的多页 Axure 原型，不用手动勾选。适合想尽量保留主要交互、又不想一个个挑的网页。</p></div>
-        <div class="m0-help-sec"><b>按操作状态还原</b><p>按你在页面上点一点之后出现的画面来还原：点页签、开弹窗、展开筛选、点按钮等产生的不同画面，会自动扫描并归类，由你挑想保留的画面，再还原成 Axure。可以生成可点击跳转的多页原型，也可以把所有画面平铺到同一页里一起看。适合想自己挑画面、保留特定状态的网页。</p></div>
-        <p class="m0-help-foot">三种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
+        <h3 id="m0ModeHelpTitle">两种还原方式怎么选？</h3>
+        <div class="m0-help-sec"><b>按页面还原</b><p>把拖进来的整张网页还原成 Axure：页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页，得到一份可点击跳转的多页原型；页面很长时也会自动拆成多页。适合整页和页面级切换都要保留的网页。</p></div>
+        <div class="m0-help-sec"><b>按操作还原</b><p>按你在网页上点按后的画面来还原：弹窗、菜单展开和收起、页签按钮小层级切换、筛选展开等产生的新画面，会自动扫描并按类别整理；你挑想保留的画面（每类可先挑 1–2 个代表），再还原成 Axure。生成方式可多选：多页跳转保留画面间跳转，平铺一页把所有画面铺到同一页，两个都选就各生成一份。</p></div>
+        <p class="m0-help-foot">两种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。</p>
       </div>
     </div>
   </div>`;
@@ -414,6 +426,7 @@ function buildResultDom() {
       <span class="m0-sp"></span>
       <button type="button" class="m0-btn" id="m0HomeBtn" title="让右侧 Axure 原型回到第 1 页（不动左侧网页）">⌂ 回到首页</button>
       <span class="m0-rst-hint" id="m0RstHint"></span>
+      <div class="m0-open-hint" id="m0OpenHint" hidden></div>
     </div>
     <div class="m0-enh" id="m0Enh" hidden></div>
     <div class="m0-fs-reset"><button type="button" class="m0-reset-btn" id="m0ResetBtn2" title="把原网页重置到初始页面">↺ 重置</button></div>
@@ -662,17 +675,18 @@ function renderFilePage() {
 }
 function modeNoteText() {
   const m = S.opt.method;
-    if (m === 'snapshot') return '按操作状态还原：把页签、弹窗、展开筛选等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转原型或平铺到一页。';
-  if (m === 'auto') return '自动多页还原：本地自动识别网页里的页签、菜单、弹窗、展开等画面，按类别挑好代表，直接生成可点击跳转的多页 Axure 原型，不用手动勾选。';
-  return '按页面还原：把拖进来的这张网页原样还原成 Axure，页面很长时会自动拆成多页。';
+  if (m === 'snapshot') return '按操作还原：把弹窗、菜单展开收起、按钮切换等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转、平铺一页，或两份都生成。';
+  return '按页面还原：还原拖进来的整张网页，页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页；页面很长时也会自动拆成多页。';
 }
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
-  $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === S.opt.method; c.classList.toggle('on', on); c.setAttribute('aria-selected', on ? 'true' : 'false'); });
+  const cur = S.opt.method === 'auto' ? 'local' : S.opt.method;
+  $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === cur; c.classList.toggle('on', on); c.setAttribute('aria-selected', on ? 'true' : 'false'); });
   const note = E('m0ModeNote'); if (note) note.textContent = modeNoteText();
 }
 function setMethod(m, silent) {
-  if (!['local', 'auto', 'snapshot'].includes(m)) return;
+  if (m === 'auto') m = 'local';
+  if (!['local', 'snapshot'].includes(m)) return;
   S.opt.method = m; S.opt.snapshot = (m === 'snapshot');
   S.router.saveDraft('web', { method: m, snapshot: S.opt.snapshot });
   const w = E('m0SceneWrap'), sv = E('sceneView');
@@ -701,7 +715,7 @@ function renderGo() {
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   const snap = m === 'snapshot';
   const auto = m === 'auto';
-  let label = snap ? (S.file ? '重新读取网页' : '开始操作状态还原') : (auto ? (S.file ? '重新自动多页还原' : '开始自动多页还原') : '开始整页还原');
+  let label = snap ? (S.file ? '重新读取网页' : '开始按操作还原') : (S.file ? '重新按页面还原' : '开始按页面还原');
   if (running) label = '还原中…';
   else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
@@ -715,7 +729,7 @@ function renderRunHint() {
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   if (S.running) t = '正在还原页面，完成后会自动打开结果。';
   else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
-  else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始还原。');
+  else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始按页面还原。');
   else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
   else if (m === 'auto') t = '选好文件就会自动扫描主要画面并生成多页原型，全程在本机处理；完成后右边直接显示 Axure 结果。';
   else t = '选好文件就会自动开始按页面还原，网页不会离开本机。';
@@ -769,19 +783,17 @@ function pickFile(file) {
   S.lastRun = null;
   renderFilePage();
   if (S.opt.method === 'snapshot') startScene(file);
-  else if (S.opt.method === 'auto') startConvert('auto');
   else startConvert('local');
 }
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   if (!S.file) { E('m0FileIn').click(); return; }
   if (S.opt.method === 'snapshot') startScene(S.file.file);
-  else if (S.opt.method === 'auto') startConvert('auto');
   else startConvert('local');
 }
 function startScene(file) {
   if (S.running) { toast('还在还原页面，完成后再读取网页'); return; }
-  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('按操作状态还原组件没有加载，请刷新页面或重启应用', 3400); return; }
+  if (!window.SceneUI || typeof window.SceneUI.scanFile !== 'function') { toast('按操作还原组件没有加载，请刷新页面或重启应用', 3400); return; }
   const wrap = E('m0SceneWrap'); if (!wrap) return;
   const slot = E('m0SceneSlot'), sv0 = E('sceneView');
   if (slot && sv0) { if (sv0.parentElement !== slot) slot.appendChild(sv0); sv0.hidden = false; }
@@ -1346,9 +1358,12 @@ function renderAxureSwitch() {
   const curVer = curVersion();
   const curRp = Number(a.rpVersionUsed || a.rpVersionRequested || (curVer && curVer.rpVersionRequested) || task.rpVersionRequested || 11) === 9 ? 9 : 11;
   box.hidden = false;
-  box.title = '点另一个版本会用这份网页重新生成一份 Axure 原型；当前结果保留在旧版本里，可随时切回版本查看';
-  box.innerHTML = `<span class="m0-axsw-lbl">Axure</span><button type="button" data-ax="9" class="${curRp === 9 ? 'on' : ''}" aria-pressed="${curRp === 9}" title="用 Axure 9 重新生成这个任务"${switching ? ' disabled' : ''}>9</button><button type="button" data-ax="11" class="${curRp === 11 ? 'on' : ''}" aria-pressed="${curRp === 11}" title="用 Axure 11 重新生成这个任务"${switching ? ' disabled' : ''}>11</button>${switching ? '<span class="m0-axsw-busy">重新生成中…</span>' : ''}`;
+  box.title = '切到已生成过的 Axure 版本会直接复用；没生成过才会重新生成。当前版本结果保留，可随时切回';
+  box.innerHTML = `<span class="m0-axsw-lbl" title="生成用的 Axure 版本">Axure 版本</span><span class="m0-axsw-btns" role="group" aria-label="Axure 版本"><button type="button" data-ax="9" class="${curRp === 9 ? 'on' : ''}" aria-pressed="${curRp === 9}" title="${curRp === 9 ? '当前使用 Axure 9' : '切到 Axure 9：已生成过就直接复用，没生成过才重新生成'}"${switching ? ' disabled' : ''}>9</button><button type="button" data-ax="11" class="${curRp === 11 ? 'on' : ''}" aria-pressed="${curRp === 11}" title="${curRp === 11 ? '当前使用 Axure 11' : '切到 Axure 11：已生成过就直接复用，没生成过才重新生成'}"${switching ? ' disabled' : ''}>11</button></span>${switching ? '<span class="m0-axsw-busy">重新生成中…</span>' : ''}`;
 }
+function artGenRp(a) { return Number(a && (a.rpVersionUsed || a.rpVersionRequested)) === 9 ? 9 : 11; }
+function snapIdsKey(a) { const s = (a && a.snapshot) || {}; return (Array.isArray(s.selectedStateIds) ? s.selectedStateIds : []).map(String).slice().sort().join(','); }
+function artMethodKey(a) { const m = String((a && a.method) || 'standard'); return (m === 'snapshot' || m === 'auto' || m === 'full') ? m : 'standard'; }
 async function regenWithAxureVersion(target) {
   target = Number(target) === 9 ? 9 : 11;
   const task = curTask(), ver = curVersion(), art = curArtifact(), v = curView();
@@ -1358,33 +1373,101 @@ async function regenWithAxureVersion(target) {
   const curRp = Number(art.rpVersionUsed || art.rpVersionRequested || ver.rpVersionRequested || task.rpVersionRequested || 11) === 9 ? 9 : 11;
   if (curRp === target) return;
   if (nativeArts().some((a) => ['queued', 'running'].includes(a.status))) { toast('当前版本还有产物在生成，请等它完成后再切换 Axure 版本', 3200); return; }
-  const rawMethod = String(art.method || 'standard');
+  const rawMethod = artMethodKey(art);
   const method = (rawMethod === 'snapshot' || rawMethod === 'auto') ? rawMethod : 'standard';
   let options = null;
   if (method === 'snapshot') {
     const s = art.snapshot || {};
     const ids = Array.isArray(s.selectedStateIds) ? s.selectedStateIds.slice() : [];
     if (!ids.length) { toast('没有找到这份操作状态原型的画面选择，请点「重选画面」重新选后再生成', 3400); return; }
-    options = { selectedStateIds: ids, layout: ((s.layout || (art.options && art.options.layout) || 'collection') === 'flat') ? 'flat' : 'collection' };
+    options = { selectedStateIds: ids, layout: snapLayoutOf(art) };
+    // 已生成过的 Axure 版本直接复用：同一任务里这组画面选择的生成方式都齐了就直接切过去，不重新跑
+    const idsKey = snapIdsKey(art);
+    const live = rawArts().filter((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.method === 'snapshot' && a.status !== 'retired' && a.status !== 'superseded');
+    const layouts = [];
+    for (const a of live) { if (snapIdsKey(a) === idsKey) { const lay = snapLayoutOf(a); if (!layouts.includes(lay)) layouts.push(lay); } }
+    if (!layouts.length) layouts.push(snapLayoutOf(art));
+    const needParts = (layout) => Math.max(1, ...live.filter((a) => snapIdsKey(a) === idsKey && snapLayoutOf(a) === layout).map((a) => Number((a.snapshot || {}).parts || 1)));
+    const doneInVersion = (vid, layout) => rawArts().filter((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.method === 'snapshot' && a.status === 'done' && a.versionId === vid && artGenRp(a) === target && snapIdsKey(a) === idsKey && snapLayoutOf(a) === layout);
+    let reuseVid = '', reuseArts = [];
+    for (const ver0 of versionsOfCur()) {
+      let ok = true, all = [];
+      for (const layout of layouts) {
+        const got = doneInVersion(ver0.id, layout);
+        const parts = new Set(got.map((a) => Number((a.snapshot || {}).part || 1)));
+        if (parts.size < needParts(layout)) { ok = false; break; }
+        all = all.concat(got);
+      }
+      if (ok && all.length) { reuseVid = ver0.id; reuseArts = all; break; }
+    }
+    if (reuseVid) {
+      const curPart = Number((art.snapshot || {}).part || 1);
+      const pick = reuseArts.find((a) => snapLayoutOf(a) === snapLayoutOf(art) && Number((a.snapshot || {}).part || 1) === curPart) || reuseArts.find((a) => snapLayoutOf(a) === snapLayoutOf(art)) || reuseArts[0];
+      S.views[task.id] = Object.assign({}, S.views[task.id] || {}, { view: v.view || 'cmp', versionId: reuseVid, artifactId: pick.id, page: 1, bPage: 1, ab: false, bArtifactId: null });
+      saveViews(); S.rever = null; renderChrome(); renderResult(); ensurePolling();
+      toast('已切到生成的 Axure ' + target + ' 版本（直接复用已有产物，没有重新生成）', 2800);
+      return;
+    }
+  }
+  if (method !== 'snapshot') {
+    // 按页面还原 / 自动多页（旧任务）：同方法、同 Axure 版本的完成产物已存在就直接复用
+    const done = rawArts().find((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.status === 'done' && artMethodKey(a) === rawMethod && artGenRp(a) === target);
+    const tv0 = done && versionsOfCur().find((x) => x.id === done.versionId);
+    if (done && tv0) {
+      S.views[task.id] = Object.assign({}, S.views[task.id] || {}, { view: v.view || 'cmp', versionId: tv0.id, artifactId: done.id, page: 1, bPage: 1, ab: false, bArtifactId: null });
+      saveViews(); S.rever = null; renderChrome(); renderResult(); ensurePolling();
+      toast('已切到生成的 Axure ' + target + ' 版本（直接复用已有产物，没有重新生成）', 2800);
+      return;
+    }
   }
   S.rever = { taskId: task.id, versionId: ver.id, to: target, from: curRp };
   renderShots();
   try {
-    const rv = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions', { method: 'POST', body: { op: 'reconvert', fromVersionId: ver.id, makeCurrent: true, rpVersionRequested: target, clientRequestId: 'm0rev-' + task.id + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6) } });
-    if (!rv || !rv.ok || !rv.versionId) throw new Error((rv && rv.error && (rv.error.message || rv.error)) || '新建版本失败');
-    const newVid = rv.versionId;
-    const body = method === 'snapshot'
-      ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + newVid + '-' + Date.now().toString(36), options }
-      : { method, rpVersion: target, clientRequestId: 'm0revart-' + newVid + '-' + Date.now().toString(36) };
-    const ar = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions/' + encodeURIComponent(newVid) + '/artifacts', { method: 'POST', body });
-    if (!ar || !ar.ok) throw new Error((ar && ar.error && (ar.error.message || ar.error)) || '提交重新生成失败');
+    let tv = versionsOfCur().find((x) => Number(x.rpVersionRequested) === target && x.id !== ver.id);
+    let newVid = tv && tv.id;
+    if (!newVid) {
+      const rv = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions', { method: 'POST', body: { op: 'reconvert', fromVersionId: ver.id, makeCurrent: true, rpVersionRequested: target, clientRequestId: 'm0rev-' + task.id + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6) } });
+      if (!rv || !rv.ok || !rv.versionId) throw new Error((rv && rv.error && (rv.error.message || rv.error)) || '新建版本失败');
+      newVid = rv.versionId;
+    }
+    let reqList = [null];
+    if (method === 'snapshot') {
+      const idsKey0 = snapIdsKey(art);
+      const lives = rawArts().filter((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.method === 'snapshot' && a.status !== 'retired' && a.status !== 'superseded' && snapIdsKey(a) === idsKey0);
+      const lays = [];
+      for (const a of lives) { const lay = snapLayoutOf(a); if (!lays.includes(lay)) lays.push(lay); }
+      if (!lays.length) lays.push(snapLayoutOf(art));
+      reqList = [];
+      for (const lay of lays) {
+        const got = rawArts().filter((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.method === 'snapshot' && a.status === 'done' && a.versionId === newVid && artGenRp(a) === target && snapIdsKey(a) === idsKey0 && snapLayoutOf(a) === lay);
+        const need = Math.max(1, ...lives.filter((a) => snapLayoutOf(a) === lay).map((a) => Number((a.snapshot || {}).parts || 1)));
+        if (new Set(got.map((a) => Number((a.snapshot || {}).part || 1))).size < need) reqList.push({ layout: lay });
+      }
+    }
+    const artIds = [];
+    for (const ask of reqList) {
+      const body = method === 'snapshot'
+        ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + ask.layout + '-' + snapIdsKey(art), options: { selectedStateIds: options.selectedStateIds.slice(), layout: ask.layout } }
+        : { method, rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid };
+      const ar = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions/' + encodeURIComponent(newVid) + '/artifacts', { method: 'POST', body });
+      if (!ar || !ar.ok) throw new Error((ar && ar.error && (ar.error.message || ar.error)) || '提交重新生成失败');
+      if (Array.isArray(ar.artifactIds)) artIds.push(...ar.artifactIds);
+      if (ar.artifactId) artIds.push(ar.artifactId);
+    }
     const d = await api('/api/tasks/' + encodeURIComponent(task.id));
     if (!d || !d.ok) throw new Error('读取新版本失败');
     S.cur = d; S.curSig = taskSig(d);
-    S.views[task.id] = Object.assign({}, S.views[task.id] || {}, { view: v.view || 'cmp', versionId: newVid, artifactId: null, page: 1, bPage: 1, ab: false, bArtifactId: null });
-    saveViews(); S.rever = null; normalizeViewForCur(true);
+    const targetArts = rawArts().filter((a) => a.versionId === newVid && artIds.includes(a.id));
+    let preferred = null;
+    if (method === 'snapshot') {
+      const curPart = Number((art.snapshot || {}).part || 1);
+      const mine = targetArts.filter((a) => snapLayoutOf(a) === snapLayoutOf(art) && snapIdsKey(a) === snapIdsKey(art));
+      preferred = mine.find((a) => Number((a.snapshot || {}).part || 1) === curPart) || mine[0] || targetArts[0] || null;
+    } else preferred = targetArts[0] || rawArts().find((a) => a.versionId === newVid && artIds.includes(a.id)) || null;
+    S.views[task.id] = Object.assign({}, S.views[task.id] || {}, { view: v.view || 'cmp', versionId: newVid, artifactId: (preferred && preferred.id) || artIds[0] || null, page: 1, bPage: 1, ab: false, bArtifactId: null });
+    saveViews(); S.rever = null; normalizeViewForCur(true, preferred ? { preferArtifactId: preferred.id } : {});
     renderChrome(); renderResult();
-    toast('已开始用 Axure ' + target + ' 重新生成，完成后会自动显示新结果', 3000);
+    toast('已开始用 Axure ' + target + ' 重新生成' + (method === 'snapshot' && reqList.length > 1 ? ' ' + reqList.length + ' 份产物' : '') + '，完成后会自动显示新结果', 3000);
     try { refreshTasks(); } catch (e) {}
   } catch (e) {
     S.rever = null; renderShots();
@@ -1444,8 +1527,8 @@ function renderArtBar() {
   if (!need) { bar.innerHTML = ''; return; }
   let h = '';
   if (arts.length) {
-    h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">原生产物</span>${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
-  } else h += '<div class="m0-artgroup"><span class="m0-artgroup-cap">原生产物</span><span class="m0-art-empty">还没有原生产物</span></div>';
+    h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">产物切换</span>${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
+  } else h += '<div class="m0-artgroup"><span class="m0-artgroup-cap">产物切换</span><span class="m0-art-empty">还没有产物</span></div>';
   if (rts.length) h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">运行时</span>${rts.map((a) => runtimeChipHtml(a)).join('')}</div>`;
   bar.innerHTML = h;
 }
@@ -1454,7 +1537,7 @@ function artChipHtml(a, active) {
   const s = a.snapshot || {}; const partTxt = (s.parts > 1) ? ` · 第 ${s.part}/${s.parts} 卷` : '';
   const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
   const isA = curView() && curView().artifactId === a.id; const isB = curView() && curView().ab && curView().bArtifactId === a.id;
-  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc((a.label || '') + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
+  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
     <span class="m0-tb ${type.cls}">${esc(type.text)}</span>
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
     <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span> · <span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? ' · <span class="ai">✦ AI 增强</span>' : ''}${dg ? ' · <span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
@@ -1491,7 +1574,7 @@ function updateBanner() {
     const long = S.poll.since && (Date.now() - S.poll.since > 12000);
     const anyFull = arts.some((a) => a.method === 'full');
     // 正常生成中的进度由右侧面板表头与占位区直接显示，不再占一整行横幅；只有长时间无进展才提示
-    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。' + (anyFull ? '如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「本地转换」先出整页版。' : '任务和原网页已保存，转换完成后这里会自动显示 Axure 原型；也可以稍候在左侧任务列表查看。') });
+    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。' + (anyFull ? '如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「按页面还原」先出整页版。' : '任务和原网页已保存，转换完成后这里会自动显示 Axure 原型；也可以稍候在左侧任务列表查看。') });
   }
   const dg = downgradeOf(art);
   if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
@@ -1519,6 +1602,16 @@ function updateActions() {
   set('m0EnhBtn', true, 'AI 增强将在后续版本开放；当前产物可本地查看与用 Axure 打开');
   set('m0HomeBtn', !art, '让右侧 Axure 原型回到第 1 页（不动左侧网页）');
   const rn = E('m0HomeBtn'); if (rn) rn.textContent = (curView() && curView().ab) ? '⌂ 回到首页（A|B）' : '⌂ 回到首页';
+  const openHint = E('m0OpenHint');
+  if (openHint) {
+    let txt = '';
+    if (art && !isRuntimeArt(art)) {
+      const st = art.status || 'done';
+      const rpv = art.status === 'done' ? Number(art.rpVersionUsed || art.rpVersionRequested || 11) : 0;
+      txt = '当前打开：' + artLabel(art) + (rpv ? ' · Axure ' + rpv : '') + (st === 'done' ? ' · ' + Math.max(1, pageCountOf(art)) + ' 页' : ' · ' + artStatusText(art));
+    } else if (art && isRuntimeArt(art)) txt = '当前打开：' + (art.rpName || '运行时产物');
+    openHint.textContent = txt; openHint.hidden = !txt;
+  }
 }
 function updateResetUI() {
   const ok = !!(S.cur && sourceAvailable());
@@ -1583,7 +1676,7 @@ function renderResult() {
     E('m0RhdSingle').hidden = false;
     const sin = E('m0Single'); if (sin) sin.hidden = true;
     const ab = E('m0Ab'); if (ab) ab.hidden = true;
-    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '按操作状态还原';
+    const rht = E('m0RhdTitle'); if (rht) rht.textContent = '按操作还原';
     E('m0RhdName').textContent = '勾选想保留的画面，再生成 Axure 原型';
     E('m0RhdHint').textContent = '只在本机处理';
     const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
@@ -1640,7 +1733,7 @@ function setPage(side, page) {
 function toggleAB() {
   const v = curView(); if (!v) return;
   if (v.ab) { v.ab = false; saveViews(); renderResult(); return; }
-  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如按页面还原版 + 按操作状态还原版）', 3200); return; }
+  if (!canAB()) { toast('A|B 对比需要同一版本里至少两个原生产物（例如按页面还原 + 按操作还原，或两份不同版本）', 3200); return; }
   const arts = nativeArts(); const cur = curArtifact();
   let other = arts.find((a) => a.id === v.bArtifactId && a.id !== (cur && cur.id)) || arts.find((a) => a.id !== (cur && cur.id));
   if (!other) { toast('没有可以和当前产物对比的第二个原生产物', 3000); return; }
@@ -2117,7 +2210,7 @@ async function bootShell() {
   try { if (typeof window.bind === 'function') window.bind(); } catch (e) { console.warn('[m0] legacy bind:', e && e.message); }
   try { if (typeof window.initUsageLifecycle === 'function') window.initUsageLifecycle(); } catch (e) {}
   const go = E('btnAiGo'); if (go) go.onclick = () => aiGenerate();
-  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, setRpVersion, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask };
+  window.__M0__ = { state: S, router, openTask, openTaskFromList, openPrimary, refreshTasks, setMethod, setRpVersion, renderResult, renderPageBar, setView, setArtifact, setPage, toggleAB, swapAB, openEnhPanel, emitDoc: (ev) => document.dispatchEvent(new Event(ev)), saveViews, refreshGo: renderGo, enterSceneTask, sceneHandoff, reopenScene, isSceneSnapTask, toast };
   await refreshConfig();
   renderAiModelSelect();
   await refreshTasks();
