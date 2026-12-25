@@ -9,6 +9,8 @@
  *   4. 校验 ok、.rp 存在且 >1KB、文件头是 Axure RP 9/11；若降级为 9 必须带「Axure 9」提示（不允许静默降级）；
  *   5. 用包内 vendor/zee-rp/scripts/rp-read.mjs 做结构检查：unparseable=0、danglingRefs=0、problems=0，
  *      页数 ≥1、元件数 ≥1，文件版本与 rpVersionUsed 一致。
+ *   6. 新版任务 API：POST /api/tasks/convert（method=standard）转换一个带页签的页面，
+ *      确认「按页面还原」自动识别页签并生成多页 Axure（pages ≥ 2），产物 rp-read 三零。
  *
  * 浏览器：转换需要一个 Chromium。CI 设 CAIYE_CDP_ENDPOINT 指向 ci-electron-host.js 起的隐藏窗口；
  * 本地不设时 server 自己找系统 Chrome（可用 CHROME_PATH 指定）。
@@ -56,6 +58,7 @@ const OUT_DIR = resolve(arg('out', mkdtempSync(join(tmpdir(), 'caiye-winsmoke-ou
 const DATA_DIR = resolve(arg('data', mkdtempSync(join(tmpdir(), 'caiye-winsmoke-data-'))));
 const WAIT_MS = Number(arg('wait-ms', '90000'));
 const IMPORT_TIMEOUT_MS = Number(arg('import-timeout-ms', '150000'));
+const TASK_TIMEOUT_MS = Number(arg('task-timeout-ms', '240000'));
 const RP_READ = resolve(arg('rp-read', join(SERVER_DIR, 'vendor', 'zee-rp', 'scripts', 'rp-read.mjs')));
 const BASE = `http://127.0.0.1:${PORT}`;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -78,6 +81,34 @@ const MINIMAL_HTML = `<!doctype html>
   </table>
 </body>
 </html>`;
+
+// 新版「按页面还原」自动多页回归：3 个页签（默认页签 + 2 个其它页签），
+// 用于确认 Windows 打包后的 server 也能自动识别并生成多页 Axure 原型。
+const TABS_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>数据中心</title>
+<style>body{font:14px Arial,sans-serif;background:#f5f6f8;margin:0;padding:32px;color:#1f2a37}
+.wrap{width:920px;margin:0 auto;background:#fff;border-radius:12px}
+.tabbar{display:flex;gap:8px;padding:14px 18px 0;border-bottom:1px solid #eef0f3}
+.tab{border:0;background:transparent;font-size:14px;color:#6b7280;padding:10px 14px;cursor:pointer;border-bottom:2px solid transparent}
+.tab[aria-expanded="true"]{color:#1a56db;font-weight:600;border-bottom-color:#2563eb}
+.panel{padding:20px 18px 24px}.panel[hidden],.panel.off{display:none}
+.kpi{display:inline-block;background:#f8fafc;border:1px solid #eef0f3;border-radius:8px;padding:14px;margin-right:12px}
+.n{font-size:22px;font-weight:700}</style></head><body>
+<h1>数据中心</h1>
+<div class="wrap"><div class="tabbar" id="tabbar" role="tablist">
+<button class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-expanded="true">总览</button>
+<button class="tab" id="tab-detail" role="tab" aria-controls="panel-detail" aria-expanded="false">明细</button>
+<button class="tab" id="tab-log" role="tab" aria-controls="panel-log" aria-expanded="false">变更日志</button>
+</div>
+<div class="panel" id="panel-overview"><div class="kpi"><div class="n">1,284</div><div>今日请求（万）</div></div><div class="kpi"><div class="n">99.97%</div><div>接口可用率</div></div></div>
+<div class="panel off" id="panel-detail"><table><tr><th>接口</th><th>调用量</th><th>错误率</th></tr><tr><td>GET /orders</td><td>412,880</td><td>0.12%</td></tr><tr><td>POST /orders</td><td>98,204</td><td>0.31%</td></tr></table></div>
+<div class="panel off" id="panel-log"><p>2026-12-10 调整订单接口限流阈值至 2000 QPS</p><p>2026-12-09 新增 GET /reports 接口并发布</p></div>
+</div>
+<script>
+var tabs=document.querySelectorAll('.tab');
+tabs.forEach(function(btn){btn.addEventListener('click',function(){
+ tabs.forEach(function(b){b.setAttribute('aria-expanded',b===btn?'true':'false');var p=document.getElementById(b.getAttribute('aria-controls'));if(p){if(b===btn){p.removeAttribute('hidden');p.classList.remove('off');}else{p.setAttribute('hidden','');p.classList.add('off');}}});
+});});
+</script></body></html>`;
 
 const IS_WIN = process.platform === 'win32';
 const CHILD_ENV = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
@@ -235,12 +266,81 @@ async function main() {
       throw new Error(`文件版本 RP${rp.version} 与 rpVersionUsed=${used} 不一致`);
     }
 
+    // ---------- 5. 新版任务 API：按页面还原自动多页 ----------
+    await runTaskAutoMultipageCheck();
+
     if (CHECKUP_SHELL) await runCheckupShellChecks();
 
     console.log('[winsmoke] PASS');
   } finally {
     killServer();
   }
+}
+
+// 新版任务 API 回归：Windows 打包后的 server 用「按页面还原」(method=standard) 转换带页签的页面，
+// 应自动识别多个页签并生成多页 Axure（不再需要单独的 auto 入口），产物结构 rp-read 三零。
+async function runTaskAutoMultipageCheck() {
+  const hdr = { 'Content-Type': 'application/json', 'X-Caiye-Token': TOKEN };
+  const cid = 'win-smoke-auto-' + Date.now();
+  const r = await fetch(`${BASE}/api/tasks/convert`, {
+    method: 'POST', headers: hdr, signal: AbortSignal.timeout(60000),
+    body: JSON.stringify({
+      clientRequestId: cid,
+      htmlBase64: Buffer.from(TABS_HTML, 'utf8').toString('base64'),
+      method: 'standard', rpVersionRequested: 11, name: 'win-smoke-tabs.html',
+    }),
+  });
+  const rt = await r.text();
+  let rj = null; try { rj = JSON.parse(rt); } catch { /* ignore */ }
+  if (r.status === 404 || r.status === 501) {
+    throw new Error(`/api/tasks/convert 不存在（HTTP ${r.status}）：Windows 包里的 server 不是新版任务 API 版本`);
+  }
+  if (r.status !== 200 || !rj || rj.ok === false || !rj.taskId) {
+    throw new Error(`/api/tasks/convert 失败：HTTP ${r.status} ${rt.slice(0, 400)}`);
+  }
+  const taskId = rj.taskId;
+  console.log(`[winsmoke] task ${taskId} 已创建（method=standard，按页面还原）`);
+  const t0 = Date.now();
+  let task = null;
+  while (Date.now() - t0 < TASK_TIMEOUT_MS) {
+    await sleep(1000);
+    const g = await httpJson(`${BASE}/api/tasks/${encodeURIComponent(taskId)}`, { headers: { 'X-Caiye-Token': TOKEN }, signal: AbortSignal.timeout(15000) });
+    if (g.status !== 200 || !g.json || g.json.ok === false) {
+      throw new Error(`查询任务 ${taskId} 失败：HTTP ${g.status} ${String(g.text || '').slice(0, 200)}`);
+    }
+    task = g.json.task || g.json;
+    // GET /api/tasks/:id 返回 { ok, task, versions, artifacts, activeJobIds }：产物在顶层 artifacts，不在 task 里
+    const arts = (g.json && Array.isArray(g.json.artifacts) ? g.json.artifacts : ((task && task.artifacts) || []));
+    const art = arts.find((a) => a.method === 'standard') || arts[0];
+    if (art && ['failed', 'canceled', 'interrupted'].includes(art.status)) {
+      throw new Error(`任务 ${taskId} 产物失败：${JSON.stringify(art.error || art.status)}`);
+    }
+    if (art && art.status === 'done') {
+      if (art.method !== 'standard') throw new Error(`任务产物 method 应为 standard，实际 ${art.method}`);
+      const pages = Number(art.pages && art.pages.length || 0);
+      if (!(pages >= 2)) throw new Error(`按页面还原自动多页未生效：pages=${pages}（应 ≥ 2）——页签页应自动生成多页 Axure`);
+      const rpPath = resolve(OUT_DIR, String(art.relPath || ''));
+      if (!existsSync(rpPath)) throw new Error(`任务产物文件不存在：${rpPath}`);
+      const sz = statSync(rpPath).size;
+      if (!(sz > 1024)) throw new Error(`任务产物文件太小：${sz} B`);
+      const h = readFileSync(rpPath).subarray(0, 4).toString('hex');
+      if (h !== 'acef0900' && h !== 'acef0b00') throw new Error(`任务产物文件头不对：${h}`);
+      const rr = spawnSync(process.execPath, [realpathSync(RP_READ), realpathSync(rpPath), '--json'], {
+        cwd: SERVER_DIR, env: CHILD_ENV, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120000,
+      });
+      if (rr.error) throw new Error(`任务产物 rp-read 执行失败：${rr.error.message}`);
+      if (rr.status !== 0) throw new Error(`任务产物 rp-read 退出码 ${rr.status}：${String(rr.stderr || rr.stdout || '').slice(0, 300)}`);
+      let pr = null; try { pr = JSON.parse(rr.stdout); } catch { throw new Error('任务产物 rp-read 输出不是 JSON'); }
+      const c = pr.counts || {}, rec = pr.records || {};
+      if (rec.unparseable !== 0 || c.danglingRefs !== 0 || c.problems !== 0) {
+        throw new Error(`任务产物结构校验失败：unparseable=${rec.unparseable} danglingRefs=${c.danglingRefs} problems=${c.problems}`);
+      }
+      if (!(Number(c.pages) >= 2)) throw new Error(`任务产物 rp-read pages=${c.pages}（应 ≥ 2）`);
+      console.log(`[winsmoke] 新版任务 OK：按页面还原自动多页 pages=${pages}，rp-read pages=${c.pages}，widgets=${c.widgets}，${sz} B，${Date.now() - t0}ms`);
+      return;
+    }
+  }
+  throw new Error(`任务 ${taskId} 在 ${TASK_TIMEOUT_MS}ms 内未完成（最后状态：${task && task.artifacts && task.artifacts[0] ? task.artifacts[0].status : '未知'}）`);
 }
 
 // ================= 体检外壳链路（--checkup-shell） =================
