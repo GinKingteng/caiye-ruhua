@@ -127,6 +127,11 @@ jobs:
           node --test tests/ai-enhance.test.mjs
           if ($LASTEXITCODE -ne 0) { throw "ai-enhance 单测失败（退出码 $LASTEXITCODE）" }
 
+      - name: Windows 窗口外观单测
+        run: |
+          node --test tests/window-chrome.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "window-chrome 单测失败（退出码 $LASTEXITCODE）" }
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4

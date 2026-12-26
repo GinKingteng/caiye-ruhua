@@ -2081,16 +2081,17 @@ function rk(base) { return Math.max(2, Math.min(Math.round(TK().radius * 0.6), M
 function buildBaseCss(tk) {
   const t = tk || TK();
   const r = t.radius;
+  const navActiveFg = hexLum(t.primary || '#2563EB') > 0.55 ? '#0B1220' : '#FFFFFF';
   return [
     'html,body{margin:0;padding:0}',
     'body{width:1440px;min-height:900px;height:auto;overflow-x:hidden;overflow-y:visible;position:relative;background:' + t.bg + ';color:' + t.text + ';font-size:' + t.fontSize + 'px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}',
-    '.proto-page{position:absolute;left:0;top:0;width:1440px;height:900px;background:' + t.bg + '}',
-    '.proto-page.single{position:relative;height:auto}',
+    '.proto-page{position:absolute;left:0;top:44px;width:1440px;height:900px;background:' + t.bg + '}',
+    '.proto-page.single{position:relative;top:0;height:auto}',
     '.proto-page[hidden]{display:none}',
     '.proto-block{position:absolute;overflow:hidden;border-radius:' + r + 'px;background:' + t.surface + ';border:1px solid ' + t.line + '}',
-    '.proto-nav{position:absolute;left:0;top:0;width:1440px;height:44px;background:' + t.surface + ';border-bottom:1px solid ' + t.line + ';display:flex;align-items:center;gap:4px;padding:0 18px;z-index:90}',
+    '.proto-nav{position:relative;left:0;top:0;width:1440px;height:44px;box-sizing:border-box;background:' + t.surface + ';border-bottom:1px solid ' + t.line + ';display:flex;align-items:center;gap:4px;padding:0 18px;z-index:90}',
     '.proto-nav-btn{height:30px;padding:0 14px;border:0;border-radius:' + rk(8) + 'px;background:' + t.surface + ';color:' + t.muted + ';font-size:' + fsz(-1) + 'px;cursor:pointer;font-family:inherit}',
-    '.proto-nav-btn.active{background:' + t.primarySoft + ';color:' + t.primary + ';font-weight:600}',
+    '.proto-nav-btn.active{background:' + t.primary + ';color:' + navActiveFg + ';font-weight:600}',
   ].join('\n');
 }
 
@@ -2106,10 +2107,10 @@ function renderFallbackBlock(geo, err) {
     '<div>这个区块的规格不完整，已用占位块顶替，其余区块不受影响。</div>' +
     '<div style="color:#9AA3AD;margin-top:4px">' + escapeHtml(String((err && err.message) || err).slice(0, 100)) + '</div></div>';
 }
-function renderPageNav(spec) {
-  const t = TK();
+function renderPageNav(spec, tkOverride) {
+  const t = tkOverride || TK();
   return '<div class="proto-nav" style="background:' + t.surface + ';border-bottom:1px solid ' + t.line + '">' + spec.pages.map((p, i) =>
-    '<button type="button" class="proto-nav-btn' + (i === 0 ? ' active' : '') + '" data-proto-target="' + p.id + '" style="background:' + (i === 0 ? t.primarySoft : t.surface) + ';color:' + (i === 0 ? t.primary : t.muted) + ';font-size:' + fsz(-1) + 'px;border-radius:' + rk(8) + 'px">' + escapeHtml(p.title) + '</button>'
+    '<button type="button" class="proto-nav-btn' + (i === 0 ? ' active' : '') + '" data-proto-target="' + p.id + '">' + escapeHtml(p.title) + '</button>'
   ).join('') + '</div>';
 }
 // 页切换：类名 active 变化正是 import-html 识别「同构可点击视图」的信号，
@@ -2556,7 +2557,7 @@ function renderSpecHtml(spec) {
         : '';
       const modals = modalBlocks.map(b => '<div id="' + b.id + '-root" class="proto-block proto-modal" data-proto-block="' + b.id + '" data-proto-modal="' + b.id +
         '" data-proto-title="' + escapeHtml(b.title) + '" role="dialog" aria-modal="true" aria-label="' + escapeHtml(b.title) +
-        '" hidden style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900">' + renderInner(b.id, b.title) + '</div>');
+        '" style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:900;display:none">' + renderInner(b.id, b.title) + '</div>');
       if (modals.length) modalPages.push(modals.length);
       pagesHtml.push({ id: page.id, html: '<section class="proto-page' + (multi ? '' : ' single') + '"' + (pagesHtml.length === 0 ? '' : ' hidden') + ' data-proto-page="' + page.id + '" style="height:' + pageH + 'px">\n' + chunks.concat(floatingTriggers ? [floatingTriggers] : []).concat(modals).join('\n') + '\n</section>' });
     }
@@ -2574,7 +2575,7 @@ function renderSpecHtml(spec) {
       '</style>',
       '</head>',
       '<body>',
-      multi ? renderPageNav(spec) : '',
+      multi ? renderPageNav(spec, tk) : '',
       pagesHtml.map(p => p.html).join('\n'),
       cdnTags,
       scripts.length ? '<script>\n' + scripts.join('\n') + '\n</script>' : '',
@@ -2883,10 +2884,10 @@ function applySpecCopy(spec) {
 function renderModalScript() {
   return '(function(){\n' +
     '  var modals=document.querySelectorAll("[data-proto-modal]");\n' +
-    '  function hide(m){if(m){m.hidden=true;}}\n' +
+    '  function hide(m){if(m){m.style.display="none";}}\n' +
     '  function openTarget(id){\n' +
     '    var m=id?document.getElementById(id):null;\n' +
-    '    if(m&&m.getAttribute("data-proto-modal")!==null){m.hidden=false;return true;}\n' +
+    '    if(m&&m.getAttribute("data-proto-modal")!==null){m.style.display="flex";return true;}\n' +
     '    return false;\n' +
     '  }\n' +
     '  document.addEventListener("click",function(e){\n' +
@@ -2902,13 +2903,13 @@ function renderModalScript() {
     '      var ctl=trg.getAttribute("aria-controls")||trg.getAttribute("data-modal-open")||"";\n' +
     '      var ids=ctl.split(/\\s+/).filter(Boolean);\n' +
     '      for(var k=0;k<ids.length;k++){if(openTarget(ids[k]))return;}\n' +
-    '      if(modals.length===1){modals[0].hidden=false;return;}\n' +
+    '      if(modals.length===1){modals[0].style.display="flex";return;}\n' +
     '    }\n' +
     '    var btn=t.closest("button,a,[role=button]")||t;\n' +
     '    var s=(btn.textContent||"").trim();if(!s)return;\n' +
     '    for(var i=0;i<modals.length;i++){\n' +
     '      var ti=(modals[i].getAttribute("data-proto-title")||"").trim();\n' +
-    '      if(ti&&(s===ti||s.indexOf(ti)>=0||(s.length>=2&&ti.indexOf(s)>=0))){modals[i].hidden=false;return;}\n' +
+    '      if(ti&&(s===ti||s.indexOf(ti)>=0||(s.length>=2&&ti.indexOf(s)>=0))){modals[i].style.display="flex";return;}\n' +
     '    }\n' +
     '  });\n' +
     '})();';
@@ -3750,6 +3751,7 @@ function normalizePlan(raw, userPrompt) {
       usedBlocks.add(bid);
       blocks.push({
         id: bid, role, title: String(b.title || role).slice(0, 20),
+        trigger: role === 'modal' ? String(b.trigger || '').trim().slice(0, 40) : '',
         elements: (Array.isArray(b.elements) ? b.elements : []).map(x => String(x)).slice(0, 20),
         span: b.span === 'half' ? 'half' : ROLE_DEFAULTS[role].span,
         h: Math.max(60, Math.min(2400, num(b.h, ROLE_DEFAULTS[role].h))),
@@ -3966,6 +3968,7 @@ function buildBlockPrompt(plan, page, geo) {
   const b = geo.block;
   return [
     '【整体】' + plan.name + (plan.pages.length > 1 ? '（共 ' + plan.pages.length + ' 页）' : ''),
+    '【设计令牌（必须严格遵守：背景/卡片/文字/边框/主色必须用这些值，深色主题不要用白底卡片）】' + JSON.stringify(plan.design || { theme: plan.theme || 'light', primary: plan.primary || '#2563EB' }),
     '【当前页】' + page.title + (page.nav.length ? '｜页导航：' + page.nav.join(' / ') : ''),
     '【本块】' + b.title + '（role=' + b.role + '）',
     '【画布】' + geo.w + ' × ' + geo.h + ' px —— 根 div 的 width/height 必须写死这两个数',
@@ -3998,6 +4001,13 @@ async function genBlockFragment(cfg, plan, page, geo, meta) {
       continue;
     }
     const part = scopeFragment(got.html, b.id);
+    // 防模型把脚本残片漏在 HTML 里（例如 <script> 被截断只剩 JS 尾巴）：交给重试而不是带病组装
+    if (/<\/?script\b|<\/?style\b/i.test(part.html)) {
+      lastErr = '片段里有未清理的脚本/样式残片';
+      messages.push({ role: 'assistant', content: r.text.slice(0, 6000) });
+      messages.push({ role: 'user', content: '上次片段里夹了脚本残片（例如只有 JS 尾巴没有完整 <script>…</script>）。请重新只输出这一个区块的合法 HTML 片段：脚本必须完整包在 <script>…</script> 里，或只输出静态 HTML；不要出现裸 JS/裸 CSS。' });
+      continue;
+    }
     part.lines = got.lines;
     part.attempts = attempt + 1;
     return part;
@@ -4014,15 +4024,48 @@ function stripOuterDiv(html) {
   if (k >= 0) inner = inner.slice(0, k) + inner.slice(k + '</div>'.length);
   return { inner, style: sm ? sm[1] : '' };
 }
-function assemblePrototype(plan, pagesData) {
+function bindChunkModalTriggers(html, modalId, trigger) {
+  // 把页面上原文等于 trigger（或包含它）的第一个真实 button/a 接到弹窗：
+  // html-import 的弹窗识别读 aria-haspopup=dialog + aria-controls，预览端 renderModalScript 也认这组属性。
+  let bound = false;
+  const label = String(trigger || '').replace(/\s+/g, ' ').trim();
+  let out = String(html || '');
+  if (label) {
+    out = out.replace(/<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (m, tag, attrs, inner) => {
+      if (bound) return m;
+      if (/\baria-haspopup\s*=\s*["']?dialog/i.test(attrs)) return m;
+      const txt = inner.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!txt) return m;
+      if (txt === label || (label.length >= 2 && txt.includes(label))) {
+        bound = true;
+        return '<' + tag + attrs + ' aria-haspopup="dialog" aria-controls="' + modalId + '" data-modal-open="' + modalId + '">' + inner + '</' + tag + '>';
+      }
+      return m;
+    });
+  }
+  return { html: out, bound };
+}
+function markChunkModalCloseButtons(inner) {
+  return String(inner || '').replace(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi, (m, attrs, body) => {
+    const txt = body.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/^(取消|关闭|关闭弹窗|确定|确认|保存|完成|应用|提交|执行|执行调整|确认执行|开始调整|应用调整|生成|创建|新建订单)$/.test(txt) && !/\bdata-close\b/i.test(attrs)) {
+      return '<button' + attrs + ' data-close="1">' + body + '</button>';
+    }
+    return m;
+  });
+}
+function assemblePrototype(plan, pagesData, warnings = []) {
   const multi = plan.pages.length > 1;
   const scripts = [];
   const cdn = new Set();
   // 分块模式的区块 HTML 由模型写，但页面底色/导航样式仍由 design 令牌统一给，
   // 否则模型画深色卡片、页面底色还是浅色。
-  let css = buildBaseCss(tokensForPlan(plan));
+  const tk = tokensForPlan(plan);
+  let css = buildBaseCss(tk);
   const pageStr = pagesData.map((pd, pi) => {
-    const blocksHtml = pd.blocks.map(({ geo, part }) => {
+    const normalHtml = [];
+    const modals = [];
+    for (const { geo, part } of pd.blocks) {
       const b = geo.block;
       let inner = '', extra = '';
       if (part) {
@@ -4037,18 +4080,45 @@ function assemblePrototype(plan, pagesData) {
           '<div style="font-weight:600;color:#B42318;margin-bottom:4px">「' + escapeHtml(b.title) + '」没有生成出来</div>' +
           '<div>模型连续几次没有返回可用片段，已用占位块顶替，其余区块不受影响。</div></div>';
       }
-      return '<div id="' + b.id + '-root" class="proto-block" style="' + extra + 'position:absolute;left:' + geo.x + 'px;top:' + geo.y + 'px;width:' + geo.w + 'px;height:' + geo.h + 'px">' + inner + '</div>';
-    }).join('\n');
+      // 弹窗块不再当作页面内容块摆：组装成隐藏的居中模态层，稍后由触发按钮打开。
+      if (geo.overlay || b.role === 'modal') {
+        modals.push({ b, inner, extra, geo });
+        continue;
+      }
+      normalHtml.push('<div id="' + b.id + '-root" class="proto-block" style="' + extra + 'position:absolute;left:' + geo.x + 'px;top:' + geo.y + 'px;width:' + geo.w + 'px;height:' + geo.h + 'px">' + inner + '</div>');
+    }
+    let blocksHtml = normalHtml.join('\n');
+    const fallbackTriggers = [];
+    const modalHtml = [];
+    for (const m of modals) {
+      const modalId = m.b.id + '-root';
+      const title = escapeHtml(m.b.title || '弹窗');
+      const boundRes = bindChunkModalTriggers(blocksHtml, modalId, m.b.trigger);
+      blocksHtml = boundRes.html;
+      if (!boundRes.bound) {
+        const lbl = m.b.trigger || ('打开「' + (m.b.title || '弹窗') + '」');
+        warnings.push('弹窗「' + (m.b.title || '弹窗') + '」没有在页面里找到入口按钮「' + lbl + '」，已自动在右下角补一个触发入口');
+        fallbackTriggers.push('<button type="button" class="proto-modal-trigger" aria-haspopup="dialog" aria-controls="' + modalId + '" data-modal-open="' + modalId + '" style="position:fixed;right:24px;bottom:60px;z-index:950;padding:9px 16px;border-radius:8px;border:1px solid ' + tk.primary + ';background:' + tk.primary + ';color:' + contrastText(tk.primary) + ';font-size:13px;font-weight:600;cursor:pointer">' + escapeHtml(lbl) + '</button>');
+      }
+      modalHtml.push(
+        '<div id="' + modalId + '" class="proto-modal" data-proto-modal data-proto-title="' + title + '" role="dialog" aria-modal="true" aria-label="' + title + '" style="position:fixed;inset:0;z-index:900;background:rgba(15,23,42,0.45);display:none;align-items:center;justify-content:center;padding:24px;box-sizing:border-box">' +
+          '<div class="proto-modal-card" data-close-backdrop="1" style="' + m.extra + 'position:relative;width:640px;max-width:100%;height:' + m.geo.h + 'px;max-height:calc(100vh - 48px);overflow:auto;background:' + tk.surface + ';border-radius:' + (Number(tk.radius) || 12) + 'px;box-shadow:0 20px 50px rgba(15,23,42,0.28);box-sizing:border-box">' +
+            markChunkModalCloseButtons(m.inner) +
+          '</div>' +
+        '</div>'
+      );
+    }
+    if (modals.length) scripts.push(renderModalScript());
     // 页面高度随区块最大底边延展：AI 规划不再强制拆页后，超过 900 的内容必须让页面容器真实变高，
     // 否则绝对定位区块超出 body 高度、浏览器滚动不到底，后续导入还会按 900 截断。
-    const pageH = Math.max(900, ...pd.blocks.map(({ geo }) => geo.y + geo.h + 24));
-    return '<section class="proto-page" style="height:' + pageH + 'px"' + (pi === 0 ? '' : ' hidden') + ' data-proto-page="' + pd.page.id + '">\n' + blocksHtml + '\n</section>';
+    const pageH = Math.max(900, ...pd.blocks.filter(({ geo }) => !(geo.overlay || geo.block.role === 'modal')).map(({ geo }) => geo.y + geo.h + 24));
+    return '<section class="proto-page" style="height:' + pageH + 'px"' + (pi === 0 ? '' : ' hidden') + ' data-proto-page="' + pd.page.id + '">\n' + blocksHtml + '\n' + fallbackTriggers.join('\n') + (modals.length ? '\n' + modalHtml.join('\n') : '') + '\n</section>';
   }).join('\n');
   if (multi) scripts.push(renderPageSwitchScript());
   return [
     '<!doctype html>', '<html lang="zh-CN">', '<head>', '<meta charset="utf-8">',
     '<title>' + escapeHtml(plan.name) + '</title>', '<style>', css, '</style>', '</head>', '<body>',
-    multi ? renderPageNav(plan) : '', pageStr,
+    multi ? renderPageNav(plan, tk) : '', pageStr,
     [...cdn].map(u => '<script src="' + u + '"></script>').join('\n'),
     scripts.length ? '<script>\n' + scripts.join('\n') + '\n</script>' : '',
     '</body>', '</html>',
@@ -4094,6 +4164,11 @@ async function generateHtmlChunked(cfg, userPrompt, hooks = {}) {
     const planText = req ? userPrompt + '\n\n' + reqBriefText(req) : userPrompt;
     plan = normalizePlan(await askModelJson(cfg, CHUNK_PLAN_MD(), planText, { maxTokens: 4096, temperature: 0.2, label: 'plan', jobId }), userPrompt);
   }
+  // 规划只出页面/区块时，把用户描述里的风格意图带进设计令牌：深色/科技风页面不能被配成浅色外框
+  try {
+    if (!plan || typeof plan !== 'object') plan = {};
+    if (!plan.design || !plan.design.styleRequest) plan.design = Object.assign({}, plan.design || {}, { styleRequest: String(userPrompt || '').slice(0, 260) });
+  } catch (e) {}
   if (hooks.designOverrides && typeof hooks.designOverrides === 'object') {
     const ov = hooks.designOverrides;
     plan = normalizePlan({ ...plan, design: { ...(plan.design || {}), ...(ov.designTokens || {}), ...(ov.layout || {}) } }, userPrompt);
@@ -4113,11 +4188,16 @@ async function generateHtmlChunked(cfg, userPrompt, hooks = {}) {
   const conc = Math.max(1, Math.min(4, num(cfg.aiChunkConcurrency, 3)));
   const maxLines = Math.max(120, Math.min(2000, num(cfg.aiBlockMaxLines, 600)));
   const planTk = tokensForPlan(plan);
-  const totalBlocks = plan.pages.reduce((a, p) => a + layoutPage({ ...p, blocks: p.blocks }, multi, planTk).length, 0);
+  const chunkGeos = p => layoutPage({ ...p, blocks: p.blocks }, multi, planTk).map(g =>
+    g.block && g.block.role === 'modal'
+      ? { ...g, w: 640, h: Math.max(320, Math.min(1000, g.block.h || ROLE_DEFAULTS.modal.h)) }
+      : g
+  );
+  const totalBlocks = plan.pages.reduce((a, p) => a + chunkGeos(p).length, 0);
   let done = 0;
   const pagesData = [];
   for (const page of plan.pages) {
-    const geos = layoutPage({ ...page, blocks: page.blocks }, multi, planTk);
+    const geos = chunkGeos(page);
     const items = geos.map((g, i) => ({ geo: g, no: i + 1 }));
     const results = await runPool(items, conc, async it => {
       done++;
@@ -4145,7 +4225,7 @@ async function generateHtmlChunked(cfg, userPrompt, hooks = {}) {
 
   /* 4. 组装 */
   prog(4, '组装整页 HTML');
-  const html = assemblePrototype(plan, pagesData);
+  const html = assemblePrototype(plan, pagesData, warnings);
   const htmlPath = join(dir, '3-assemble.html');
   writeFileSync(htmlPath, html, 'utf8');
   // OUT 根也放一份，前端「原网页」与历史记录按 basename 找文件（只写子目录会 404）
@@ -4186,6 +4266,21 @@ async function generateHtmlChunked(cfg, userPrompt, hooks = {}) {
 }
 
 /* ---------- 生成入口：规格 → 分块 → 单次，逐级回退 ---------- */
+// 「用户想要的东西优先」：需求里出现多页/弹窗/丰富交互/明显视觉风格/图表/看板时，
+// 先用自由 HTML 的分块模式（每块自己写 HTML/CSS/脚本，最接近真实网页），规格渲染只做兜底；
+// 简单列表页仍走更稳的规格模式。分块失败会自动回退规格 → 单次，不会把半成品当结果。
+function preferRichDraft(userPrompt, req) {
+  const s = String(userPrompt || '');
+  if (req) {
+    if (req.pageCount && num(req.pageCount.min, 1) > 1) return true;
+    const items = Array.isArray(req.items) ? req.items : [];
+    if (items.some(it => it && (it.kind === 'interaction' || it.kind === 'style'))) return true;
+    if (items.some(it => it && it.check && it.check.type === 'count' && ['modalCount', 'chartCount', 'tabsCount', 'metricsCount'].includes(it.check.metric) && num(it.check.min, 0) > 0)) return true;
+  }
+  if (/(多页|多个页面|页面.{0,10}切换|切换.{0,8}页面|弹窗|弹框|模态|对话框|标签页|页签|折叠|展开|收起|抽屉|滑块|拖拽|图表|可视化|大屏|仪表盘|看板|拓扑|趋势图|柱状图|折线图|饼图|箱线图|暗黑|深色|浅色|科技风|设计感|参考图|设计规范|卡片|树形|筛选|下拉|勾选|日历|曲线|时间轴|步骤条|左右分栏|三栏|顶部导航|左侧菜单|配色|风格)/.test(s)) return true;
+  if (s.length >= 160 && /(页面|后台|系统|面板|平台|工作台)/.test(s)) return true;
+  return false;
+}
 async function generateHtml(cfg, userPrompt, hooks = {}) {
   // 需求优先：先抽一份清单，三个模式共用同一个 jobId 和同一份清单，回退也不丢。
   if (!hooks.jobId) hooks = { ...hooks, jobId: randomUUID().slice(0, 8) };
@@ -4205,6 +4300,18 @@ async function generateHtml(cfg, userPrompt, hooks = {}) {
     : cfg.aiSpecMode === false ? 'chunked'
     : String(cfg.aiMode || 'spec');
   const tried = [];
+  // auto：复杂、重交互、视觉要求高的需求优先生成自由 HTML（分块），失败再回退规格/单次。
+  if (mode === 'auto' && preferRichDraft(userPrompt, hooks.req)) {
+    try {
+      const r = await generateHtmlChunked(cfg, userPrompt, hooks);
+      r.tried = ['按需求复杂度优先走自由 HTML 分块生成'];
+      return r;
+    } catch (e) {
+      if (e && e.canceled) throw e;
+      tried.push('自由 HTML 分块生成：' + ((e && e.message) || e));
+      console.error('[ai] 自由分块生成失败，回退规格渲染：', (e && e.message) || e);
+    }
+  }
   if (mode === 'spec' || mode === 'auto') {
     try {
       return await generateBySpec(cfg, userPrompt, hooks);

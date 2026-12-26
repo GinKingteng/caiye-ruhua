@@ -9,12 +9,18 @@
 // 页面本身（Resources/server/public）不改一行，mac 与 Windows 共用同一份前端。
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, shell } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createCheckupShell } = require('./shell-checkup.js');
+const {
+  normalizeTone,
+  titleBarOverlayForTone,
+  windowChromeOptions,
+  shouldInstallAppMenu,
+} = require('./window-chrome.js');
 
 const PORT = Number(process.env.PORT || 7788);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -268,21 +274,40 @@ async function waitReadyUntilReady() {
 }
 
 // ---------- 窗口 ----------
+let windowTone = nativeTheme && nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+
 function splashHtml() {
+  const dark = windowTone === 'dark';
+  const bg = windowChromeOptions(process.platform, windowTone).backgroundColor || (dark ? '#16181C' : '#f7f8f6');
+  const fg = dark ? '#E7EAEE' : '#1f2328';
+  const dot = dark ? '#7B838F' : '#8a929b';
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
     html,body{height:100%;margin:0}
     body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
-      font-family:"Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;background:#f7f8f6;color:#1f2328;
+      font-family:"Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;background:${bg};color:${fg};
       -webkit-user-select:none}
     .t{font-size:19px;font-weight:600;letter-spacing:.08em}
     .dots{display:flex;gap:7px}
-    .dots i{width:7px;height:7px;border-radius:50%;background:#8a929b;animation:b 1.1s infinite ease-in-out}
+    .dots i{width:7px;height:7px;border-radius:50%;background:${dot};animation:b 1.1s infinite ease-in-out}
     .dots i:nth-child(2){animation-delay:.16s}.dots i:nth-child(3){animation-delay:.32s}
     @keyframes b{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-4px)}}
   </style></head><body><div class="t">${appTitle()}</div><div class="dots"><i></i><i></i><i></i></div></body></html>`;
 }
 
+// Windows 自绘顶栏后原生菜单被移除，编辑快捷键要在主进程补齐；
+// Ctrl+R / Ctrl+0 也由这里负责，保证 Windows 上的行为不因去菜单而退化。
+function applyWindowChrome(tone) {
+  windowTone = normalizeTone(tone);
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  try { win.setTitleBarOverlay(titleBarOverlayForTone(windowTone)); } catch (_) {}
+  try {
+    const opts = windowChromeOptions('win32', windowTone);
+    if (opts.backgroundColor) win.setBackgroundColor(opts.backgroundColor);
+  } catch (_) {}
+}
+
 function createWindow() {
+  const chrome = windowChromeOptions(process.platform, windowTone);
   win = new BrowserWindow({
     width: 1440,
     height: 940,
@@ -293,6 +318,7 @@ function createWindow() {
     show: false,
     autoHideMenuBar: false,
     icon: path.join(__dirname, 'assets', 'icon.ico'),
+    ...chrome,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -313,8 +339,21 @@ function createWindow() {
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     const mod = process.platform === 'darwin' ? input.meta : input.control;
-    if (mod && (input.key === 'r' || input.key === 'R')) { win.webContents.reloadIgnoringCache(); e.preventDefault(); }
-    if (mod && (input.key === '0')) { win.webContents.setZoomFactor(1); e.preventDefault(); }
+    if (!mod || input.alt) return;
+    const key = String(input.key || '').toLowerCase();
+    // Windows 无应用菜单时，Chromium 不会替页面处理这些编辑快捷键。
+    if (process.platform !== 'darwin') {
+      if (input.shift && key === 'z') { win.webContents.redo(); e.preventDefault(); return; }
+      if (input.shift) return;
+      if (key === 'c') { win.webContents.copy(); e.preventDefault(); return; }
+      if (key === 'v') { win.webContents.paste(); e.preventDefault(); return; }
+      if (key === 'x') { win.webContents.cut(); e.preventDefault(); return; }
+      if (key === 'a') { win.webContents.selectAll(); e.preventDefault(); return; }
+      if (key === 'z') { win.webContents.undo(); e.preventDefault(); return; }
+      if (key === 'y') { win.webContents.redo(); e.preventDefault(); return; }
+    }
+    if (key === 'r') { win.webContents.reloadIgnoringCache(); e.preventDefault(); }
+    if (key === '0') { win.webContents.setZoomFactor(1); e.preventDefault(); }
   });
 
   win.webContents.on('did-finish-load', async () => {
@@ -430,6 +469,12 @@ async function runSelftest() {
 }
 
 function buildMenu() {
+  if (!shouldInstallAppMenu(process.platform)) {
+    // Windows：不创建任何原生菜单（编辑 / 视图 / 窗口全部移除），
+    // 顶栏交给渲染层，窗口控制按钮由 titleBarOverlay 叠在右上角。
+    Menu.setApplicationMenu(null);
+    return;
+  }
   const isMac = process.platform === 'darwin';
   const template = [];
   if (isMac) template.push({ role: 'appMenu' });
@@ -465,6 +510,10 @@ ipcMain.on('shell:lang-changed', (_e, v) => {
     buildMenu();
     if (win) win.setTitle(appTitle());
   }
+});
+
+ipcMain.on('shell:theme-changed', (_e, tone) => {
+  applyWindowChrome(tone);
 });
 
 ipcMain.on('shell:task-state', (_e, payload) => {

@@ -3,6 +3,7 @@
 //   window.webkit.messageHandlers.pickDir.postMessage('')      → 弹目录选择器
 //   window.webkit.messageHandlers.taskState.postMessage({running:n}) → 告诉外壳还有几个任务在转
 //   window.webkit.messageHandlers.langChanged.postMessage('en-US'|'zh-CN') → 界面语言变化时同步原生菜单
+//   window.webkit.messageHandlers.themeChanged.postMessage('dark'|'light') → 同步 Windows 顶栏配色
 'use strict';
 
 const { ipcRenderer } = require('electron');
@@ -13,6 +14,9 @@ const handlers = {
   },
   langChanged: {
     postMessage: (payload) => ipcRenderer.send('shell:lang-changed', String(payload || '')),
+  },
+  themeChanged: {
+    postMessage: (payload) => ipcRenderer.send('shell:theme-changed', payload === 'dark' ? 'dark' : 'light'),
   },
   taskState: {
     postMessage: (payload) => {
@@ -36,6 +40,14 @@ function install() {
   Object.assign(window.webkit.messageHandlers, handlers);
 }
 
+// 在首屏绘制前打上 Windows 标记：顶栏给原生窗口按钮留出右侧安全区，
+// 字体与滚动条也换成 Windows 上更干净的样式。
+function markPlatform() {
+  try {
+    if (process.platform === 'win32') document.documentElement.classList.add('is-win');
+  } catch (_) {}
+}
+
 try {
   install();
 } catch (_) {
@@ -49,3 +61,5 @@ try {
     // 到这里就没招了，页面会因为拿不到 messageHandlers 自行降级
   }
 }
+markPlatform();
+try { window.addEventListener('DOMContentLoaded', markPlatform, { once: true }); } catch (_) {}

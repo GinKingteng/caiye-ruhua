@@ -318,6 +318,13 @@ function applyTheme(pref) {
   try { localStorage.setItem('cyrh.theme', pref); } catch (e) {}
   const b = $('#btnTheme');
   if (b) b.title = dark ? '现在是深色，点一下换浅色' : '现在是浅色，点一下换深色';
+  // Windows 外壳把原生窗口按钮叠在应用顶栏上，标题栏配色要跟着页面主题走。
+  try {
+    const nh = window.webkit && window.webkit.messageHandlers;
+    if (nh && nh.themeChanged && typeof nh.themeChanged.postMessage === 'function') {
+      nh.themeChanged.postMessage(dark ? 'dark' : 'light');
+    }
+  } catch (e) {}
 }
 function toggleTheme() {
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';

@@ -648,11 +648,15 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
     for _idx, _ch in enumerate(flat):
         _fill = str(_ch.get("fill") or "")
         _is_text = bool(_ch.get("text")) or _ch.get("kind") in ("text", "para")
-        _opaque = (not _is_text) and _fill and not _fill.endswith("00") and _fill.upper() not in ("#FFFFFF00", "TRANSPARENT", "NONE")
+        _init_hidden = bool(_ch.get("_explicitHidden") or _ch.get("_whenHiddenPreview") or _ch.get("visible") is False)
+        _opaque = (not _is_text) and (not _init_hidden) and _fill and not _fill.endswith("00") and _fill.upper() not in ("#FFFFFF00", "TRANSPARENT", "NONE")
         _opaque_later.append((_idx, _ch, _opaque))
     _occluded = []
     for _idx, _ch, _ in _opaque_later:
         if not (bool(_ch.get("text")) or _ch.get("kind") in ("text", "para")):
+            continue
+        # 初始隐藏的控件（弹窗/收起面板）在首屏不可见，不能算成遮挡其他文字，也本身不会被遮挡
+        if _ch.get("_explicitHidden") or _ch.get("_whenHiddenPreview") or _ch.get("visible") is False:
             continue
         try:
             _font, _tx, _ty, _ink = text_ink_geometry(dict(_ch))

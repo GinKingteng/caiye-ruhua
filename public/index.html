@@ -771,6 +771,17 @@ body.set-open #body{padding:0}
 </style>
 <link rel="stylesheet" href="/static/scene.css?v=20261225d">
 <link rel="stylesheet" href="/static/m0.css?v=20261225k">
+<style id="win-chrome">
+/* Windows 桌面外壳：原生最小化/最大化/关闭按钮叠在应用顶栏右侧，不再显示菜单栏 */
+html.is-win header{padding-right:152px;background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none;border-bottom-color:var(--line)}
+html.is-win body{font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+html.is-win button,html.is-win input,html.is-win select,html.is-win textarea{font-family:inherit}
+html.is-win ::-webkit-scrollbar{width:10px;height:10px}
+html.is-win ::-webkit-scrollbar-track{background:transparent}
+html.is-win ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--muted) 42%,transparent);border-radius:999px;border:2px solid transparent;background-clip:content-box}
+html.is-win ::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--muted) 62%,transparent);background-clip:content-box}
+html.is-win ::-webkit-scrollbar-corner{background:transparent}
+</style>
 </head>
 <body>
 
@@ -1141,7 +1152,7 @@ body.set-open #body{padding:0}
 
 <div id="newTabs" hidden></div>
 <script>window.__M0_SHELL__ = true;</script>
-<script src="/static/app.js?v=20261221b"></script>
+<script src="/static/app.js?v=20261226a"></script>
 <script src="/static/checkup-zip.js"></script>
 <script src="/static/checkup.js?v=20261219d"></script>
 <script src="/static/scene.js?v=20261225m"></script>

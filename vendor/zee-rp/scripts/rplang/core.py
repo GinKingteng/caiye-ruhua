@@ -661,7 +661,7 @@ ACTION_PROPS = {
     "send-to-back": {"target"},
     "set-image": {"target", "image", "mouseover", "mousedown", "selected", "disabled"},
     "close-current": set(),
-    "show": {"target", "duration"}, "hide": {"target", "duration"}, "toggle": {"target", "duration"},
+    "show": {"target", "duration", "showType"}, "hide": {"target", "duration"}, "toggle": {"target", "duration", "showType"},
     "enable": {"target"}, "disable": {"target"}, "focus": {"target"},
     "link": {"page"}, "open-link": {"url", "window"}, "wait": {"ms"},
     "raise-event": {"target", "event"}, "scroll-to": {"target", "direction", "duration", "easing"},

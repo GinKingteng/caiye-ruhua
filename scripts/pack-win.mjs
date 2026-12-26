@@ -168,7 +168,7 @@ function verifyAsarFile(asarPath) {
     return false;
   }
   const names = new Set(entries.map((e) => String(e).replace(/\\/g, '/').replace(/^\/+/, '')));
-  const need = ['shell-checkup.js', 'main.js', 'preload.js', 'package.json'];
+  const need = ['window-chrome.js', 'shell-checkup.js', 'main.js', 'preload.js', 'package.json'];
   let ok = true;
   for (const n of need) {
     if (!names.has(n)) {

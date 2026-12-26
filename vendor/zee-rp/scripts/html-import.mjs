@@ -270,6 +270,9 @@ async function probeDynamicOverlays() {
       let score = 0;
       if (OPEN_RE.test(label)) score += 3;
       if (OPEN_WEAK.test(label)) score += 1;
+      // AI 生成的弹窗按钮文案常常是业务动作（如「执行调整」「提交订单」），不会含 open/打开。
+      // 只要按钮显式声明了弹窗语义，就必须作为探针候选，否则这类弹窗只能退回多控件平铺显隐。
+      if (el.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]')) score += 4;
       // 内联 onclick 直接显示隐藏容器（文字没线索，如「内联 onclick」）：看它引用的元素开局时是否不可见
       const oc = String((el.getAttribute && el.getAttribute('onclick')) || '');
       if (!score && oc) {
@@ -351,7 +354,10 @@ async function probeDynamicOverlays() {
     // ── 2c. aria-expanded 手风琴 / 折叠面板：记录 toggle 交互并恢复原状态 ──
     if (!out.dirty) {
       const toggles = Array.from(document.querySelectorAll('button,[role="button"],[aria-expanded],[aria-controls]'))
-        .filter(el => vis(el) && !el.closest('[class*="modal"],[class*="dialog"],[class*="drawer"]'));
+        .filter(el => vis(el) && !el.closest('[class*="modal"],[class*="dialog"],[class*="drawer"]'))
+        // aria-haspopup="dialog"/data-modal-open 的按钮即便带了 aria-controls，语义也是「打开弹窗」，不是手风琴折叠；
+        // 误当 toggle 会再点一次尝试还原，而弹窗按钮不会二次点击关闭，最终把探针状态弄脏、丢掉整次浮层采集。
+        .filter(el => !(el.matches && el.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]')));
       const seenT = new Set();
       for (const tel of toggles.slice(0, 12)) {
         if (out.dirty) break;
@@ -4133,6 +4139,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       report.items.push({ kind: 'probe-panel', status: 'folded', panel: panelId, name: panelName, state: 's1', nodes: nodeSet.size, targets: domList.slice() });
     }
   }
+  // 折叠后的模态面板集合：modal / modal-close 的目标 DOM 若折进了面板，该面板应走 lightbox 模态显示。
+  // 必须在下面的交互转换循环之前算好（probe-show 的 addShow 会用到）。
+  const modalPanelIds = new Set();
+  for (const ix of interactions) {
+    if (ix.kind !== 'modal' && ix.kind !== 'modal-close') continue;
+    for (const id of ix.targetIds || []) {
+      const pid = overlayPanelOfDom.get(String(id));
+      if (pid) modalPanelIds.add(pid);
+    }
+  }
   for (const ix of interactions) {
     report.detected++;
     const trigger = nodeOf(ix.triggerId);
@@ -4185,8 +4201,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       // 不能再逐个 show 面板状态里的元件（它们在嵌套作用域里，页面层引用会 E_REFERENCE），只显示面板本身。
       const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
         ? foldedNodePanel.get(targets[0].id).panelId : null;
-      if (foldPanel) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel });
-      else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id });
+      if (foldPanel) {
+        // 目标已折成动态面板：一次 show 整个面板，并用 Axure 的 lightbox 显示方式 = 原生模态弹窗
+        //（居中文档、自动遮罩、点击蒙层外可选关闭由 Axure 运行时处理；不再逐个显隐弹窗内部控件）。
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel, showType: 'lightbox', duration: 0 });
+      } else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
       const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
@@ -4204,7 +4223,14 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         && host.on[ev].some(a => a && a.type === type && a.target === id);
       // duration: 0（瞬间显隐）——原页面的 class 切换没有逐块淡入动画，且浮层内容动辄几百个元件，
       // 默认 250ms 淡入会被 Axure 逐条等待，弹窗会分几十秒才完全出现。
-      const addShow = (host, tid) => { if (!hasAction(host, 'show', tid)) push(host, ev, { type: 'show', target: tid, duration: 0 }); };
+      const addShow = (host, tid) => {
+        const existing = Array.isArray(host.on && host.on[ev]) ? host.on[ev].find(a => a && a.type === 'show' && a.target === tid) : null;
+        const isModalPanel = modalPanelIds.has(tid);
+        if (existing) { if (isModalPanel && !existing.showType) existing.showType = 'lightbox'; return; }
+        const act = { type: 'show', target: tid, duration: 0 };
+        if (isModalPanel) { act.showType = 'lightbox'; act.duration = 0; }
+        push(host, ev, act);
+      };
       const addHide = (host, tid) => { if (!hasAction(host, 'hide', tid)) push(host, ev, { type: 'hide', target: tid, duration: 0 }); };
       // 目标若是探针浮层根且已折进动态面板 → 直接显隐面板；否则仍按原子树平铺显隐
       const eachTarget = (id, fn) => {
