@@ -54,5 +54,5 @@ test('前端主题切换通过预加载桥通知主进程，且 Windows 标记�
   assert.match(pre, /ipcRenderer\.send\('shell:theme-changed'/);
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /html\.is-win header\{padding-right:152px;background:var\(--card\)/);
-  assert.match(html, /app\.js\?v=20261226a/);
+  assert.match(html, /app\.js\?v=[a-z0-9]+/);
 });
