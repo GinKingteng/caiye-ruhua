@@ -1177,6 +1177,17 @@ async function openTask(id, opts = {}) {
     const v = curView();
     S.rst = setViewContext(S.rst, { view: v.view, full: false, ab: !!v.ab, rightAvailable: !!curArtifact() && v.view !== 'shot', link: S.rst.link });
     renderChrome(); renderTaskList(); renderResult();
+    // 按操作还原的“仅扫描”任务（还没有任何原生 Axure 产物）打开后自动回到画面选择；
+    // 否则重启应用后只剩一个空结果页，看起来像转换卡住了。
+    try {
+      const tAuto = curTask(), vAuto = curVersion();
+      const artsAuto = (S.cur.artifacts || []).filter((a) => !isRuntimeArt(a) && !['retired', 'superseded'].includes(a.status));
+      const srcOk = !!(vAuto && vAuto.source && !vAuto.source.sourceMissing);
+      if (tAuto && isSceneSnapTask(tAuto) && !isLegacyTask(tAuto) && !artsAuto.length && srcOk
+        && !S.sceneOp && !sceneHasSession(tAuto.id) && !(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy())) {
+        reopenScene();
+      }
+    } catch (e) {}
   } catch (e) {
     if (my !== S.curToken) return;
     S.curLoading = false;
