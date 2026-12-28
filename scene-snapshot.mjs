@@ -13,7 +13,7 @@ import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
 export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
-const SNAPSHOT_SCAN_VERSION = 2; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
+const SNAPSHOT_SCAN_VERSION = 3; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
 // 「按操作还原」二级发现：只点开大概率只是展开界面、不会写数据/触发下载的入口。
 const NESTED_SAFE_RE = /(设置|配置|筛选|高级|更多|帮助|说明|关于|历史|详情|查看|展开|收起|新建|新增|添加|编辑|用户|账户|工作台|菜单|我的|通知|消息|预览|选择)/;
 const NESTED_SKIP_RE = /(删除|清空|重置|退出|注销|关闭|取消|返回|提交|保存|确定|确认|执行|重启|卸载|下载|上传|导入|导出|购买|支付|发布|应用|开始|停止|登录|注册|发送|分享)/;
@@ -32,6 +32,37 @@ function inPageDomSig() {
   } catch (e) {
     return '';
   }
+}
+
+// 注入页面执行：滚动预热。很多网页的内容、图片、按钮只有滚到附近才渲染，
+// 按操作还原如果只读首屏就会漏掉它们。逐屏滚到底再回到原来的位置（不改变用户/回放看到的滚动位置）。
+function inPageWarmScroll() {
+  return (async () => {
+    try {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const doc = document.documentElement, body = document.body;
+      const h = () => Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight || 900);
+      const top0 = Math.max(0, window.scrollY || 0);
+      const maxH = 14000;
+      const end = Date.now() + 2600;
+      let y = 0, steps = 0;
+      window.scrollTo(0, 0);
+      await sleep(50);
+      while (steps < 40 && Date.now() < end) {
+        const H = Math.min(maxH, h());
+        if (y >= H - 2) break;
+        y = Math.min(H, y + Math.max(240, Math.floor((window.innerHeight || 900) * 0.85)));
+        window.scrollTo(0, y);
+        steps++;
+        await sleep(70);
+        // 到底后稍等，给 IntersectionObserver 回调与懒加载图片一点时间
+        if (y >= Math.min(maxH, h()) - 2) await sleep(160);
+      }
+      window.scrollTo(0, top0);
+      await sleep(60);
+      return { steps, height: h() };
+    } catch (e) { return { steps: 0, error: String((e && e.message) || e) }; }
+  })();
 }
 
 function decodeHtmlBytes(raw) {
@@ -446,6 +477,10 @@ export function mountScene(ctx) {
   async function ensureBrowser() {
     return await launchChrome({ headless: true, width: 1440, height: 900, dpr: 1 });
   }
+  // 扫码/采集前先把长页滚一遍，把懒加载出来的内容与操作唤出来
+  async function warmupPage(page) {
+    try { await page.evaluate(`(${inPageWarmScroll.toString()})()`); } catch (e) {}
+  }
 
   // ---- 扫描：打开上传的 HTML，收集可点击且可描述（文字短）的控件 ----
   async function scanHtml(workId, dir, title0, jobId) {
@@ -476,6 +511,8 @@ export function mountScene(ctx) {
       await page.navigate(url, 30000);
       await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
       await sleep(380);
+      await warmupPage(page);
+      await sleep(120);
       const base = await page.evaluate(`(${inPageCollect.toString()})()`);
       if (!base || !Array.isArray(base.items)) throw new Error('页面没有返回可识别的结构');
       const tabs = base.items.filter(it => it.kind === 'tab');
@@ -488,6 +525,8 @@ export function mountScene(ctx) {
           const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(t.path)},${JSON.stringify(t.label)})`);
           if (r && r.ok) {
             await sleep(240);
+            await warmupPage(page);
+            await sleep(100);
             const res = await page.evaluate(`(${inPageCollect.toString()})()`);
             for (const it of (res.items || [])) {
               if (it.kind === 'tab') continue;
@@ -508,10 +547,13 @@ export function mountScene(ctx) {
             await page.navigate(url, 30000);
             await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
             await sleep(360);
+            await warmupPage(page);
             try { await page.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*'] }); } catch (e) {}
             const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(a.path)},${JSON.stringify(a.label)})`);
             if (r && r.ok) {
               await sleep(260);
+              await warmupPage(page);
+              await sleep(100);
               const res = await page.evaluate(`(${inPageCollect.toString()})()`);
               for (const it of (res.items || [])) {
                 if (it.kind === 'tab') continue;
@@ -581,6 +623,8 @@ export function mountScene(ctx) {
           await page.navigate(url, 30000);
           await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
           await sleep(420);
+          await warmupPage(page);
+          await sleep(100);
           for (const st of states[i].steps) {
             check();
             const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
@@ -588,6 +632,8 @@ export function mountScene(ctx) {
             await sleep(220);
           }
           await sleep(260);
+          await warmupPage(page);
+          await sleep(100);
           const curSteps = states[i].steps.map(x => x.label);
           const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps })})`);
           const snapPath = join(dir, `snap-${states[i].key}.html`);
@@ -975,6 +1021,7 @@ export function mountScene(ctx) {
           await page.navigate(url, 30000);
           await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
           await sleep(400);
+          await warmupPage(page);
           const shot = await page.screenshot({ format: 'jpeg' });
           const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
           if (buf.length) writeFileSync(baseFile, buf);
@@ -994,6 +1041,7 @@ export function mountScene(ctx) {
             await page.navigate(url, 30000);
             await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
             await sleep(360);
+            await warmupPage(page);
             const beforeSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
             for (const st of (c.steps || [])) {
               const rr = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
@@ -1001,6 +1049,8 @@ export function mountScene(ctx) {
               await sleep(200);
             }
             await sleep(260);
+            await warmupPage(page);
+            await sleep(80);
             const afterSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
             const shot = await page.screenshot({ format: 'jpeg' });
             const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
