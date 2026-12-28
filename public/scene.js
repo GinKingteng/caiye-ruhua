@@ -95,7 +95,14 @@
       <div class="sc-outputs" data-r="outputs"></div>
       <div class="sc-note" data-r="outNote">说明：生成的是可编辑的 Axure 原型，多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页；原网页里的实时计算、拖拽等动态逻辑不在其中。</div>
     </section>
-  </div></div>`;
+  </div></div>
+  <div class="sc-lightbox" data-r="lightbox" hidden role="dialog" aria-modal="true" aria-label="操作后画面预览">
+    <div class="sc-lightbox-box" role="document">
+      <div class="sc-lightbox-hd"><b data-r="lbTitle">画面预览</b><button type="button" class="sc-lb-close" data-r="lbClose">关闭</button></div>
+      <div class="sc-lightbox-body"><img data-r="lbImg" alt="操作后的画面预览" hidden><div class="sc-lightbox-msg" data-r="lbMsg" hidden>正在生成预览…</div></div>
+      <div class="sc-lightbox-ft"><span data-r="lbSub"></span><span>点击空白处或按 Esc 关闭</span></div>
+    </div>
+  </div>`;
 
   function createApp() {
     const host = document.getElementById('sceneView');
@@ -104,7 +111,14 @@
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null };
+    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null, lightboxId: null, lightboxPrevFocus: null };
+    const lbEl = r('lightbox');
+    if (lbEl) {
+      lbEl.addEventListener('click', (e) => { if (e.target === lbEl) closeLightbox(); });
+      lbEl.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLightbox(); } });
+    }
+    const lbClose = r('lbClose');
+    if (lbClose) lbClose.addEventListener('click', (e) => { e.preventDefault(); closeLightbox(); });
     const orderLayouts = () => ['collection', 'flat'].filter(x => st.layouts.has(x));
 
     function setBanner(msg, kind) {
@@ -126,9 +140,9 @@
     function paintThumb(el, id) {
       if (!el) return;
       const p = st.previews.get(id);
-      if (!p) { el.innerHTML = '<span class="sc-thumb-msg">预览生成中</span>'; el.title = ''; return; }
+      if (!p) { el.innerHTML = '<span class="sc-thumb-msg">预览生成中</span>'; el.title = '点击放大查看操作后的画面（预览生成中）'; return; }
       el.textContent = '';
-      el.title = p.error ? String(p.error) : '';
+      el.title = p.error ? String(p.error) : '点击放大查看操作后的画面';
       if (p.dataUrl) {
         const img = document.createElement('img');
         img.src = p.dataUrl; img.alt = ''; img.draggable = false;
@@ -140,9 +154,46 @@
         el.appendChild(msg); el.classList.remove('has');
       }
     }
+    function stateMetaOf(id) {
+      for (const g of ((st.info && st.info.groups) || [])) for (const s of (g.states || [])) if (String(s.stateId) === String(id)) return s;
+      return null;
+    }
+    function lightboxPaint() {
+      const id = st.lightboxId; const lb = r('lightbox'); if (!id || !lb || lb.hidden) return;
+      const img = r('lbImg'), msg = r('lbMsg'); if (!img || !msg) return;
+      const p = st.previews.get(id);
+      if (p && p.dataUrl) {
+        img.src = p.dataUrl; img.hidden = false; msg.hidden = true;
+      } else {
+        img.hidden = true; img.removeAttribute('src'); msg.hidden = false;
+        msg.textContent = p && p.error ? '这个画面暂时无法预览' : '正在生成预览…';
+        msg.title = p && p.error ? String(p.error) : '';
+      }
+    }
+    function openLightbox(id) {
+      const s = stateMetaOf(id); if (!s) return;
+      st.lightboxId = id; st.lightboxPrevFocus = document.activeElement;
+      const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
+      r('lbTitle').textContent = s.label || id;
+      r('lbSub').textContent = steps.length > 1
+        ? '前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]
+        : (steps.length === 1 ? '点击「' + steps[0] + '」后的画面' : '当前初始画面');
+      r('lightbox').hidden = false;
+      lightboxPaint();
+      if (!st.previews.has(id)) { st.previewQueue.add(id); schedulePreviewFlush(0); }
+      const c = r('lbClose'); if (c && typeof c.focus === 'function') { try { c.focus(); } catch (e) {} }
+    }
+    function closeLightbox() {
+      const lb = r('lightbox'); if (!lb || lb.hidden) return;
+      lb.hidden = true; st.lightboxId = null;
+      const img = r('lbImg'); if (img) img.removeAttribute('src');
+      const pf = st.lightboxPrevFocus; st.lightboxPrevFocus = null;
+      if (pf && typeof pf.focus === 'function') { try { pf.focus(); } catch (e) {} }
+    }
     function resetPreviews() {
       if (st.previewObs) { try { st.previewObs.disconnect(); } catch (e) {} st.previewObs = null; }
       if (st.previewTimer) { clearTimeout(st.previewTimer); st.previewTimer = null; }
+      closeLightbox();
       st.previews = new Map(); st.previewQueue = new Set(); st.previewBusy = false;
     }
     function schedulePreviewFlush(delay) {
@@ -165,12 +216,14 @@
           else st.previews.set(id, { error: (p && p.error) || '暂无预览' });
           paintThumb(thumbEl(id), id);
         }
+        if (ids.includes(st.lightboxId)) lightboxPaint();
       } catch (e) {
         if (seq !== st.seq) return;
         for (const id of ids) {
           st.previews.set(id, { error: '预览生成失败' });
           paintThumb(thumbEl(id), id);
         }
+        if (ids.includes(st.lightboxId)) lightboxPaint();
       } finally {
         if (seq === st.seq) {
           st.previewBusy = false;
@@ -219,7 +272,7 @@
           let sub = '';
           if (steps.length > 1) sub = '前置：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1];
           if (s.reason) sub += (sub ? ' · ' : '') + s.reason;
-          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" aria-hidden="true"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
+          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
         }
       }
       const keepTop = list.scrollTop;
@@ -457,6 +510,13 @@
       syncSelection();
     });
     list.addEventListener('click', (e) => {
+      const th = e.target && e.target.closest ? e.target.closest('[data-thumb]') : null;
+      if (th && st.info) {
+        e.preventDefault(); e.stopPropagation();
+        const id = th.getAttribute('data-thumb');
+        if (id) openLightbox(id);
+        return;
+      }
       const btn = e.target && e.target.closest ? e.target.closest('button[data-gact]') : null;
       if (!btn || !st.info || st.gen || st.busy) return;
       const gid = btn.getAttribute('data-gid'); const act = btn.getAttribute('data-gact');
@@ -466,6 +526,14 @@
         if (act === 'all') st.selected.add(s.stateId); else st.selected.delete(s.stateId);
       }
       renderGroups();
+    });
+    list.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const th = e.target && e.target.closest ? e.target.closest('[data-thumb]') : null;
+      if (!th || !st.info) return;
+      e.preventDefault(); e.stopPropagation();
+      const id = th.getAttribute('data-thumb');
+      if (id) openLightbox(id);
     });
     r('selRec').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set((st.info.defaultSelection && st.info.defaultSelection.stateIds) || []); renderGroups(); });
     r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); renderGroups(); });
