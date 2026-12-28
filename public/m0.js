@@ -479,7 +479,6 @@ function buildResultDom() {
       <span class="m0-sp"></span>
       <button type="button" class="m0-btn" id="m0HomeBtn" title="让右侧 Axure 原型回到第 1 页（不动左侧网页）">⌂ 回到首页</button>
       <span class="m0-rst-hint" id="m0RstHint"></span>
-      <div class="m0-open-hint" id="m0OpenHint" hidden></div>
     </div>
     <div class="m0-enh" id="m0Enh" hidden></div>
     <div class="m0-fs-reset"><button type="button" class="m0-reset-btn" id="m0ResetBtn2" title="把原网页重置到初始页面">↺ 重置</button></div>
@@ -494,15 +493,9 @@ function renderTaskFilters() {
   const items = [['all', '全部'], ['web', '网页转原型'], ['ai', 'AI 生成'], ['check', '设计检查']];
   f.innerHTML = items.map(([v, l]) => `<button type="button" data-f="${v}" class="${S.filter === v ? 'on' : ''}" aria-pressed="${S.filter === v}">${l}</button>`).join('');
 }
-function renderPoolLine() {
-  const pool = E('m0Pool'); if (!pool) return;
-  const st = S.pool.stats();
-  pool.textContent = `预览保活 ${S.slots.size}/${st.maxTasks} · ${fmtBytes(st.totalBytes)} / ${fmtBytes(st.maxSourceBytes)}`;
-  pool.title = '切任务时最多保留 3 个源网页 iframe、源 HTML 总量不超过 40 MB；超过时按最近最少使用淘汰较早的任务（只回收预览，不删任务与产物）。';
-}
 function renderTaskList() {
   const list = E('taskList'); if (!list) return;
-  renderTaskFilters(); renderPoolLine();
+  renderTaskFilters();
   const cntEl = E('taskCnt'); if (cntEl) cntEl.textContent = String(S.tasks.length);
   if (!S.tasksLoaded) { list.innerHTML = '<div class="m0-empty">正在加载任务…</div>'; return; }
   const q = (S.q || '').trim().toLowerCase();
@@ -1302,14 +1295,12 @@ function ensureSlot(t, ver) {
   S.pool.markIframe(t.id, true);
   ifr.addEventListener('load', () => onFrameLoad(t.id, ifr));
   ifr.addEventListener('error', () => onFrameError(t.id, ifr));
-  renderPoolLine();
   return entry;
 }
 function destroySlot(taskId) {
   const entry = S.slots.get(taskId); if (!entry) return;
   try { entry.slot.remove(); } catch (e) {}
   S.slots.delete(taskId); S.pool.drop(taskId);
-  renderPoolLine();
 }
 function onFrameLoad(taskId, ifr) {
   const entry = S.slots.get(taskId); if (!entry || entry.iframe !== ifr) return;
@@ -1633,8 +1624,8 @@ function renderArtBar() {
   if (!need) { bar.innerHTML = ''; return; }
   let h = '';
   if (arts.length) {
-    h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">产物切换</span>${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
-  } else h += '<div class="m0-artgroup"><span class="m0-artgroup-cap">产物切换</span><span class="m0-art-empty">还没有产物</span></div>';
+    h += `<div class="m0-artgroup" role="tablist" aria-label="产物切换">${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
+  } else h += '<div class="m0-artgroup"><span class="m0-art-empty">还没有产物</span></div>';
   if (rts.length) h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">运行时</span>${rts.map((a) => runtimeChipHtml(a)).join('')}</div>`;
   bar.innerHTML = h;
 }
@@ -1642,7 +1633,8 @@ function artChipHtml(a, active) {
   const type = artType(a); const n = Math.max(1, pageCountOf(a)); const st = artStatusText(a); const dg = downgradeOf(a);
   const s = a.snapshot || {}; const partTxt = (s.parts > 1) ? ` · 第 ${s.part}/${s.parts} 卷` : '';
   const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
-  const isA = curView() && curView().artifactId === a.id; const isB = curView() && curView().ab && curView().bArtifactId === a.id;
+  const view = curView(); const abMode = !!(view && view.ab);
+  const isA = abMode && view.artifactId === a.id; const isB = abMode && view.bArtifactId === a.id;
   return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
     <span class="m0-tb ${type.cls}">${esc(type.text)}</span>
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
@@ -1677,10 +1669,13 @@ function updateBanner() {
   const active = arts.filter((a) => ['queued', 'running'].includes(a.status));
   if (active.length) {
     const allQueued = active.every((a) => a.status === 'queued');
-    const long = S.poll.since && (Date.now() - S.poll.since > 12000);
+    const long = S.poll.since && (Date.now() - S.poll.since > 45000);
     const anyFull = arts.some((a) => a.method === 'full');
     // 正常生成中的进度由右侧面板表头与占位区直接显示，不再占一整行横幅；只有长时间无进展才提示
-    if (long) notes.push({ kind: 'warn', html: '产物还在' + (allQueued ? '排队' : '生成') + '，暂时没有新的进度。' + (anyFull ? '如果这是「完整交互版」，后端完整交互引擎可能尚未接入执行器：任务和源网页已经保存，可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「按页面还原」先出整页版。' : '任务和原网页已保存，转换完成后这里会自动显示 Axure 原型；也可以稍候在左侧任务列表查看。') });
+    if (long) {
+      if (anyFull) notes.push({ kind: 'warn', html: '「完整交互版」还在' + (allQueued ? '排队' : '生成') + '，可能耗时较长；可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「按页面还原」先出整页版。' });
+      else notes.push({ kind: 'info', html: '正在生成，完成后会自动显示在这里。' });
+    }
   }
   const dg = downgradeOf(art);
   if (dg) notes.push({ kind: 'bad', html: '<b>已降级：</b>' + esc(dg) + '（结果图与 .rp 都按 Axure ' + esc((art && art.rpVersionUsed) || 9) + ' 生成）' });
@@ -1719,18 +1714,6 @@ function updateActions() {
   set('m0EnhBtn', true, 'AI 增强将在后续版本开放；当前产物可本地查看与用 Axure 打开');
   set('m0HomeBtn', !art, '让右侧 Axure 原型回到第 1 页（不动左侧网页）');
   const rn = E('m0HomeBtn'); if (rn) rn.textContent = (curView() && curView().ab) ? '⌂ 回到首页（A|B）' : '⌂ 回到首页';
-  const openHint = E('m0OpenHint');
-  if (openHint) {
-    let txt = '';
-    if (art && !isRuntimeArt(art)) {
-      const st = art.status || 'done';
-      const rpv = art.status === 'done' ? Number(art.rpVersionUsed || art.rpVersionRequested || 11) : 0;
-      txt = st === 'done'
-        ? ('当前打开：' + artLabel(art) + (rpv ? ' · Axure ' + rpv : '') + ' · ' + Math.max(1, pageCountOf(art)) + ' 页')
-        : (art.method === 'ai' ? ('当前打开：' + artStatusText(art)) : ('当前打开：' + artLabel(art) + ' · ' + artStatusText(art)));
-    } else if (art && isRuntimeArt(art)) txt = '当前打开：' + (art.rpName || '运行时产物');
-    openHint.textContent = txt; openHint.hidden = !txt;
-  }
 }
 function updateResetUI() {
   const ok = !!(S.cur && sourceAvailable());
@@ -2207,6 +2190,17 @@ function bindResultDom() {
   E('m0OpenAxure').addEventListener('click', () => actOpen('open-axure'));
   E('m0Reveal').addEventListener('click', () => actOpen('reveal'));
   E('m0OpenBrowser').addEventListener('click', () => actOpen('browser'));
+  // 侧栏收起、分栏变化不会触发 window.resize：源网页容器一变大小，就重新贴合固定定位的 iframe 舞台
+  if (typeof ResizeObserver === 'function') {
+    const ph = E('m0SlotPh');
+    if (ph) {
+      let rrt = 0;
+      try {
+        S._stageRO = new ResizeObserver(() => { cancelAnimationFrame(rrt); rrt = requestAnimationFrame(() => syncStage()); });
+        S._stageRO.observe(ph);
+      } catch (e) {}
+    }
+  }
 }
 function bindShell() {
   E('m0Nav').addEventListener('click', (e) => { const b = e.target.closest('button[data-primary]'); if (b) openPrimary(b.dataset.primary); });
@@ -2324,7 +2318,7 @@ function moveLegacyNodes() {
     const sec = E('m0ModelSec');
     if (sec) { const row = E('rowApi'); if (row) sec.appendChild(row); const apis = E('aiApis'); if (apis) sec.appendChild(apis); }
   } catch (e) {}
-  try { const q = E('taskQ'); if (q && !E('m0Pool')) { const p = document.createElement('div'); p.id = 'm0Pool'; p.className = 'm0-pool'; p.style.cssText = 'padding:2px 12px 6px'; q.insertAdjacentElement('afterend', p); } } catch (e) {}
+  try { const q = E('m0Pool'); if (q) q.remove(); } catch (e) {}
 }
 async function bootShell() {
   window.__M0_SHELL__ = true;

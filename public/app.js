@@ -3181,6 +3181,8 @@ function bind() {
     s.classList.toggle('fold');
     localStorage.setItem('cyrh.fold', s.classList.contains('fold') ? '1' : '');
     setTimeout(fitWidth, 60);
+    // 对比页的源网页是独立定位的 iframe 舞台，侧栏变化后让主区立即重新贴合
+    setTimeout(() => { try { if (window.__M0__ && typeof window.__M0__.syncStage === 'function') window.__M0__.syncStage(); } catch (e) {} }, 0);
   };
   if (localStorage.getItem('cyrh.fold')) $('#side')?.classList.add('fold');
   document.addEventListener('contextmenu', e => e.preventDefault());
