@@ -3042,7 +3042,7 @@ async function openSet() {
   }
   if (!SET_OPEN) return;
   const oh = $('#outHint');
-  if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已经转好的文件会一起搬过去。'; }
+  if (oh) { oh.style.color = 'var(--muted)'; oh.textContent = '换位置时，已有文件会一并迁移。'; }
   const _dirty = $('#setDirty'); if (_dirty) _dirty.hidden = true;
   SET_SNAP = settingsSnapshot();
   loadSetAbout();

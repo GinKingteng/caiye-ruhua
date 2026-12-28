@@ -10,7 +10,7 @@ body.m0 #newTabs-wrap{display:none!important}
 .m0-nav button{height:30px;padding:0 16px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--ink2);white-space:nowrap;transition:background .14s,color .14s,box-shadow .14s}
 .m0-nav button:hover{color:var(--ink)}
 .m0-nav button.on{background:var(--card);color:var(--ink);font-weight:650;box-shadow:0 1px 2px rgba(20,24,32,.12),0 0 0 1px var(--line)}
-.m0-nav button:focus-visible,.m0-btn:focus-visible,.m0-art:focus-visible,.m0-reset-btn:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.m0-nav button:focus-visible,.m0-btn:focus-visible,.m0-art:focus-visible,.m0-reset-btn:focus-visible,.m0-task:focus-visible,.m0-pg:focus-visible,.m0-zoom button:focus-visible,.m0-del:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
 
 /* ---------- 左任务栏 ---------- */
 .m0-newtask{flex:none;margin:0 10px 8px;height:34px;border-radius:9px;background:var(--brand);color:#fff;font-size:12.5px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;transition:background .14s}
