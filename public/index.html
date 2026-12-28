@@ -581,7 +581,6 @@ html[data-theme="dark"] .setdirty{color:#e0a43c}
 .mtest{font-size:12.5px;color:var(--muted);line-height:1.5}
 .mtest.ok{color:var(--ok)}
 .mtest.bad{color:var(--danger)}
-.mlead{margin:0 0 2px;font-size:12px;line-height:1.7}
 
 .outrow{display:flex;gap:8px;align-items:center;width:320px;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
 .outrow input{flex:1;min-width:120px}
@@ -1039,14 +1038,12 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
               </section>
 
               <section class="set-sec on" data-sec="model">
-                <p class="shint mlead">想配几套就配几套，AI 生成那边挑一个用。只有「AI 起草」走这里，网页转原型在本地跑，不碰网络。</p>
                 <div class="set-group">模型</div>
                 <div class="set-card">
                   <div id="modelList"></div>
                   <div class="srow">
                     <div class="sdet">
                       <p class="slab">生成方式</p>
-                      <p class="shint">复杂页面用「规格渲染」：模型只写页面/区块/组件规格，HTML 由本地组件库渲染，能出多页、表格 30 行只是数据数组，不会被单次输出长度截断。规格失败会自动回退分块、再回退单次。「单次生成」是旧版整页一次写完，页面一复杂就会被压掉后半截。</p>
                     </div>
                     <div class="sctl">
                       <select id="cfgAiMode" class="aimodel" title="AI 起草用哪种生成方式">
