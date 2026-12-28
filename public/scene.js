@@ -48,26 +48,31 @@
   const TPL = `
   <div class="sc-wrap"><div class="sc-inner">
     <div class="sc-head">
-      <div><h2>按操作还原</h2><p>把网页里点按后的画面留下来：弹窗、菜单展开收起、页签按钮小层级切换等，自动归类后由你挑想保留的画面，再还原成 Axure 原型。</p></div>
+      <div><h2>按操作还原</h2></div>
       <span class="sc-tag">只在本机处理</span>
+    </div>
+    <div class="sc-steps" aria-label="操作步骤">
+      <span class="sc-stepper on"><i>1</i><b>选择画面</b></span>
+      <span class="sc-step-line" aria-hidden="true"></span>
+      <span class="sc-stepper"><i>2</i><b>生成原型</b></span>
     </div>
     <div class="sc-banner" data-r="banner" hidden></div>
     <div class="sc-fileinfo" data-r="filestate" hidden style="margin:0 2px 12px">
       <span class="sc-dot"></span><b data-r="fname"></b>
-      <span class="sc-scan" data-r="scanline" hidden style="margin:0"><span class="sc-spin"></span><span data-r="scantext">正在读取网页、找出点按后会变化的地方…</span></span>
+      <span class="sc-scan" data-r="scanline" hidden style="margin:0"><span class="sc-spin"></span><span data-r="scantext">正在扫描网页…</span></span>
       <span class="sc-meta" data-r="fmeta"></span>
     </div>
 
     <section class="sc-card" data-r="step2" hidden>
-      <div class="sc-card-hd"><b>① 选择画面</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-card-hd"><b>选择画面</b><span data-r="selCount">已选 0 个</span></div>
       <div class="sc-tools">
-        <button class="sc-mini" data-r="selRec" type="button">按类别选代表（推荐）</button>
+        <button class="sc-mini" data-r="selRec" type="button" title="按类别自动挑出代表画面（每类 1–2 个）">推荐勾选</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
         <button class="sc-mini" data-r="selNone" type="button">取消全选</button>
         <span class="sc-tools-tip" data-r="tooltip" hidden></span>
       </div>
       <div class="sc-tools sc-tools--find">
-        <input class="sc-search" data-r="search" type="search" placeholder="搜索画面名称、操作路径或位置…" aria-label="搜索画面">
+        <input class="sc-search" data-r="search" type="search" placeholder="搜索画面" aria-label="搜索画面">
         <label class="sc-check"><input type="checkbox" data-r="onlySel"><span>只看已选</span></label>
         <span class="sc-seg" role="group" aria-label="分组方式">
           <button type="button" class="sc-segbtn on" data-gview="category" aria-pressed="true">按类别</button>
@@ -78,18 +83,16 @@
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
-      <div class="sc-card-hd"><b>② 生成 Axure 原型</b><span class="sc-hd-tools"><label class="sc-rp" for="scRpVer"><span>Axure 版本</span><select id="scRpVer" data-r="rpver" aria-label="Axure 版本"><option value="11">Axure 11（推荐）</option><option value="9">Axure 9</option></select></label></span></div>
+      <div class="sc-card-hd"><b>生成原型</b><span class="sc-hd-tools"><label class="sc-rp" for="scRpVer"><span>Axure 版本</span><select id="scRpVer" data-r="rpver" aria-label="Axure 版本"><option value="11">Axure 11（推荐）</option><option value="9">Axure 9</option></select></label></span></div>
       <div class="sc-layout" role="group" aria-label="生成方式（可多选）">
-        <div class="sc-layout-hd"><b>生成方式</b><span>可多选；都选就各生成一份 Axure 原型，结果里可切换预览</span></div>
-        <label class="sc-layout-opt"><input type="checkbox" value="collection" data-r="layCollection" checked><span><b>多页跳转（推荐）</b><em>每个画面一页，页内按钮和链接可以点着跳到对应画面，保留画面间跳转；画面多时自动分卷 .rp</em></span></label>
-        <label class="sc-layout-opt"><input type="checkbox" value="flat" data-r="layFlat" checked><span><b>平铺一页</b><em>初始页面和所选画面按网格排在同一页 Axure 里，一次看全，不分卷</em></span></label>
+        <div class="sc-layout-hd"><b>生成方式</b><span>可多选，各生成一份</span></div>
+        <label class="sc-layout-opt"><input type="checkbox" value="collection" data-r="layCollection" checked><span><b>多页跳转（推荐）</b><em>每个画面一页，保留画面间跳转</em></span></label>
+        <label class="sc-layout-opt"><input type="checkbox" value="flat" data-r="layFlat" checked><span><b>平铺一页</b><em>所有画面放在同一页，一次看全</em></span></label>
       </div>
       <div class="sc-goal">
         <div class="sc-goal-hd"><b data-r="planTitle">多页 Axure 原型</b><span data-r="planInfo"></span></div>
-        <p class="sc-goal-desc" data-r="planDesc"></p>
       </div>
       <div class="sc-warn" data-r="warn" hidden></div>
-      <div class="sc-go"><button class="sc-primary" data-r="go" type="button">生成 Axure 原型</button><span data-r="goHint"></span></div>
     </section>
 
     <section class="sc-card" data-r="step4" hidden>
@@ -103,6 +106,10 @@
       <div class="sc-note" data-r="outNote">说明：生成的是可编辑的 Axure 原型，多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页；原网页里的实时计算、拖拽等动态逻辑不在其中。</div>
     </section>
   </div></div>
+  <div class="sc-foot" data-r="foot" hidden>
+    <span data-r="goHint"></span>
+    <button class="sc-primary sc-foot-go" data-r="go" type="button">生成 Axure 原型</button>
+  </div>
   <div class="sc-lightbox" data-r="lightbox" hidden role="dialog" aria-modal="true" aria-label="操作后画面预览">
     <div class="sc-lightbox-box" role="document">
       <div class="sc-lightbox-hd">
@@ -399,7 +406,7 @@
           const path = steps.length > 1 ? steps.slice(0, -1).join(' → ') : '页面顶层';
           if (!map.has(path)) map.set(path, {
             groupId: 'path-' + map.size, kind: 'path',
-            label: path === '页面顶层' ? '页面顶层操作' : '先点：' + path,
+            label: path === '页面顶层' ? '直接点（页面顶层）' : '先点「' + path + '」',
             desc: path === '页面顶层' ? '不需要前置操作、直接在页面上点的画面' : '进入这条路径后能选的后续画面',
             states: [],
           });
@@ -437,7 +444,7 @@
         tip.hidden = bits.length === 0;
       }
       let h = '';
-      if (!groups.length) h = '<div class="sc-empty">没有匹配的画面。可以清空搜索，或取消「只看已选」。</div>';
+      if (!groups.length) h = '<div class="sc-empty">没有匹配的画面</div>';
       for (const g of groups) {
         const total = (g.states || []).length;
         const sel = (g.states || []).filter(s => st.selected.has(s.stateId)).length;
@@ -518,14 +525,17 @@
         pdesc += ' 预计约 ' + (estSec < 60 ? estSec + ' 秒' : Math.ceil(estSec / 60) + ' 分钟') + '（粗略估计，仅供参考）。';
       }
       if (pt) pt.textContent = ptxt;
-      r('planInfo').textContent = pinfo; r('planDesc').textContent = pdesc;
+      r('planInfo').textContent = pinfo;
       const warnings = [];
       if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有画面，生成页数较多、会更慢；建议只保留每类需要的代表。');
       if (n > 0 && cols.length === 0 && !initialFallback) warnings.push('至少勾选一种生成方式：多页跳转 / 平铺一页。');
       r('warn').hidden = warnings.length === 0; r('warn').textContent = warnings.join(' ');
       const go = r('go'); go.disabled = n === 0 || (!initialFallback && cols.length === 0) || !!st.busy || !!st.gen;
       go.textContent = st.gen ? '生成中…' : (st.busy === 'scanning' ? '正在读取…' : '生成 Axure 原型');
-      r('goHint').textContent = initialFallback ? (n === 0 ? '至少勾选初始画面' : '只在本机生成；仅保留初始画面，输出 1 页 .rp') : (n === 0 ? '至少勾选 1 个画面' : (cols.length === 0 ? '至少选择一种生成方式' : (st.gen ? '正在本机生成，完成会自动显示结果' : (wantColl && wantFlat ? '只在本机生成；将生成两份，可在结果里切换预览' : (wantFlat ? '只在本机生成；平铺输出为 1 页 .rp，不分卷' : '只在本机生成；只挑需要的画面会更快')))));
+      r('goHint').textContent = st.gen ? '正在本机生成…'
+        : (n === 0 ? (initialFallback ? '勾选初始画面' : '先选画面')
+          : ((!initialFallback && cols.length === 0) ? '选择生成方式'
+            : ((!initialFallback && wantColl && wantFlat) ? '将生成 2 份' : '')));
     }
 
     async function pollOnce() {
@@ -616,8 +626,8 @@
       resetPreviews();
       resetPicking();
       st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
-      r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取网页、找出点按后会变化的地方…';
-      setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
+      r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在扫描网页…';
+      setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false); showSection('foot', false);
       r('outputs').innerHTML = '';
       try {
         const b64 = await fileToBase64(file);
@@ -632,7 +642,7 @@
         try { if (M0() && M0().refreshTasks) await M0().refreshTasks(); } catch (e) {}
         if (M0() && typeof M0().enterSceneTask === 'function') { try { await M0().enterSceneTask(tid, vid); } catch (e) {} }
         if (seq !== st.seq) return;
-        r('scantext').textContent = '正在打开网页、按类别整理可选的画面…';
+        r('scantext').textContent = '正在整理画面…';
         const g = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(vid) + '/snapshot-groups');
         if (seq !== st.seq) return;
         if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取可选画面失败');
@@ -647,7 +657,7 @@
         for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
         r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有可切换的画面' : `${g.candidateCount || 0} 个画面 · ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
-        showSection('step2', true); showSection('step3', true);
+        showSection('step2', true); showSection('step3', true); showSection('foot', true);
         renderGroups();
         try { if (M0() && M0().refreshTasks) M0().refreshTasks(); } catch (e) {}
       } catch (e) {
@@ -667,8 +677,8 @@
       const fm = r('fmeta'); if (fm) fm.textContent = '';
       const fs = r('filestate'); if (fs) fs.hidden = false;
       const sl = r('scanline'); if (sl) sl.hidden = false;
-      const stt = r('scantext'); if (stt) stt.textContent = '正在恢复可选画面与上次勾选…';
-      setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
+      const stt = r('scantext'); if (stt) stt.textContent = '正在恢复画面…';
+      setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false); showSection('foot', false);
       r('outputs').innerHTML = '';
       try {
         if (M0() && typeof M0().enterSceneTask === 'function') { try { await M0().enterSceneTask(tid, st.versionId); } catch (e) {} }
@@ -688,7 +698,7 @@
         if (nameEl) nameEl.textContent = st.fileName;
         if (fm) fm.textContent = g.initialOnlyFallback ? '没有可切换的画面' : `${g.candidateCount || 0} 个画面 · ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
-        showSection('step2', true); showSection('step3', true);
+        showSection('step2', true); showSection('step3', true); showSection('foot', true);
         renderGroups();
         if (sl) sl.hidden = true;
       } catch (e) {
@@ -856,7 +866,7 @@
 
     function resetState() {
       stopPoll(); st.seq++; resetPreviews(); resetPicking(); st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
-      ['filestate', 'step2', 'step3', 'step4', 'result'].forEach(n => showSection(n, false));
+      ['filestate', 'step2', 'step3', 'step4', 'result', 'foot'].forEach(n => showSection(n, false));
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();
     }

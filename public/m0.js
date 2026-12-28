@@ -1796,8 +1796,8 @@ function renderResult() {
     const sin = E('m0Single'); if (sin) sin.hidden = true;
     const ab = E('m0Ab'); if (ab) ab.hidden = true;
     const rht = E('m0RhdTitle'); if (rht) rht.textContent = '按操作还原';
-    E('m0RhdName').textContent = '勾选想保留的画面，再生成 Axure 原型';
-    E('m0RhdHint').textContent = '只在本机处理';
+    E('m0RhdName').textContent = '';
+    E('m0RhdHint').textContent = '';
     const ed0 = E('m0SceneEdit'); if (ed0) ed0.hidden = true;
     const ax1 = E('m0AxSw'); if (ax1) { ax1.hidden = true; ax1.innerHTML = ''; }
     renderSourceDecor(); updateResetUI(); applyZoom(); syncStage(); stopPolling();
