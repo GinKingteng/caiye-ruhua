@@ -35,6 +35,12 @@ const LS_PENDING = 'cyrh.m0.pending.v1';
 const LS_ZOOM = 'cyrh.m0.zoom.v1';
 
 const E = (id) => document.getElementById(id);
+function pickHtmlFile() {
+  // 原生壳会读取 window.__pickKind 决定文件面板类型；从设计检查页切回来后必须清零，
+  // 否则残留的 proto-dir 会把网页选择器变成“只能选文件夹”。
+  try { window.__pickKind = ''; } catch (e) {}
+  const fi = E('m0FileIn'); if (fi) fi.click();
+}
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -686,8 +692,8 @@ function bindFileDom() {
   E('m0ModeHelpX').addEventListener('click', () => openHelp(false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && E('m0ModeHelpMask') && !E('m0ModeHelpMask').hidden) openHelp(false); });
   const dz = E('m0Dz');
-  dz.addEventListener('click', () => E('m0FileIn').click());
-  dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); E('m0FileIn').click(); } });
+  dz.addEventListener('click', () => pickHtmlFile());
+  dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickHtmlFile(); } });
   E('m0FileIn').addEventListener('change', () => { const f = E('m0FileIn').files && E('m0FileIn').files[0]; E('m0FileIn').value = ''; if (f) pickFile(f); });
   E('m0Go').addEventListener('click', onGoClick);
   E('m0GoCancel').addEventListener('click', cancelConvert);
@@ -822,8 +828,8 @@ function renderRunPanel() {
       <div class="m0-note">${a ? `后端状态：${esc(artStatusText(a))}${run.queuedWait ? '（已等待 ' + run.queuedWait + ' 秒，执行器还没开始）' : ''}${a.stage ? '（' + esc(a.stage) + '）' : ''}` : (run.legacyStage ? '本机解析中：' + esc(run.legacyStage) : (run.method === 'full' ? '正在创建任务并等待执行器…' : '正在上传并解析网页…'))} · 完成后会自动打开结果工作区。</div>`;
   }
   el.innerHTML = h;
-  const rb = E('m0RunRetry'); if (rb) rb.onclick = () => { const f = S.file; S.lastRun = null; if (f) startConvert(run.method); else { renderRunPanel(); E('m0FileIn').click(); } };
-  const pb = E('m0RunPick'); if (pb) pb.onclick = () => E('m0FileIn').click();
+  const rb = E('m0RunRetry'); if (rb) rb.onclick = () => { const f = S.file; S.lastRun = null; if (f) startConvert(run.method); else { renderRunPanel(); pickHtmlFile(); } };
+  const pb = E('m0RunPick'); if (pb) pb.onclick = () => pickHtmlFile();
   const cb = E('m0RunCancel'); if (cb) cb.onclick = cancelConvert;
 }
 function canDropHere() { return S.router.state.primary === 'web' && !S.router.state.taskId; }
@@ -856,7 +862,7 @@ function pickFile(file) {
 function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   if (S.opt.method === 'ai' && !configuredModels().length) { toast('还没有配置模型：请先在「设置 → 模型」添加并启用一个模型', 3600); openSettings('model'); return; }
-  if (!S.file) { E('m0FileIn').click(); return; }
+  if (!S.file) { pickHtmlFile(); return; }
   if (S.opt.method === 'snapshot') startScene(S.file.file);
   else if (S.opt.method === 'ai') startConvert('ai');
   else startConvert('local');

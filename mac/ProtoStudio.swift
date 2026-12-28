@@ -476,7 +476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             panel.canChooseDirectories = parameters.allowsDirectories
             panel.canChooseFiles = true
             panel.nameFieldLabel = T("文件名：", "File name:")
-            if kind == "proto-dir" {
+            // 只有页面真的要选文件夹时才允许“不能选文件”；否则旧的 __pickKind 残留会把网页选择框锁成文件夹选择。
+            if kind == "proto-dir" && parameters.allowsDirectories {
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
                 panel.title = T("选一个原型文件夹", "Choose a prototype folder")

@@ -13,6 +13,10 @@ import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
 export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
+const SNAPSHOT_SCAN_VERSION = 2; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
+// 「按操作还原」二级发现：只点开大概率只是展开界面、不会写数据/触发下载的入口。
+const NESTED_SAFE_RE = /(设置|配置|筛选|高级|更多|帮助|说明|关于|历史|详情|查看|展开|收起|新建|新增|添加|编辑|用户|账户|工作台|菜单|我的|通知|消息|预览|选择)/;
+const NESTED_SKIP_RE = /(删除|清空|重置|退出|注销|关闭|取消|返回|提交|保存|确定|确认|执行|重启|卸载|下载|上传|导入|导出|购买|支付|发布|应用|开始|停止|登录|注册|发送|分享)/;
 
 // 注入页面执行：只看 DOM 结构和属性是否发生可见变化（例如弹窗出现、面板切换、展开收起）。
 // 返回稳定签名，用于预览阶段的「这个操作有没有带来画面变化」预检；不比较滚动位置。
@@ -493,8 +497,35 @@ export function mountScene(ctx) {
         } catch (e) {}
         try { await page.navigate(url, 30000); await sleep(260); } catch (e) {}
       }
+      // 点开「设置 / 筛选 / 详情…」这类只是展开界面的安全入口，再收集一层里面的可见操作。
+      // 进入点击前先屏蔽 http(s)/ws(s) 请求，避免为了找画面而触发真实接口写入；危险动作不点也不收。
+      const explore = actions.filter((a) => NESTED_SAFE_RE.test(a.label || '') && !NESTED_SKIP_RE.test(a.label || '')).slice(0, 8);
+      if (explore.length) {
+        try { await page.send('Network.enable'); } catch (e) {}
+        for (const a of explore) {
+          if (raw.length > 320) break;
+          try {
+            await page.navigate(url, 30000);
+            await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
+            await sleep(360);
+            try { await page.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*'] }); } catch (e) {}
+            const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(a.path)},${JSON.stringify(a.label)})`);
+            if (r && r.ok) {
+              await sleep(260);
+              const res = await page.evaluate(`(${inPageCollect.toString()})()`);
+              for (const it of (res.items || [])) {
+                if (it.kind === 'tab') continue;
+                if (NESTED_SKIP_RE.test(it.label || '')) continue;
+                add(it.label, 'action', '「' + a.label + '」里', [{ selector: a.path, label: a.label }, { selector: it.path, label: it.label }], it.sig || '', it.context);
+              }
+            }
+          } catch (e) {}
+          finally { try { await page.send('Network.setBlockedURLs', { urls: [] }); } catch (e) {} }
+        }
+        try { await page.send('Network.setBlockedURLs', { urls: [] }); } catch (e) {}
+      }
       const fin = finalize();
-      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
+      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, nested: explore.length, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
     } finally {
       try { if (page) await page.close(); } catch {}
       try { if (b) await b.close(); } catch {}
@@ -876,9 +907,11 @@ export function mountScene(ctx) {
     if (existsSync(metaPath) && existsSync(join(dir, 'source.html'))) {
       try {
         const m = JSON.parse(readFileSync(metaPath, 'utf8'));
-        if (m && m.sourceSha === sha && Array.isArray(m.candidates)) return { ...m, dir };
+        if (m && m.sourceSha === sha && m.scanVersion === SNAPSHOT_SCAN_VERSION && Array.isArray(m.candidates)) return { ...m, dir };
       } catch {}
     }
+    // 旧扫描结果/旧预览基于旧规则：整目录重建，避免候选编号与预览图错位。
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'source.html'), buf);
     detail('打开页面，寻找可交互控件…');
@@ -889,6 +922,7 @@ export function mountScene(ctx) {
       candidates: r.candidates,
       stats: r.stats,
       sourceSha: sha,
+      scanVersion: SNAPSHOT_SCAN_VERSION,
       scannedAt: new Date().toISOString(),
     };
     writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');

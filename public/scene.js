@@ -59,12 +59,12 @@
     </div>
 
     <section class="sc-card" data-r="step2" hidden>
-      <div class="sc-card-hd"><b>① 勾选想保留的画面</b><span data-r="selCount">已选 0 个</span></div>
+      <div class="sc-card-hd"><b>① 选择画面</b><span data-r="selCount">已选 0 个</span></div>
       <div class="sc-tools">
         <button class="sc-mini" data-r="selRec" type="button">按类别选代表（推荐）</button>
         <button class="sc-mini" data-r="selAll" type="button">全选</button>
         <button class="sc-mini" data-r="selNone" type="button">取消全选</button>
-        <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾</span>
+        <span class="sc-tools-tip" data-r="tooltip" hidden></span>
       </div>
       <div class="sc-tools sc-tools--find">
         <input class="sc-search" data-r="search" type="search" placeholder="搜索画面名称、操作路径或位置…" aria-label="搜索画面">
@@ -75,7 +75,6 @@
         </span>
       </div>
       <div class="sc-list" data-r="list"></div>
-      <div class="sc-help">每个勾选的画面会变成一个 Axure 画面（弹窗保留遮罩；需要先点别的按钮才出现的画面，标题会写明前置操作）。生成方式在下面可选：多页跳转保留画面间跳转、画面多时自动分卷；平铺一页把初始页面和所选画面铺在同一页。两种都选就各生成一份。</div>
     </section>
 
     <section class="sc-card" data-r="step3" hidden>
@@ -428,33 +427,38 @@
       const info = st.info; const list = r('list'); if (!info || !list) return;
       const groups = buildDisplayGroups(); st._displayGroups = groups;
       const tip = r('tooltip');
+      const shown = groups.reduce((n, g) => n + g.states.length, 0);
       if (tip) {
-        const baseTip = info.initialOnlyFallback ? '当前网页没有可点选的内部画面，已默认保留初始页面，可直接生成' : '已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾';
-        const shown = groups.reduce((n, g) => n + g.states.length, 0);
-        tip.textContent = baseTip + (st.restored ? ' · 已恢复上次勾选' : '') + (st.search.trim() || st.onlySelected ? ' · 当前显示 ' + shown + ' 个' : '');
+        const bits = [];
+        if (info.initialOnlyFallback) bits.push('已默认保留初始画面');
+        if (st.restored) bits.push('已恢复上次勾选');
+        if (st.search.trim() || st.onlySelected) bits.push('显示 ' + shown + ' 个');
+        tip.textContent = bits.join(' · ');
+        tip.hidden = bits.length === 0;
       }
       let h = '';
       if (!groups.length) h = '<div class="sc-empty">没有匹配的画面。可以清空搜索，或取消「只看已选」。</div>';
       for (const g of groups) {
         const total = (g.states || []).length;
         const sel = (g.states || []).filter(s => st.selected.has(s.stateId)).length;
-        const desc = g.desc ? `<span class="sc-gdesc">${esc(g.desc)}</span>` : '';
         const gidRaw = String(g.groupId); const gid = esc(gidRaw);
+        const kind = esc(String(g.kind || ''));
         const collapseAllowed = !st.search.trim() && !st.onlySelected;
         const collapsed = collapseAllowed && st.collapsed.has(gidRaw);
-        h += `<div class="sc-group" data-gid="${gid}"><span class="sc-gtitle"><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span>${desc}</span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button>${collapseAllowed ? `<button type="button" class="sc-gfold" data-gfold="${gid}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开这一类' : '收起这一类'}">${collapsed ? '展开' : '收起'}</button>` : ''}<span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
+        h += `<div class="sc-group" data-kind="${kind}" data-gid="${gid}"><span class="sc-gtitle"${g.desc ? ` title="${esc(g.desc)}"` : ''}><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span></span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button>${collapseAllowed ? `<button type="button" class="sc-gfold" data-gfold="${gid}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开这一类' : '收起这一类'}">${collapsed ? '展开' : '收起'}</button>` : ''}<span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
         if (collapsed) continue;
+        h += '<div class="sc-cards">';
         for (const s of (g.states || [])) {
           const on = st.selected.has(s.stateId);
           const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
           const parts = [];
-          if (steps.length > 1) parts.push('前置：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]);
-          if (s.context) parts.push('位置：' + s.context);
-          if (s.reason) parts.push(s.reason);
-          const sub = parts.join(' · ');
+          if (steps.length > 1) parts.push('先 ' + steps.slice(0, -1).join(' → '));
           const shownLabel = displayLabelOf(s, s.stateId);
-          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(shownLabel)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
+          if (s.context && !shownLabel.includes(s.context)) parts.push(s.context);
+          const subTxt = parts.join(' · ');
+          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''} aria-label="选择 ${esc(shownLabel)}"><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span><span class="sc-itxt"><span class="sc-ilabel">${esc(shownLabel)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${subTxt ? `<span class="sc-why"${s.steps && s.steps.length > 1 ? ` title="${esc(steps.join(' → '))}"` : ''}>${esc(subTxt)}</span>` : ''}</span></label>`;
         }
+        h += '</div>';
       }
       const keepTop = list.scrollTop;
       list.innerHTML = h;
@@ -641,7 +645,7 @@
           if (kept.length) { st.selected = new Set(kept); st.restored = true; }
         }
         for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
-        r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有发现点按后会变化的内部画面，已默认保留初始画面' : `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
+        r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有可切换的画面' : `${g.candidateCount || 0} 个画面 · ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true);
         renderGroups();
@@ -682,7 +686,7 @@
         for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
         st.fileName = g.sourceName || g.title || '页面';
         if (nameEl) nameEl.textContent = st.fileName;
-        if (fm) fm.textContent = g.initialOnlyFallback ? '没有发现点按后会变化的内部画面，已默认保留初始画面' : `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
+        if (fm) fm.textContent = g.initialOnlyFallback ? '没有可切换的画面' : `${g.candidateCount || 0} 个画面 · ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true);
         renderGroups();
