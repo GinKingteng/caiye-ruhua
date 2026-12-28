@@ -70,6 +70,11 @@ test('按操作还原：选择列表的预览接口返回不同操作后的截�
       urls.push(p.dataUrl);
     }
     assert.equal(new Set(urls).size, ids.length, '不同操作画面应有不同预览图');
+    assert.ok(ids.some((id) => pv.json.previews[id].changed === true), '应识别出会带来画面变化的操作');
+    const basePv = await api('GET', `/api/tasks/${tid}/versions/${vid}/snapshot-previews?ids=__base__`);
+    assert.equal(basePv.status, 200);
+    assert.equal(basePv.json.previews.__base__.ok, true);
+    assert.match(basePv.json.previews.__base__.dataUrl, /^data:image\/jpeg;base64,/);
     const again = await api('GET', url);
     assert.equal(again.status, 200);
     assert.ok(ids.every((id) => again.json.previews[id].cached === true), '第二次应直接读取缓存');

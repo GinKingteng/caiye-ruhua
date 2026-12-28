@@ -14,6 +14,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
 export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
 
+// 注入页面执行：只看 DOM 结构和属性是否发生可见变化（例如弹窗出现、面板切换、展开收起）。
+// 返回稳定签名，用于预览阶段的「这个操作有没有带来画面变化」预检；不比较滚动位置。
+function inPageDomSig() {
+  try {
+    const clone = document.body ? document.body.cloneNode(true) : null;
+    if (!clone) return '';
+    clone.querySelectorAll('script, style, link, noscript, template').forEach((n) => n.remove());
+    const s = clone.outerHTML || '';
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return s.length + ':' + h.toString(36) + ':' + String(document.title || '');
+  } catch (e) {
+    return '';
+  }
+}
+
 function decodeHtmlBytes(raw) {
   // 尽量与 server.mjs 的 decodeHtmlBytes 一致：BOM / meta charset / UTF-8 / GB18030 兜底
   let enc = 'utf-8';
@@ -61,6 +77,22 @@ function inPageCollect() {
     return true;
   };
   const SEL = 'button, [role="tab"], [role="button"], [role="menuitem"], [role="switch"], summary, a[href], [data-act], [data-action], [onclick], input[type="button"], input[type="submit"], .btn, .tab';
+  const ctxOf = el => {
+    let n = el.parentElement;
+    const own = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+    for (let depth = 0; n && depth < 4; depth++, n = n.parentElement) {
+      const hs = n.querySelectorAll(':scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > [class*="title"], :scope > [class*="heading"]');
+      for (const h of hs) {
+        const t = norm(h.innerText || h.textContent || '');
+        if (t && t.length >= 2 && t.length <= 24 && t !== own) return t;
+      }
+      if (n.getAttribute && n.getAttribute('role') === 'dialog' && n.getAttribute('aria-label')) {
+        const t = norm(n.getAttribute('aria-label'));
+        if (t.length >= 2 && t.length <= 24) return t;
+      }
+    }
+    return '';
+  };
   const raw = [];
   for (const el of document.querySelectorAll(SEL)) if (!raw.includes(el)) raw.push(el);
   // 交互增强：真实页面常用普通 div/span/li + cursor:pointer + addEventListener 实现分段/tab/菜单，
@@ -111,7 +143,7 @@ function inPageCollect() {
     const key = kind + '|' + label;
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push({ label, kind, path: cssPath(el), tag: el.tagName.toLowerCase(), sig: el.tagName.toLowerCase() + '|' + cls.replace(/\s+/g, ' ').trim() });
+    items.push({ label, kind, path: cssPath(el), tag: el.tagName.toLowerCase(), sig: el.tagName.toLowerCase() + '|' + cls.replace(/\s+/g, ' ').trim(), context: ctxOf(el) });
   }
   items.sort((a, b) => (a.kind === b.kind ? 0 : (a.kind === 'tab' ? -1 : 1)));
   return { title: norm(document.title || ''), items: items.slice(0, 400), total: items.length };
@@ -417,13 +449,20 @@ export function mountScene(ctx) {
     let b = null, page = null;
     const raw = [];
     const seen = new Set();
-    const add = (label, kind, group, steps, sig) => {
-      if (seen.has(label)) return;
-      seen.add(label);
-      raw.push({ label, kind, group, steps, sig: sig || '' });
+    const add = (label, kind, group, steps, sig, context) => {
+      const sk = label + '|' + (((steps || [])[steps.length - 1] || {}).selector || '');
+      if (seen.has(sk)) return;
+      seen.add(sk);
+      raw.push({ label, kind, group, steps, sig: sig || '', context: context || '' });
     };
     const finalize = () => {
-      const cands = raw.map((x, i) => ({ id: 's' + String(i + 1).padStart(2, '0'), label: x.label, kind: x.kind, group: x.group, steps: x.steps }));
+      const counts = new Map();
+      for (const x of raw) counts.set(x.label, (counts.get(x.label) || 0) + 1);
+      const cands = raw.map((x, i) => {
+        // 同名控件不再只按文字去重；不同区域有同名按钮时，把所在区域带进标题，生成页名也能区分。
+        const label = (counts.get(x.label) || 0) > 1 && x.context ? (x.label + ' · ' + x.context) : x.label;
+        return { id: 's' + String(i + 1).padStart(2, '0'), label, kind: x.kind, group: x.group, steps: x.steps, context: x.context || '' };
+      });
       return { cands, collapsed: 0, rawCount: raw.length };
     };
     try {
@@ -437,8 +476,8 @@ export function mountScene(ctx) {
       if (!base || !Array.isArray(base.items)) throw new Error('页面没有返回可识别的结构');
       const tabs = base.items.filter(it => it.kind === 'tab');
       const actions = base.items.filter(it => it.kind === 'action');
-      for (const t of tabs) add(t.label, 'tab', '页签（切换后是不同内容）', [{ selector: t.path, label: t.label }], '');
-      for (const a of actions) add(a.label, 'action', '页面上的按钮 / 操作', [{ selector: a.path, label: a.label }], a.sig || '');
+      for (const t of tabs) add(t.label, 'tab', '页签（切换后是不同内容）', [{ selector: t.path, label: t.label }], '', t.context);
+      for (const a of actions) add(a.label, 'action', '页面上的按钮 / 操作', [{ selector: a.path, label: a.label }], a.sig || '', a.context);
       // 逐个点开页签，收集切换后才出现的操作
       for (const t of tabs) {
         try {
@@ -448,8 +487,7 @@ export function mountScene(ctx) {
             const res = await page.evaluate(`(${inPageCollect.toString()})()`);
             for (const it of (res.items || [])) {
               if (it.kind === 'tab') continue;
-              if (seen.has(it.label)) continue;
-              add(it.label, 'action', '「' + t.label + '」里', [{ selector: t.path, label: t.label }, { selector: it.path, label: it.label }], it.sig || '');
+              add(it.label, 'action', '「' + t.label + '」里', [{ selector: t.path, label: t.label }, { selector: it.path, label: it.label }], it.sig || '', it.context);
             }
           }
         } catch (e) {}
@@ -483,7 +521,7 @@ export function mountScene(ctx) {
     }
   }
 
-  async function captureStates(workId, dir, title, allCands, selectedCands, jobId, hooks = {}) {
+  async function captureStates(workId, dir, title, allCands, selectedCands, jobId, hooks = {}, opts = {}) {
     const detail = typeof hooks.detail === 'function' ? hooks.detail : (t) => jobDetail(jobId, t);
     const check = typeof hooks.check === 'function' ? hooks.check : () => check();
     const src = join(dir, 'source.html');
@@ -498,6 +536,7 @@ export function mountScene(ctx) {
       else if (depth >= 2) marks.push({ path: c.steps[c.steps.length - 1].selector, key: c.id, prefix: c.steps.slice(0, -1).map(x => x.label) });
     }
     const out = [];
+    const failures = [];
     let b = null;
     try {
       b = await ensureBrowser();
@@ -541,11 +580,16 @@ export function mountScene(ctx) {
           if (typeof sanitizeRp1 === 'function') { try { const s = sanitizeRp1(rp1); if (s && s.text) rp1 = s.text; } catch {} }
           out.push({ key: states[i].key, label: states[i].label, steps: states[i].steps, rp1Text: rp1, summary: (imp && imp.summary) || null });
           detail(`已采集 ${i + 1}/${states.length}：${states[i].label}`);
+        } catch (e) {
+          if (e && (e.canceled || e.code === 'E_CANCELED')) throw e;
+          if (!opts.isolateFailures || states[i].key === '__base__') throw e;
+          failures.push({ stateId: states[i].key, label: states[i].label, error: String((e && e.message) || e) });
+          detail(`「${states[i].label}」采集失败，已跳过继续`);
         } finally {
           try { await page.close(); } catch {}
         }
       }
-      return out;
+      return opts.isolateFailures ? { states: out, failures } : out;
     } finally {
       try { if (b) await b.close(); } catch {}
     }
@@ -860,6 +904,20 @@ export function mountScene(ctx) {
   function snapshotPreviewFile(dir, stateId) {
     return join(dir, 'previews', safeId(stateId) + '.jpg');
   }
+  function snapshotPreviewMetaFile(dir, stateId) {
+    return join(dir, 'previews', safeId(stateId) + '.json');
+  }
+  function snapshotPreviewDataUrl(file) {
+    return 'data:image/jpeg;base64,' + readFileSync(file).toString('base64');
+  }
+  function readSnapshotPreviewMeta(dir, stateId) {
+    try {
+      const f = snapshotPreviewMetaFile(dir, stateId);
+      if (!existsSync(f)) return null;
+      const m = JSON.parse(readFileSync(f, 'utf8'));
+      return m && typeof m === 'object' ? m : null;
+    } catch { return null; }
+  }
 
   /**
    * 按操作步骤回放并截取「操作后的画面」，只用于选择列表里的缩略预览，不参与生成。
@@ -877,27 +935,46 @@ export function mountScene(ctx) {
       b = await ensureBrowser();
       const page = await b.openPage('about:blank');
       try {
+        // 操作前底图：用于放大预览里的「操作前 / 操作后」对比，整个源文件只截一次。
+        const baseFile = snapshotPreviewFile(dir, '__base__');
+        if (!existsSync(baseFile) || statSync(baseFile).size <= 0) {
+          await page.navigate(url, 30000);
+          await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
+          await sleep(400);
+          const shot = await page.screenshot({ format: 'jpeg' });
+          const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
+          if (buf.length) writeFileSync(baseFile, buf);
+        }
         for (const c of cands) {
+          if (String(c.id) === '__base__') {
+            results[c.id] = { ok: existsSync(baseFile) && statSync(baseFile).size > 0, cached: true, changed: false };
+            continue;
+          }
           const file = snapshotPreviewFile(dir, c.id);
           if (existsSync(file) && statSync(file).size > 0) {
-            results[c.id] = { ok: true, cached: true };
+            const m = readSnapshotPreviewMeta(dir, c.id);
+            results[c.id] = { ok: true, cached: true, changed: m && typeof m.changed === 'boolean' ? m.changed : null };
             continue;
           }
           try {
             await page.navigate(url, 30000);
             await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
             await sleep(360);
+            const beforeSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
             for (const st of (c.steps || [])) {
               const rr = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
               if (!rr || !rr.ok) throw new Error('操作「' + (st.label || '') + '」点不动：' + ((rr && rr.error) || '找不到控件'));
               await sleep(200);
             }
             await sleep(260);
+            const afterSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
             const shot = await page.screenshot({ format: 'jpeg' });
             const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
             if (!buf.length) throw new Error('没有截到画面');
             writeFileSync(file, buf);
-            results[c.id] = { ok: true, cached: false };
+            const changed = String(beforeSig) !== String(afterSig);
+            writeFileSync(snapshotPreviewMetaFile(dir, c.id), JSON.stringify({ changed, at: Date.now() }), 'utf8');
+            results[c.id] = { ok: true, cached: false, changed };
           } catch (e) {
             results[c.id] = { ok: false, error: String((e && e.message) || e) };
           }
@@ -924,31 +1001,53 @@ export function mountScene(ctx) {
     const wanted = Array.isArray(stateIds) ? stateIds.map(String).slice(0, 12) : [];
     const previews = {};
     const todo = [];
+    const needBase = [];
     for (const id of wanted) {
-      let c = null;
-      if (id === '__initial__') c = { id: '__initial__', label: '初始画面', steps: [] };
-      else c = (meta.candidates || []).find((x) => String(x.id) === id) || null;
+      if (id === '__base__' || id === '__initial__') {
+        needBase.push(id);
+        continue;
+      }
+      const c = (meta.candidates || []).find((x) => String(x.id) === id) || null;
       if (!c) {
         previews[id] = { ok: false, error: '找不到这个画面，请重新读取网页' };
         continue;
       }
       const file = snapshotPreviewFile(meta.dir, id);
       if (existsSync(file) && statSync(file).size > 0) {
-        previews[id] = { ok: true, cached: true, dataUrl: 'data:image/jpeg;base64,' + readFileSync(file).toString('base64') };
+        const m = readSnapshotPreviewMeta(meta.dir, id);
+        previews[id] = { ok: true, cached: true, changed: m && typeof m.changed === 'boolean' ? m.changed : null, dataUrl: snapshotPreviewDataUrl(file) };
       } else {
         todo.push(c);
       }
     }
+    const baseFile = snapshotPreviewFile(meta.dir, '__base__');
+    const baseExisted = existsSync(baseFile) && statSync(baseFile).size > 0;
     if (todo.length) {
       const res = await generateSnapshotPreviews(meta.dir, todo);
       for (const c of todo) {
         const r = res[c.id] || { ok: false, error: '预览生成失败' };
         const file = snapshotPreviewFile(meta.dir, c.id);
         if (r.ok && existsSync(file) && statSync(file).size > 0) {
-          previews[c.id] = { ok: true, cached: !!r.cached, dataUrl: 'data:image/jpeg;base64,' + readFileSync(file).toString('base64') };
+          const m = readSnapshotPreviewMeta(meta.dir, c.id);
+          previews[c.id] = {
+            ok: true, cached: !!r.cached,
+            changed: typeof r.changed === 'boolean' ? r.changed : (m && typeof m.changed === 'boolean' ? m.changed : null),
+            dataUrl: snapshotPreviewDataUrl(file),
+          };
         } else {
           previews[c.id] = { ok: false, error: r.error || '预览生成失败' };
         }
+      }
+    }
+    if (needBase.length) {
+      if (!existsSync(baseFile) || statSync(baseFile).size <= 0) {
+        await generateSnapshotPreviews(meta.dir, [{ id: '__base__' }]);
+      }
+      if (existsSync(baseFile) && statSync(baseFile).size > 0) {
+        const dataUrl = snapshotPreviewDataUrl(baseFile);
+        for (const id of needBase) previews[id] = { ok: true, cached: baseExisted, changed: null, dataUrl };
+      } else {
+        for (const id of needBase) previews[id] = { ok: false, error: '没有截到操作前画面' };
       }
     }
     return { previews };
@@ -983,18 +1082,29 @@ export function mountScene(ctx) {
     }
     const selectedCands = [];
     const missing = [];
+    const labelMap = (snap.stateLabelOverrides && typeof snap.stateLabelOverrides === 'object')
+      ? snap.stateLabelOverrides
+      : ((artifact.options && artifact.options.stateLabels && typeof artifact.options.stateLabels === 'object') ? artifact.options.stateLabels : {});
     for (const id of stateIds) {
       const c = allCands.find((x) => x.id === id);
-      if (c) selectedCands.push(c); else missing.push(id);
+      if (!c) { missing.push(id); continue; }
+      const ov = labelMap[id];
+      selectedCands.push(ov && typeof ov === 'string' && ov.trim() ? { ...c, label: ov.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 40) } : c);
     }
     if (missing.length) {
       throw Object.assign(new Error(`找不到之前选择的场景：${missing.join('、')}；源文件可能已变化，请重新生成`), { code: 'E_STATE_MISSING' });
     }
     progress('capture', 2, 4 + selectedCands.length, autoMode ? `自动挑选代表画面：初始页面 + ${selectedCands.length} 个代表状态` : `逐个采集画面：初始页面 + ${selectedCands.length} 个场景`);
-    const captured = await captureStates('task', meta.dir, meta.title || baseName, allCands, selectedCands, null, hooks);
+    const capturedRes = await captureStates('task', meta.dir, meta.title || baseName, allCands, selectedCands, null, hooks, { isolateFailures: true });
+    const captured = capturedRes.states;
+    const failures = capturedRes.failures || [];
     check();
     const baseState = captured[0];
     const selectedStates = captured.slice(1);
+    if (failures.length && selectedStates.length === 0 && stateIds.length > 0 && !initialOnly) {
+      const msg = '所选画面都没能采集：' + failures.map((f) => '「' + f.label + '」' + f.error).join('；');
+      throw Object.assign(new Error(msg), { code: 'E_SNAPSHOT_CAPTURE_FAILED' });
+    }
     const merged = flatLayout
       ? mergeFlatPagesRp1([baseState, ...selectedStates], `平铺-${baseName}`)
       : mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false });
@@ -1026,6 +1136,7 @@ export function mountScene(ctx) {
         }));
       }
     } catch { pages = []; }
+    const failedStates = failures.map((f) => ({ stateId: f.stateId, label: f.label, error: f.error }));
     return {
       ok: true,
       rpPath: join(outRoot, rpName),
@@ -1036,7 +1147,16 @@ export function mountScene(ctx) {
       rpVersionUsed: built.rpVersionUsed || rpVersion || 11,
       rpWarning: built.rpWarning || '',
       elapsedMs: Date.now() - t0,
-      warnings: [],
+      warnings: failedStates.map((f) => '「' + f.label + '」未能采集：' + f.error),
+      artifactPatch: {
+        snapshot: {
+          ...snap,
+          stateLabels: selectedStates.map((s) => s.label),
+          stateCount: selectedStates.length,
+          partStateIds: selectedStates.map((s) => s.key),
+          failedStates,
+        },
+      },
     };
   }
 

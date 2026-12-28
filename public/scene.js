@@ -66,6 +66,14 @@
         <button class="sc-mini" data-r="selNone" type="button">取消全选</button>
         <span class="sc-tools-tip" data-r="tooltip">已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾</span>
       </div>
+      <div class="sc-tools sc-tools--find">
+        <input class="sc-search" data-r="search" type="search" placeholder="搜索画面名称、操作路径或位置…" aria-label="搜索画面">
+        <label class="sc-check"><input type="checkbox" data-r="onlySel"><span>只看已选</span></label>
+        <span class="sc-seg" role="group" aria-label="分组方式">
+          <button type="button" class="sc-segbtn on" data-gview="category" aria-pressed="true">按类别</button>
+          <button type="button" class="sc-segbtn" data-gview="path" aria-pressed="false">按操作路径</button>
+        </span>
+      </div>
       <div class="sc-list" data-r="list"></div>
       <div class="sc-help">每个勾选的画面会变成一个 Axure 画面（弹窗保留遮罩；需要先点别的按钮才出现的画面，标题会写明前置操作）。生成方式在下面可选：多页跳转保留画面间跳转、画面多时自动分卷；平铺一页把初始页面和所选画面铺在同一页。两种都选就各生成一份。</div>
     </section>
@@ -98,9 +106,19 @@
   </div></div>
   <div class="sc-lightbox" data-r="lightbox" hidden role="dialog" aria-modal="true" aria-label="操作后画面预览">
     <div class="sc-lightbox-box" role="document">
-      <div class="sc-lightbox-hd"><b data-r="lbTitle">画面预览</b><button type="button" class="sc-lb-close" data-r="lbClose">关闭</button></div>
+      <div class="sc-lightbox-hd">
+        <div class="sc-lb-titlewrap"><b data-r="lbTitle">画面预览</b><input type="text" class="sc-lb-name" data-r="lbName" maxlength="40" hidden aria-label="画面名称"></div>
+        <div class="sc-lightbox-tools">
+          <div class="sc-lb-views" data-r="lbViews" hidden role="group" aria-label="操作前后对比">
+            <button type="button" class="sc-lb-view" data-lbview="before" aria-pressed="false">操作前</button>
+            <button type="button" class="sc-lb-view on" data-lbview="after" aria-pressed="true">操作后</button>
+          </div>
+          <button type="button" class="sc-lb-rename" data-r="lbRename">改名</button>
+          <button type="button" class="sc-lb-close" data-r="lbClose">关闭</button>
+        </div>
+      </div>
       <div class="sc-lightbox-body"><img data-r="lbImg" alt="操作后的画面预览" hidden><div class="sc-lightbox-msg" data-r="lbMsg" hidden>正在生成预览…</div></div>
-      <div class="sc-lightbox-ft"><span data-r="lbSub"></span><span>点击空白处或按 Esc 关闭</span></div>
+      <div class="sc-lightbox-ft"><span><span data-r="lbSub"></span><span class="sc-lb-warn" data-r="lbWarn" hidden>未检测到画面变化</span></span><span>点击空白处或按 Esc 关闭</span></div>
     </div>
   </div>`;
 
@@ -111,7 +129,7 @@
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null, lightboxId: null, lightboxPrevFocus: null };
+    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null, lightboxId: null, lightboxPrevFocus: null, lbView: 'after', renaming: false, customLabels: new Map(), search: '', onlySelected: false, groupMode: 'category', collapsed: new Set(), _displayGroups: null, restored: false };
     const lbEl = r('lightbox');
     if (lbEl) {
       lbEl.addEventListener('click', (e) => { if (e.target === lbEl) closeLightbox(); });
@@ -119,6 +137,23 @@
     }
     const lbClose = r('lbClose');
     if (lbClose) lbClose.addEventListener('click', (e) => { e.preventDefault(); closeLightbox(); });
+    const lbViews = r('lbViews');
+    if (lbViews) lbViews.addEventListener('click', (e) => {
+      const b = e.target && e.target.closest ? e.target.closest('[data-lbview]') : null;
+      if (!b || !st.lightboxId) return;
+      st.lbView = b.getAttribute('data-lbview') === 'before' ? 'before' : 'after';
+      lightboxPaint();
+    });
+    const lbRename = r('lbRename');
+    if (lbRename) lbRename.addEventListener('click', () => startLightboxRename());
+    const lbName = r('lbName');
+    if (lbName) {
+      lbName.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitLightboxRename(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelLightboxRename(); }
+      });
+      lbName.addEventListener('blur', () => { if (st.renaming) commitLightboxRename(); });
+    }
     const orderLayouts = () => ['collection', 'flat'].filter(x => st.layouts.has(x));
 
     function setBanner(msg, kind) {
@@ -135,6 +170,45 @@
     function maxPerVolume() { return (st.info && st.info.volumePolicy && st.info.volumePolicy.maxStatePagesPerVolume) || 24; }
     function stopPoll() { if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; } st.pollBusy = false; }
 
+    function allStatesOf(info) { const a = []; for (const g of ((info && info.groups) || [])) for (const s of (g.states || [])) a.push(s); return a; }
+    function displayLabelOf(s, id) {
+      const k = String(s && s.stateId != null ? s.stateId : id);
+      return st.customLabels.get(k) || (s && (s.label || s.stateId)) || k;
+    }
+    function loadScenePrefs(info) {
+      const out = { ids: [], labels: {} };
+      try {
+        const raw = localStorage.getItem('caiye.scene.prefs.v1.' + String((info && info.sourceSha256) || ''));
+        if (!raw) return out;
+        const d = JSON.parse(raw);
+        if (d && Array.isArray(d.stateIds)) out.ids = d.stateIds.map(String);
+        if (d && d.labels && typeof d.labels === 'object') {
+          const valid = new Set(allStatesOf(info).map((s) => String(s.stateId)));
+          for (const [k, v] of Object.entries(d.labels)) {
+            if (valid.has(String(k)) && typeof v === 'string' && v.trim()) out.labels[String(k)] = v.trim().slice(0, 40);
+          }
+        }
+      } catch (e) {}
+      return out;
+    }
+    function saveScenePrefs() {
+      if (!st.info) return;
+      try {
+        const labels = {};
+        for (const [id, name] of st.customLabels) labels[id] = name;
+        localStorage.setItem('caiye.scene.prefs.v1.' + String(st.info.sourceSha256 || ''), JSON.stringify({ stateIds: Array.from(st.selected), labels }));
+      } catch (e) {}
+    }
+    function resetPicking() {
+      st.customLabels = new Map(); st.search = ''; st.onlySelected = false; st.groupMode = 'category'; st.collapsed = new Set(); st._displayGroups = null; st.restored = false;
+      const se = r('search'); if (se) se.value = '';
+      const os = r('onlySel'); if (os) os.checked = false;
+      host.querySelectorAll('[data-gview]').forEach((b) => {
+        const on = b.getAttribute('data-gview') === 'category';
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+
     const cssId = (v) => (window.CSS && typeof CSS.escape === 'function') ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
     function thumbEl(id) { return host.querySelector('[data-r="list"] [data-thumb="' + cssId(id) + '"]'); }
     function paintThumb(el, id) {
@@ -142,16 +216,23 @@
       const p = st.previews.get(id);
       if (!p) { el.innerHTML = '<span class="sc-thumb-msg">预览生成中</span>'; el.title = '点击放大查看操作后的画面（预览生成中）'; return; }
       el.textContent = '';
-      el.title = p.error ? String(p.error) : '点击放大查看操作后的画面';
+      el.classList.remove('has', 'unchanged');
       if (p.dataUrl) {
+        el.title = p.changed === false ? '未检测到画面变化 · 点击放大查看' : '点击放大查看操作后的画面';
         const img = document.createElement('img');
         img.src = p.dataUrl; img.alt = ''; img.draggable = false;
         el.appendChild(img); el.classList.add('has');
+        if (p.changed === false) {
+          const flag = document.createElement('span');
+          flag.className = 'sc-thumb-flag'; flag.textContent = '未变化';
+          el.appendChild(flag); el.classList.add('unchanged');
+        }
       } else {
+        el.title = p.error ? String(p.error) : '点击放大查看操作后的画面';
         const msg = document.createElement('span');
         msg.className = 'sc-thumb-msg';
-        msg.textContent = p.error ? '暂无预览' : '预览生成中';
-        el.appendChild(msg); el.classList.remove('has');
+        msg.textContent = p.error ? '点不开' : '预览生成中';
+        el.appendChild(msg);
       }
     }
     function stateMetaOf(id) {
@@ -161,34 +242,88 @@
     function lightboxPaint() {
       const id = st.lightboxId; const lb = r('lightbox'); if (!id || !lb || lb.hidden) return;
       const img = r('lbImg'), msg = r('lbMsg'); if (!img || !msg) return;
-      const p = st.previews.get(id);
+      const before = st.lbView === 'before';
+      const target = before ? '__base__' : id;
+      const p = st.previews.get(target);
       if (p && p.dataUrl) {
         img.src = p.dataUrl; img.hidden = false; msg.hidden = true;
       } else {
         img.hidden = true; img.removeAttribute('src'); msg.hidden = false;
-        msg.textContent = p && p.error ? '这个画面暂时无法预览' : '正在生成预览…';
+        msg.textContent = p && p.error
+          ? (before ? '操作前画面暂时不可用' : '这个画面暂时无法预览')
+          : (before ? '正在生成操作前画面…' : '正在生成预览…');
         msg.title = p && p.error ? String(p.error) : '';
       }
+      const views = r('lbViews');
+      if (views) views.hidden = !(id !== '__initial__' && id !== '__base__');
+      views && views.querySelectorAll('[data-lbview]').forEach((b) => {
+        const on = b.getAttribute('data-lbview') === (before ? 'before' : 'after');
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      const warn = r('lbWarn');
+      if (warn) warn.hidden = !(!before && id !== '__initial__' && id !== '__base__' && p && p.changed === false);
     }
     function openLightbox(id) {
       const s = stateMetaOf(id); if (!s) return;
-      st.lightboxId = id; st.lightboxPrevFocus = document.activeElement;
+      st.lightboxId = id; st.lightboxPrevFocus = document.activeElement; st.lbView = 'after'; st.renaming = false;
       const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
-      r('lbTitle').textContent = s.label || id;
+      const t = r('lbTitle'), inp = r('lbName');
+      t.textContent = displayLabelOf(s, id); t.hidden = false;
+      if (inp) { inp.hidden = true; inp.value = ''; }
+      const ren = r('lbRename'); if (ren) ren.hidden = !(id !== '__initial__' && id !== '__base__');
       r('lbSub').textContent = steps.length > 1
         ? '前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]
         : (steps.length === 1 ? '点击「' + steps[0] + '」后的画面' : '当前初始画面');
       r('lightbox').hidden = false;
-      lightboxPaint();
       if (!st.previews.has(id)) { st.previewQueue.add(id); schedulePreviewFlush(0); }
+      if (id !== '__initial__' && id !== '__base__' && !st.previews.has('__base__')) {
+        st.previewQueue.add('__base__'); schedulePreviewFlush(0);
+      }
+      lightboxPaint();
       const c = r('lbClose'); if (c && typeof c.focus === 'function') { try { c.focus(); } catch (e) {} }
     }
     function closeLightbox() {
       const lb = r('lightbox'); if (!lb || lb.hidden) return;
-      lb.hidden = true; st.lightboxId = null;
+      lb.hidden = true; st.lightboxId = null; st.renaming = false;
+      const t = r('lbTitle'), inp = r('lbName');
+      if (t) t.hidden = false; if (inp) inp.hidden = true;
       const img = r('lbImg'); if (img) img.removeAttribute('src');
       const pf = st.lightboxPrevFocus; st.lightboxPrevFocus = null;
       if (pf && typeof pf.focus === 'function') { try { pf.focus(); } catch (e) {} }
+    }
+    function startLightboxRename() {
+      const id = st.lightboxId; if (!id || id === '__initial__' || id === '__base__') return;
+      const s = stateMetaOf(id); if (!s) return;
+      st.renaming = true;
+      const inp = r('lbName'), t = r('lbTitle'), ren = r('lbRename');
+      if (inp) { inp.value = displayLabelOf(s, id); inp.hidden = false; }
+      if (t) t.hidden = true; if (ren) ren.hidden = true;
+      try { if (inp) { inp.focus(); inp.select(); } } catch (e) {}
+    }
+    function cancelLightboxRename() {
+      if (!st.renaming) return;
+      st.renaming = false;
+      const inp = r('lbName'), t = r('lbTitle'), ren = r('lbRename');
+      if (inp) { inp.hidden = true; inp.value = ''; }
+      if (t) t.hidden = false;
+      if (ren) ren.hidden = !(st.lightboxId && st.lightboxId !== '__initial__' && st.lightboxId !== '__base__');
+      const c = r('lbClose'); try { c && c.focus(); } catch (e) {}
+    }
+    function commitLightboxRename() {
+      if (!st.renaming) return;
+      st.renaming = false;
+      const id = st.lightboxId, s = stateMetaOf(id), inp = r('lbName'), t = r('lbTitle'), ren = r('lbRename');
+      const name = (inp && inp.value ? inp.value : '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (id && s && name) {
+        const orig = s.label || id;
+        if (name !== orig) st.customLabels.set(id, name); else st.customLabels.delete(id);
+      }
+      if (inp) { inp.hidden = true; inp.value = ''; }
+      if (t) { t.hidden = false; if (id && s) t.textContent = displayLabelOf(s, id); }
+      if (ren) ren.hidden = !(id && id !== '__initial__' && id !== '__base__');
+      saveScenePrefs();
+      if (st.info) renderGroups();
+      const c = r('lbClose'); try { c && c.focus(); } catch (e) {}
     }
     function resetPreviews() {
       if (st.previewObs) { try { st.previewObs.disconnect(); } catch (e) {} st.previewObs = null; }
@@ -212,18 +347,18 @@
         if (!res || !res.ok) throw new Error((res && res.error && (res.error.message || res.error)) || '预览生成失败');
         for (const id of ids) {
           const p = res.previews && res.previews[id];
-          if (p && p.ok && p.dataUrl) st.previews.set(id, { dataUrl: p.dataUrl });
+          if (p && p.ok && p.dataUrl) st.previews.set(id, { dataUrl: p.dataUrl, changed: typeof p.changed === 'boolean' ? p.changed : null });
           else st.previews.set(id, { error: (p && p.error) || '暂无预览' });
           paintThumb(thumbEl(id), id);
         }
-        if (ids.includes(st.lightboxId)) lightboxPaint();
+        if (st.lightboxId && (ids.includes(st.lightboxId) || ids.includes('__base__'))) lightboxPaint();
       } catch (e) {
         if (seq !== st.seq) return;
         for (const id of ids) {
           st.previews.set(id, { error: '预览生成失败' });
           paintThumb(thumbEl(id), id);
         }
-        if (ids.includes(st.lightboxId)) lightboxPaint();
+        if (st.lightboxId && (ids.includes(st.lightboxId) || ids.includes('__base__'))) lightboxPaint();
       } finally {
         if (seq === st.seq) {
           st.previewBusy = false;
@@ -255,24 +390,70 @@
       }
     }
 
+    function buildDisplayGroups() {
+      const info = st.info; if (!info) return [];
+      let src;
+      if (st.groupMode === 'path') {
+        const map = new Map();
+        for (const g of (info.groups || [])) for (const s of (g.states || [])) {
+          const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
+          const path = steps.length > 1 ? steps.slice(0, -1).join(' → ') : '页面顶层';
+          if (!map.has(path)) map.set(path, {
+            groupId: 'path-' + map.size, kind: 'path',
+            label: path === '页面顶层' ? '页面顶层操作' : '先点：' + path,
+            desc: path === '页面顶层' ? '不需要前置操作、直接在页面上点的画面' : '进入这条路径后能选的后续画面',
+            states: [],
+          });
+          map.get(path).states.push(s);
+        }
+        src = Array.from(map.values());
+      } else {
+        src = (info.groups || []).map((g) => ({ ...g, states: (g.states || []).slice() }));
+      }
+      const q = st.search.trim().toLowerCase();
+      const out = [];
+      for (const g of src) {
+        let states = g.states.filter((s) => !st.onlySelected || st.selected.has(s.stateId));
+        if (q) states = states.filter((s) => {
+          const hay = [displayLabelOf(s, s.stateId), s.label || '', s.context || '',
+            (s.steps || []).map((x) => (x && x.label) || '').join(' '), g.label || '', g.desc || ''].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+        if (states.length) out.push({ ...g, states });
+      }
+      return out;
+    }
+
     function renderGroups() {
       const info = st.info; const list = r('list'); if (!info || !list) return;
+      const groups = buildDisplayGroups(); st._displayGroups = groups;
       const tip = r('tooltip');
-      if (tip) tip.textContent = info.initialOnlyFallback ? '当前网页没有可点选的内部画面，已默认保留初始页面，可直接生成' : '已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾';
+      if (tip) {
+        const baseTip = info.initialOnlyFallback ? '当前网页没有可点选的内部画面，已默认保留初始页面，可直接生成' : '已按类别勾好代表画面（每类 1–2 个）；同一类想看更多，再自己勾';
+        const shown = groups.reduce((n, g) => n + g.states.length, 0);
+        tip.textContent = baseTip + (st.restored ? ' · 已恢复上次勾选' : '') + (st.search.trim() || st.onlySelected ? ' · 当前显示 ' + shown + ' 个' : '');
+      }
       let h = '';
-      for (const g of (info.groups || [])) {
+      if (!groups.length) h = '<div class="sc-empty">没有匹配的画面。可以清空搜索，或取消「只看已选」。</div>';
+      for (const g of groups) {
         const total = (g.states || []).length;
         const sel = (g.states || []).filter(s => st.selected.has(s.stateId)).length;
         const desc = g.desc ? `<span class="sc-gdesc">${esc(g.desc)}</span>` : '';
-        const gid = esc(g.groupId);
-        h += `<div class="sc-group" data-gid="${gid}"><span class="sc-gtitle"><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span>${desc}</span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button><span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
+        const gidRaw = String(g.groupId); const gid = esc(gidRaw);
+        const collapseAllowed = !st.search.trim() && !st.onlySelected;
+        const collapsed = collapseAllowed && st.collapsed.has(gidRaw);
+        h += `<div class="sc-group" data-gid="${gid}"><span class="sc-gtitle"><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span>${desc}</span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button>${collapseAllowed ? `<button type="button" class="sc-gfold" data-gfold="${gid}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开这一类' : '收起这一类'}">${collapsed ? '展开' : '收起'}</button>` : ''}<span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
+        if (collapsed) continue;
         for (const s of (g.states || [])) {
           const on = st.selected.has(s.stateId);
-          const steps = (s.steps || []).map(x => x.label).filter(Boolean);
-          let sub = '';
-          if (steps.length > 1) sub = '前置：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1];
-          if (s.reason) sub += (sub ? ' · ' : '') + s.reason;
-          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
+          const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
+          const parts = [];
+          if (steps.length > 1) parts.push('前置：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]);
+          if (s.context) parts.push('位置：' + s.context);
+          if (s.reason) parts.push(s.reason);
+          const sub = parts.join(' · ');
+          const shownLabel = displayLabelOf(s, s.stateId);
+          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(shownLabel)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
         }
       }
       const keepTop = list.scrollTop;
@@ -287,8 +468,8 @@
     }
     function syncSelection() {
       const info = st.info; if (!info) return;
-      for (const g of (info.groups || [])) {
-        const el = host.querySelector('[data-gcnt="' + (window.CSS && CSS.escape ? CSS.escape(g.groupId) : g.groupId) + '"]');
+      for (const g of (st._displayGroups || [])) {
+        const el = host.querySelector('[data-gcnt="' + cssId(g.groupId) + '"]');
         if (el) el.textContent = (g.states || []).filter(s => st.selected.has(s.stateId)).length + '/' + (g.states || []).length;
       }
       r('selCount').textContent = '已选 ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' 个画面';
@@ -327,6 +508,10 @@
         ptxt = '生成平铺一页 Axure 原型';
         pinfo = `已选 ${n} 个画面 → 1 页平铺（含初始页面共 ${n + 1} 个画面）`;
         pdesc = '把初始页面和所选的每个画面按网格平铺在同一个 Axure 页面里，不分卷；适合一次看全所有状态。';
+      }
+      if (n > 0 && !initialFallback) {
+        const estSec = Math.max(8, Math.round(n * 2.4 + (wantColl ? volCount * 8 : 0) + (wantFlat ? 8 : 0)));
+        pdesc += ' 预计约 ' + (estSec < 60 ? estSec + ' 秒' : Math.ceil(estSec / 60) + ' 分钟') + '（粗略估计，仅供参考）。';
       }
       if (pt) pt.textContent = ptxt;
       r('planInfo').textContent = pinfo; r('planDesc').textContent = pdesc;
@@ -400,12 +585,20 @@
         const pg = Number(a.pageCount) || (Array.isArray(a.pages) ? a.pages.length : 0);
         const labels = (a.snapshot && Array.isArray(a.snapshot.stateLabels)) ? a.snapshot.stateLabels : [];
         const isFlat = !!(a.snapshot && a.snapshot.layout === 'flat');
-        const idx = pg >= 1 ? `<img src="/api/artifacts/${encodeURIComponent(a.id)}/preview?page=1" alt="第 1 页预览" loading="lazy">` : '';
+        const idx = pg >= 1 ? `<img data-prev="${esc(a.id)}" src="/api/artifacts/${encodeURIComponent(a.id)}/preview?page=1" alt="第 1 页预览" loading="lazy">` : '';
+        const pageOpts = [];
+        for (let pi = 1; pi <= pg; pi++) {
+          const plabel = pi === 1 ? '初始页面' : (labels[pi - 2] || ('画面 ' + (pi - 1)));
+          pageOpts.push(`<option value="${pi}">第 ${pi} 页 · ${esc(plabel)}</option>`);
+        }
+        const pager = pg > 1 ? `<select class="sc-pagesel" data-pagefor="${esc(a.id)}" aria-label="选择要预览的页">${pageOpts.join('')}</select>` : '';
+        const fails = (a.snapshot && Array.isArray(a.snapshot.failedStates)) ? a.snapshot.failedStates : [];
+        const failTxt = fails.length ? `<div class="sc-ofail">有 ${fails.length} 个画面未能采集，已跳过：${esc(fails.map((f) => '「' + (f.label || f.stateId) + '」' + (f.error ? '（' + f.error + '）' : '')).join('；'))}</div>` : '';
         const partTxt = (a.snapshot && a.snapshot.parts > 1) ? ` · 第 ${a.snapshot.part}/${a.snapshot.parts} 卷` : '';
         const metaTxt = isFlat
           ? `平铺 1 页 · 含 ${1 + (Number(a.snapshot.stateCount) || labels.length)} 个画面 · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x`
           : `${pg} 页${partTxt} · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x`;
-        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">含画面：初始页面、${esc(labels.join('、'))}</div>` : ''}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
+        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">含画面：初始页面、${esc(labels.join('、'))}</div>` : ''}${pager}${failTxt}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
       }
       box.innerHTML = h;
       sec.hidden = !(done.length || bad.length);
@@ -417,6 +610,7 @@
       if (!file) return;
       const seq = ++st.seq; stopPoll();
       resetPreviews();
+      resetPicking();
       st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
       r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取网页、找出点按后会变化的地方…';
       setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
@@ -440,6 +634,13 @@
         if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取可选画面失败');
         withInitialFallback(g);
         st.info = g; st.selected = new Set((g.defaultSelection && g.defaultSelection.stateIds) || []);
+        const prefs = loadScenePrefs(g);
+        const validIds = new Set(allStatesOf(g).map((s) => String(s.stateId)));
+        if (prefs.ids.length) {
+          const kept = prefs.ids.filter((id) => validIds.has(id));
+          if (kept.length) { st.selected = new Set(kept); st.restored = true; }
+        }
+        for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
         r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有发现点按后会变化的内部画面，已默认保留初始画面' : `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true);
@@ -460,8 +661,17 @@
       const layouts = initialFallback ? ['collection'] : orderLayouts();
       if (!layouts.length) { setBanner('先选择生成方式：多页跳转、平铺一页，或两个都选。', 'warn'); return; }
       const realIds = initialFallback ? [] : ids;
+      const labelOverrides = {};
+      for (const id of ids) {
+        const s = stateMetaOf(id); if (!s) continue;
+        const custom = st.customLabels.get(String(id));
+        const orig = s.label || id;
+        if (custom && custom !== orig) labelOverrides[String(id)] = custom.slice(0, 40);
+      }
+      const labelKey = Object.keys(labelOverrides).length
+        ? '|L' + hashStr(Object.keys(labelOverrides).sort().map((k) => k + '\u0001' + labelOverrides[k]).join('\u0002')) : '';
       const rpVersion = curRpVersion();
-      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(',') + (initialFallback ? '|initial' : ''));
+      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(',') + (initialFallback ? '|initial' : '') + labelKey);
       setBanner('');
       st.busy = 'generating'; refreshM0(); stopPoll();
       st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: layouts.length, totalPages: 0, t0: Date.now() };
@@ -474,7 +684,7 @@
           const layout = layouts[i];
           r('bar').style.width = (10 + Math.round((i / layouts.length) * 30)) + '%';
           r('detail').textContent = `已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`;
-          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout } });
+          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout, ...(Object.keys(labelOverrides).length ? { stateLabels: labelOverrides } : {}) } });
           if (!st.gen) return;
           if (!res.ok) { firstErr = (res.error && (res.error.message || res.error)) || '提交生成失败'; continue; }
           const got = Array.isArray(res.artifactIds) ? res.artifactIds.slice() : [];
@@ -507,7 +717,9 @@
       if (!st.info || !cb || st.gen || st.busy) return;
       const id = cb.getAttribute('data-sid');
       if (cb.checked) st.selected.add(id); else st.selected.delete(id);
+      st.restored = false;
       syncSelection();
+      saveScenePrefs();
     });
     list.addEventListener('click', (e) => {
       const th = e.target && e.target.closest ? e.target.closest('[data-thumb]') : null;
@@ -517,15 +729,24 @@
         if (id) openLightbox(id);
         return;
       }
+      const fold = e.target && e.target.closest ? e.target.closest('[data-gfold]') : null;
+      if (fold && st.info) {
+        const gid = fold.getAttribute('data-gfold');
+        if (st.collapsed.has(gid)) st.collapsed.delete(gid); else st.collapsed.add(gid);
+        renderGroups();
+        return;
+      }
       const btn = e.target && e.target.closest ? e.target.closest('button[data-gact]') : null;
       if (!btn || !st.info || st.gen || st.busy) return;
       const gid = btn.getAttribute('data-gid'); const act = btn.getAttribute('data-gact');
-      const g = (st.info.groups || []).find(x => String(x.groupId) === String(gid));
+      const g = (st._displayGroups || []).find(x => String(x.groupId) === String(gid));
       if (!g) return;
       for (const s of (g.states || [])) {
         if (act === 'all') st.selected.add(s.stateId); else st.selected.delete(s.stateId);
       }
+      st.restored = false;
       renderGroups();
+      saveScenePrefs();
     });
     list.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -535,9 +756,23 @@
       const id = th.getAttribute('data-thumb');
       if (id) openLightbox(id);
     });
-    r('selRec').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set((st.info.defaultSelection && st.info.defaultSelection.stateIds) || []); renderGroups(); });
-    r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); renderGroups(); });
-    r('selNone').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); renderGroups(); });
+    r('selRec').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set((st.info.defaultSelection && st.info.defaultSelection.stateIds) || []); st.restored = false; renderGroups(); saveScenePrefs(); });
+    r('selAll').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); for (const g of (st.info.groups || [])) for (const s of (g.states || [])) st.selected.add(s.stateId); st.restored = false; renderGroups(); saveScenePrefs(); });
+    r('selNone').addEventListener('click', () => { if (!st.info || st.gen || st.busy) return; st.selected = new Set(); st.restored = false; renderGroups(); saveScenePrefs(); });
+    const searchEl = r('search');
+    if (searchEl) searchEl.addEventListener('input', () => { st.search = searchEl.value || ''; renderGroups(); });
+    const onlySelEl = r('onlySel');
+    if (onlySelEl) onlySelEl.addEventListener('change', () => { st.onlySelected = !!onlySelEl.checked; renderGroups(); });
+    host.querySelectorAll('[data-gview]').forEach((btn) => btn.addEventListener('click', () => {
+      const mode = btn.getAttribute('data-gview') === 'path' ? 'path' : 'category';
+      if (st.groupMode === mode) return;
+      st.groupMode = mode; st.collapsed = new Set();
+      host.querySelectorAll('[data-gview]').forEach((b) => {
+        const on = b.getAttribute('data-gview') === mode;
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      renderGroups();
+    }));
     host.querySelectorAll('input[type="checkbox"][data-r="layCollection"],input[type="checkbox"][data-r="layFlat"]').forEach(el => el.addEventListener('change', () => {
       if (st.gen || st.busy) { renderStep3(); return; }
       const v = el.value === 'flat' ? 'flat' : 'collection';
@@ -561,9 +796,19 @@
       } catch (err) { setBanner('操作失败：' + ((err && err.message) || String(err)), 'bad'); }
       finally { b.disabled = false; }
     });
+    r('outputs').addEventListener('change', (e) => {
+      const sel = e.target && e.target.closest ? e.target.closest('.sc-pagesel') : null;
+      if (!sel) return;
+      const id = sel.getAttribute('data-pagefor');
+      const img = id ? r('outputs').querySelector('img[data-prev="' + cssId(id) + '"]') : null;
+      if (img) {
+        img.src = '/api/artifacts/' + encodeURIComponent(id) + '/preview?page=' + encodeURIComponent(sel.value || '1');
+        img.alt = '第 ' + (sel.value || '1') + ' 页预览';
+      }
+    });
 
     function resetState() {
-      stopPoll(); st.seq++; resetPreviews(); st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
+      stopPoll(); st.seq++; resetPreviews(); resetPicking(); st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
       ['filestate', 'step2', 'step3', 'step4', 'result'].forEach(n => showSection(n, false));
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();

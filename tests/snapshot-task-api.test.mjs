@@ -76,6 +76,14 @@ test('场景快照新任务 API：deferArtifact / 分类候选推荐 / 空选与
     assert.equal(only.status, 200); assert.equal(only.json.selection.mode, 'onlyTabs');
     assert.deepEqual(only.json.plan.selectedStateIds, tab.states.map((s) => s.stateId), '只选页签时全取页签类');
     assert.equal(only.json.plan.totalPages, tab.states.length + only.json.plan.volumeCount);
+
+    const renameId = tab.states[0].stateId;
+    const renamed = await api('POST', `/api/tasks/${tid}/versions/${vid}/artifacts`, { method: 'snapshot', rpVersion: 11, clientRequestId: 'renamed-tabs', options: { selectedStateIds: tab.states.slice(0, 2).map((s) => s.stateId), layout: 'collection', stateLabels: { [renameId]: '我的页签画面' } } });
+    assert.equal(renamed.status, 200); assert.equal(renamed.json.ok, true);
+    assert.notEqual(renamed.json.optionsHash, re.json.optionsHash, '改名后应产生新的产物组，不复用旧名字的原型');
+    assert.equal(renamed.json.artifacts[0].snapshot.stateLabels[0], '我的页签画面');
+    assert.equal(renamed.json.artifacts[0].snapshot.stateLabelOverrides[renameId], '我的页签画面');
+    assert.equal(renamed.json.plan.volumes[0].stateLabels[0], '我的页签画面');
   } finally {
     try { child.kill('SIGTERM'); } catch {}
     await sleep(300);

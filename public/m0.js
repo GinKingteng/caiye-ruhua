@@ -1418,7 +1418,23 @@ function renderAxureSwitch() {
   box.innerHTML = `<span class="m0-axsw-lbl" title="生成用的 Axure 版本">Axure 版本</span><span class="m0-axsw-btns" role="group" aria-label="Axure 版本"><button type="button" data-ax="9" class="${curRp === 9 ? 'on' : ''}" aria-pressed="${curRp === 9}" title="${curRp === 9 ? '当前使用 Axure 9' : '切到 Axure 9：已生成过就直接复用，没生成过才重新生成'}"${switching ? ' disabled' : ''}>9</button><button type="button" data-ax="11" class="${curRp === 11 ? 'on' : ''}" aria-pressed="${curRp === 11}" title="${curRp === 11 ? '当前使用 Axure 11' : '切到 Axure 11：已生成过就直接复用，没生成过才重新生成'}"${switching ? ' disabled' : ''}>11</button></span>${switching ? '<span class="m0-axsw-busy">重新生成中…</span>' : ''}`;
 }
 function artGenRp(a) { return Number(a && (a.rpVersionUsed || a.rpVersionRequested)) === 9 ? 9 : 11; }
-function snapIdsKey(a) { const s = (a && a.snapshot) || {}; return (Array.isArray(s.selectedStateIds) ? s.selectedStateIds : []).map(String).slice().sort().join(','); }
+function snapLabelOverridesOf(a) {
+  const s = (a && a.snapshot) || {}; const ov = s.stateLabelOverrides;
+  if (!ov || typeof ov !== 'object') return null;
+  const out = {};
+  for (const k of Object.keys(ov).sort()) { if (typeof ov[k] === 'string' && ov[k].trim()) out[k] = ov[k].trim().slice(0, 40); }
+  return Object.keys(out).length ? out : null;
+}
+function snapIdsKey(a) {
+  const s = (a && a.snapshot) || {};
+  const ids = (Array.isArray(s.selectedStateIds) ? s.selectedStateIds : []).map(String).slice().sort().join(',');
+  const ov = snapLabelOverridesOf(a);
+  if (!ov) return ids;
+  let h = 2166136261 >>> 0;
+  const raw = Object.keys(ov).sort().map((k) => k + '\u0001' + ov[k]).join('\u0002');
+  for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return ids + '|L' + h.toString(36);
+}
 function artMethodKey(a) { const m = String((a && a.method) || 'standard'); return (m === 'snapshot' || m === 'auto' || m === 'ai' || m === 'full') ? m : 'standard'; }
 async function regenWithAxureVersion(target) {
   target = Number(target) === 9 ? 9 : 11;
@@ -1436,7 +1452,8 @@ async function regenWithAxureVersion(target) {
     const s = art.snapshot || {};
     const ids = Array.isArray(s.selectedStateIds) ? s.selectedStateIds.slice() : [];
     if (!ids.length) { toast('没有找到这份操作状态原型的画面选择，请点「重选画面」重新选后再生成', 3400); return; }
-    options = { selectedStateIds: ids, layout: snapLayoutOf(art) };
+    const labelOv = snapLabelOverridesOf(art);
+    options = { selectedStateIds: ids, layout: snapLayoutOf(art), ...(labelOv ? { stateLabels: labelOv } : {}) };
     // 已生成过的 Axure 版本直接复用：同一任务里这组画面选择的生成方式都齐了就直接切过去，不重新跑
     const idsKey = snapIdsKey(art);
     const live = rawArts().filter((a) => !isRuntimeArt(a) && !isLegacyArt(a) && a.method === 'snapshot' && a.status !== 'retired' && a.status !== 'superseded');
@@ -1503,7 +1520,7 @@ async function regenWithAxureVersion(target) {
     const artIds = [];
     for (const ask of reqList) {
       const body = method === 'snapshot'
-        ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + ask.layout + '-' + snapIdsKey(art), options: { selectedStateIds: options.selectedStateIds.slice(), layout: ask.layout } }
+        ? { method: 'snapshot', rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + ask.layout + '-' + snapIdsKey(art), options: { selectedStateIds: options.selectedStateIds.slice(), layout: ask.layout, ...(options.stateLabels ? { stateLabels: options.stateLabels } : {}) } }
         : Object.assign({ method, rpVersion: target, clientRequestId: 'm0revart-' + task.id + '-' + newVid + '-' + method + (method === 'ai' ? '-' + ((art.options && art.options.modelId) || S.opt.modelId || 'default') : '') }, method === 'ai' ? { options: { modelId: (art.options && art.options.modelId) || S.opt.modelId || '' } } : {});
       const ar = await api('/api/tasks/' + encodeURIComponent(task.id) + '/versions/' + encodeURIComponent(newVid) + '/artifacts', { method: 'POST', body });
       if (!ar || !ar.ok) throw new Error((ar && ar.error && (ar.error.message || ar.error)) || '提交重新生成失败');
@@ -1637,6 +1654,11 @@ function updateBanner() {
   if (task && isSceneSnapTask(task)) {
     const failed = arts.filter((a) => ['failed', 'canceled', 'interrupted'].includes(a.status));
     if (failed.length) notes.push({ kind: 'bad', html: '有 ' + failed.length + ' 份多页原型没有生成成功。' + (sceneHasSession(task.id) ? ' 可点右上角「重选画面」少选几个再试。' : ' 可重新拖入原 HTML 再生成。') });
+    const skipStates = (art && art.snapshot && Array.isArray(art.snapshot.failedStates)) ? art.snapshot.failedStates : [];
+    if (skipStates.length) {
+      const listTxt = skipStates.slice(0, 4).map((f) => '「' + (f.label || f.stateId) + '」' + (f.error ? '（' + f.error + '）' : '')).join('；');
+      notes.push({ kind: 'warn', html: '<b>有 ' + skipStates.length + ' 个画面采集失败，已跳过：</b>' + esc(listTxt) + (skipStates.length > 4 ? ' 等' : '') + '。其余画面已正常生成；可回到「重选画面」取消这些画面后再生成。' });
+    }
   }
   if (S.enhNote) notes.push({ kind: S.enhNote.kind || 'warn', html: esc(S.enhNote.text) });
   if (S.bannerNote) notes.push(S.bannerNote);
