@@ -653,6 +653,49 @@
       }
     }
 
+    async function resumeTask(tid, vid) {
+      if (!tid) return;
+      const seq = ++st.seq; stopPoll(); resetPreviews(); resetPicking();
+      st.taskId = tid; st.versionId = vid || 'v1'; st.fileName = ''; st.info = null;
+      st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.gen = null; st.busy = 'scanning'; st.lastArts = [];
+      refreshM0();
+      const nameEl = r('fname'); if (nameEl) nameEl.textContent = '正在恢复已保存的网页…';
+      const fm = r('fmeta'); if (fm) fm.textContent = '';
+      const fs = r('filestate'); if (fs) fs.hidden = false;
+      const sl = r('scanline'); if (sl) sl.hidden = false;
+      const stt = r('scantext'); if (stt) stt.textContent = '正在恢复可选画面与上次勾选…';
+      setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
+      r('outputs').innerHTML = '';
+      try {
+        if (M0() && typeof M0().enterSceneTask === 'function') { try { await M0().enterSceneTask(tid, st.versionId); } catch (e) {} }
+        const g = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(st.versionId) + '/snapshot-groups');
+        if (seq !== st.seq) return;
+        if (!g.ok) throw new Error((g.error && (g.error.message || g.error)) || '读取已保存的画面失败');
+        withInitialFallback(g);
+        st.info = g; st.selected = new Set((g.defaultSelection && g.defaultSelection.stateIds) || []);
+        const prefs = loadScenePrefs(g);
+        const validIds = new Set(allStatesOf(g).map((s) => String(s.stateId)));
+        if (prefs.ids.length) {
+          const kept = prefs.ids.filter((id) => validIds.has(id));
+          if (kept.length) { st.selected = new Set(kept); st.restored = true; }
+        }
+        for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
+        st.fileName = g.sourceName || g.title || '页面';
+        if (nameEl) nameEl.textContent = st.fileName;
+        if (fm) fm.textContent = g.initialOnlyFallback ? '没有发现点按后会变化的内部画面，已默认保留初始画面' : `找到 ${g.candidateCount || 0} 个可点击项，分成 ${(g.groups || []).length} 类`;
+        st.busy = ''; refreshM0();
+        showSection('step2', true); showSection('step3', true);
+        renderGroups();
+        if (sl) sl.hidden = true;
+      } catch (e) {
+        if (seq !== st.seq) return;
+        st.busy = ''; refreshM0();
+        if (sl) sl.hidden = true;
+        if (fm) fm.textContent = '恢复失败';
+        setBanner('恢复这条任务的画面失败：' + ((e && e.message) || String(e)) + '。可以重新拖入原 HTML 再读取一次。', 'bad');
+      }
+    }
+
     async function onGenerate() {
       if (!st.info || !st.taskId || st.gen || st.busy) return;
       const ids = orderedSelection();
@@ -814,7 +857,7 @@
       refreshM0();
     }
     function syncRp() { const rv = r('rpver'); if (rv) rv.value = String(curRpVersion()); }
-    host.__sceneApp = { scanFile, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layouts: orderLayouts(), layout: orderLayouts()[0] || '' }) };
+    host.__sceneApp = { scanFile, resumeTask, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layouts: orderLayouts(), layout: orderLayouts()[0] || '' }) };
     return host.__sceneApp;
   }
 
@@ -822,6 +865,7 @@
   window.SceneUI = {
     ensure,
     scanFile: (file) => { const app = ensure(); if (!app) return; app.scanFile(file).catch(() => {}); },
+    resumeTask: (tid, vid) => { const app = ensure(); return app ? app.resumeTask(tid, vid) : Promise.resolve(); },
     isBusy: () => { const el = document.getElementById('sceneView'); return !!(el && el.__sceneApp && el.__sceneApp.isBusy()); },
     hasSession: (id) => { const el = document.getElementById('sceneView'); return !!(el && el.__sceneApp && el.__sceneApp.hasSession && el.__sceneApp.hasSession(id)); },
     enter: () => { ensure(); },

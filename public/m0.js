@@ -174,12 +174,24 @@ async function sceneHandoff(tid, artifactIds) {
   await openTask(tid, { fromScene: true, preferArtifactId: arts[0] || '' });
   try { if (S.tasksLoaded) await refreshTasks(); } catch (e) {}
 }
-function reopenScene() {
+async function reopenScene() {
   const t = curTask(); if (!t || !isSceneSnapTask(t)) return;
-  if (!sceneHasSession(t.id)) { toast('这条任务的可选画面已经不在当前页面里：重新拖入原 HTML，再读取一次即可调整。', 3600); return; }
+  if (isLegacyTask(t)) { toast('旧版任务只读，不能重新选择画面；请新建任务再读取原 HTML。', 3200); return; }
   S.sceneOp = { taskId: t.id, on: true };
   S.full = false; document.body.classList.remove('m0-full');
   hideResetPop(); closeResetPop(false); closeEnhPanel();
+  if (!sceneHasSession(t.id)) {
+    if (!window.SceneUI || typeof window.SceneUI.resumeTask !== 'function') {
+      toast('可选画面暂时恢复不了：请重新拖入原 HTML 再读取一次。', 3600);
+      S.sceneOp = null; renderResult(); return;
+    }
+    const ver = curVersion();
+    try {
+      await window.SceneUI.resumeTask(t.id, (ver && ver.id) || 'v1');
+    } catch (e) { toast('恢复可选画面失败：' + friendly(e), 4200); }
+    renderResult(); renderTaskList();
+    return;
+  }
   renderResult(); renderTaskList();
 }
 function primaryOfTask(t) { const k = kindOfTask(t); return k === 'ai' ? 'ai' : (k === 'checkup' || k === 'spec' ? 'check' : 'web'); }
@@ -268,6 +280,10 @@ function errTextOf(a) {
   return e.message || e.error || e.code || JSON.stringify(e);
 }
 function emptyRightHtml() {
+  const t0 = curTask();
+  if (t0 && isSceneSnapTask(t0) && !isLegacyTask(t0)) {
+    return '<div class="m0-shot-ph"><b>还没有生成原型</b><span>这条任务已经扫描完页面，但还没有生成 Axure 产物；不是转换卡住了。</span><button type="button" class="m0-btn sm pri" data-resume-scene>继续选择画面并生成</button></div>';
+  }
   if (S.running) return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>正在生成原型</b><span>转换在本机进行，完成后结果图会自动显示在这里。</span></div>';
   return '<div class="m0-shot-ph"><b>还没有原生产物</b><span>这个版本还在转换或生成时，完成后结果图会自动显示在这里。</span></div>';
 }
@@ -1773,7 +1789,16 @@ function renderResult() {
   const opHidden = E('m0SceneOp'); if (opHidden) opHidden.hidden = true;
   const svHidden = E('sceneView'); if (svHidden) svHidden.hidden = true;
   const rhtNormal = E('m0RhdTitle'); if (rhtNormal) rhtNormal.textContent = 'Axure 原型';
-  const ed = E('m0SceneEdit'); if (ed) ed.hidden = !(isSceneSnapTask(task) && sceneHasSession(task.id));
+  const ed = E('m0SceneEdit');
+  if (ed) {
+    const canResume = isSceneSnapTask(task) && !isLegacyTask(task);
+    const hasArts = nativeArts().length > 0;
+    ed.hidden = !canResume;
+    if (canResume) {
+      ed.textContent = hasArts ? '重选画面' : '继续选画面';
+      ed.title = hasArts ? '回到选择界面，重新勾选要保留的画面' : '从已保存的扫描结果继续选择画面并生成';
+    }
+  }
   renderArtBar(); renderPageBar(); renderHeadAB(); renderShots(); renderSourceDecor();
   updateBanner(); updateActions(); updateResetUI(); applyZoom(); syncStage(); ensurePolling();
 }
@@ -2131,6 +2156,11 @@ function renderEnh() {
 function bindResultDom() {
   E('m0Vt').addEventListener('click', (e) => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); });
   E('m0SceneEdit').addEventListener('click', () => reopenScene());
+  document.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('[data-resume-scene]') : null;
+    if (!b) return;
+    e.preventDefault(); reopenScene();
+  });
   E('m0AxSw').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-ax]'); if (!b || b.disabled) return;
     regenWithAxureVersion(b.dataset.ax).catch(() => {});
