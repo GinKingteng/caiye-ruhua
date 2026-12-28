@@ -104,7 +104,7 @@
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [] };
+    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null };
     const orderLayouts = () => ['collection', 'flat'].filter(x => st.layouts.has(x));
 
     function setBanner(msg, kind) {
@@ -120,6 +120,87 @@
     }
     function maxPerVolume() { return (st.info && st.info.volumePolicy && st.info.volumePolicy.maxStatePagesPerVolume) || 24; }
     function stopPoll() { if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; } st.pollBusy = false; }
+
+    const cssId = (v) => (window.CSS && typeof CSS.escape === 'function') ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
+    function thumbEl(id) { return host.querySelector('[data-r="list"] [data-thumb="' + cssId(id) + '"]'); }
+    function paintThumb(el, id) {
+      if (!el) return;
+      const p = st.previews.get(id);
+      if (!p) { el.innerHTML = '<span class="sc-thumb-msg">预览生成中</span>'; el.title = ''; return; }
+      el.textContent = '';
+      el.title = p.error ? String(p.error) : '';
+      if (p.dataUrl) {
+        const img = document.createElement('img');
+        img.src = p.dataUrl; img.alt = ''; img.draggable = false;
+        el.appendChild(img); el.classList.add('has');
+      } else {
+        const msg = document.createElement('span');
+        msg.className = 'sc-thumb-msg';
+        msg.textContent = p.error ? '暂无预览' : '预览生成中';
+        el.appendChild(msg); el.classList.remove('has');
+      }
+    }
+    function resetPreviews() {
+      if (st.previewObs) { try { st.previewObs.disconnect(); } catch (e) {} st.previewObs = null; }
+      if (st.previewTimer) { clearTimeout(st.previewTimer); st.previewTimer = null; }
+      st.previews = new Map(); st.previewQueue = new Set(); st.previewBusy = false;
+    }
+    function schedulePreviewFlush(delay) {
+      if (st.previewTimer) return;
+      st.previewTimer = setTimeout(() => { st.previewTimer = null; flushPreviewQueue().catch(() => {}); }, delay == null ? 90 : delay);
+    }
+    async function flushPreviewQueue() {
+      if (st.previewBusy || !st.info || !st.taskId || !st.previewQueue.size) return;
+      const ids = Array.from(st.previewQueue).slice(0, 6);
+      for (const id of ids) st.previewQueue.delete(id);
+      st.previewBusy = true;
+      const seq = st.seq; const tid = st.taskId; const vid = st.versionId;
+      try {
+        const res = await api('/api/tasks/' + encodeURIComponent(tid) + '/versions/' + encodeURIComponent(vid) + '/snapshot-previews?ids=' + encodeURIComponent(ids.join(',')));
+        if (seq !== st.seq) return;
+        if (!res || !res.ok) throw new Error((res && res.error && (res.error.message || res.error)) || '预览生成失败');
+        for (const id of ids) {
+          const p = res.previews && res.previews[id];
+          if (p && p.ok && p.dataUrl) st.previews.set(id, { dataUrl: p.dataUrl });
+          else st.previews.set(id, { error: (p && p.error) || '暂无预览' });
+          paintThumb(thumbEl(id), id);
+        }
+      } catch (e) {
+        if (seq !== st.seq) return;
+        for (const id of ids) {
+          st.previews.set(id, { error: '预览生成失败' });
+          paintThumb(thumbEl(id), id);
+        }
+      } finally {
+        if (seq === st.seq) {
+          st.previewBusy = false;
+          if (st.previewQueue.size) schedulePreviewFlush(50);
+        }
+      }
+    }
+    function observeThumbs() {
+      if (st.previewObs) { try { st.previewObs.disconnect(); } catch (e) {} st.previewObs = null; }
+      const listEl = r('list'); if (!listEl) return;
+      const missing = Array.from(listEl.querySelectorAll('[data-thumb]')).filter((el) => {
+        const id = el.getAttribute('data-thumb'); return id && !st.previews.has(id);
+      });
+      if (!missing.length) return;
+      if (typeof IntersectionObserver === 'function') {
+        const io = new IntersectionObserver((entries) => {
+          for (const ent of entries) {
+            if (!ent.isIntersecting || !ent.target.isConnected) continue;
+            const id = ent.target.getAttribute('data-thumb');
+            if (id && st.info && !st.previews.has(id)) { st.previewQueue.add(id); schedulePreviewFlush(); }
+            io.unobserve(ent.target);
+          }
+        }, { root: listEl, rootMargin: '140px 0px' });
+        st.previewObs = io;
+        for (const el of missing) io.observe(el);
+      } else {
+        for (const el of missing) { const id = el.getAttribute('data-thumb'); if (id) st.previewQueue.add(id); }
+        schedulePreviewFlush();
+      }
+    }
 
     function renderGroups() {
       const info = st.info; const list = r('list'); if (!info || !list) return;
@@ -138,13 +219,18 @@
           let sub = '';
           if (steps.length > 1) sub = '前置：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1];
           if (s.reason) sub += (sub ? ' · ' : '') + s.reason;
-          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span></label>`;
+          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''}><span class="sc-itxt"><span class="sc-ilabel">${esc(s.label || s.stateId)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${sub ? `<span class="sc-why">${esc(sub)}</span>` : ''}</span><span class="sc-thumb" data-thumb="${esc(s.stateId)}" aria-hidden="true"><span class="sc-thumb-msg">预览生成中</span></span></label>`;
         }
       }
       const keepTop = list.scrollTop;
       list.innerHTML = h;
       list.scrollTop = keepTop;
+      list.querySelectorAll('[data-thumb]').forEach((el) => {
+        const id = el.getAttribute('data-thumb');
+        if (id && st.previews.has(id)) paintThumb(el, id);
+      });
       syncSelection();
+      observeThumbs();
     }
     function syncSelection() {
       const info = st.info; if (!info) return;
@@ -277,6 +363,7 @@
     async function scanFile(file) {
       if (!file) return;
       const seq = ++st.seq; stopPoll();
+      resetPreviews();
       st.taskId = ''; st.versionId = 'v1'; st.fileName = file.name || 'page.html'; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.gen = null; st.busy = 'scanning'; st.lastArts = []; refreshM0();
       r('fname').textContent = st.fileName; r('fmeta').textContent = ''; r('filestate').hidden = false; r('scanline').hidden = false; r('scantext').textContent = '正在读取网页、找出点按后会变化的地方…';
       setBanner(''); showSection('step2', false); showSection('step3', false); showSection('step4', false); showSection('result', false);
@@ -408,7 +495,7 @@
     });
 
     function resetState() {
-      stopPoll(); st.seq++; st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
+      stopPoll(); st.seq++; resetPreviews(); st.taskId = ''; st.versionId = 'v1'; st.fileName = ''; st.info = null; st.selected = new Set(); st.layouts = new Set(['collection', 'flat']); st.busy = ''; st.gen = null; st.lastArts = [];
       ['filestate', 'step2', 'step3', 'step4', 'result'].forEach(n => showSection(n, false));
       setBanner(''); const o = r('outputs'); if (o) o.innerHTML = '';
       refreshM0();

@@ -856,6 +856,104 @@ export function mountScene(ctx) {
     return { title: meta.title, candidates: meta.candidates, stats: meta.stats, sourceSha256: meta.sourceSha, sourceName: meta.baseName };
   }
 
+  /** 单个候选画面的预览图路径（与扫描缓存同目录，随旧缓存一起清理）。 */
+  function snapshotPreviewFile(dir, stateId) {
+    return join(dir, 'previews', safeId(stateId) + '.jpg');
+  }
+
+  /**
+   * 按操作步骤回放并截取「操作后的画面」，只用于选择列表里的缩略预览，不参与生成。
+   * 每次操作都用原来的 inPageClick 回放，与最终采集同一套步骤；失败只影响这一张预览。
+   */
+  async function generateSnapshotPreviews(dir, cands) {
+    const src = join(dir, 'source.html');
+    if (!existsSync(src)) throw new Error('找不到已扫描的网页源文件');
+    const url = pathToFileURL(src).href;
+    const previewDir = join(dir, 'previews');
+    mkdirSync(previewDir, { recursive: true });
+    const results = {};
+    let b = null;
+    try {
+      b = await ensureBrowser();
+      const page = await b.openPage('about:blank');
+      try {
+        for (const c of cands) {
+          const file = snapshotPreviewFile(dir, c.id);
+          if (existsSync(file) && statSync(file).size > 0) {
+            results[c.id] = { ok: true, cached: true };
+            continue;
+          }
+          try {
+            await page.navigate(url, 30000);
+            await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
+            await sleep(360);
+            for (const st of (c.steps || [])) {
+              const rr = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
+              if (!rr || !rr.ok) throw new Error('操作「' + (st.label || '') + '」点不动：' + ((rr && rr.error) || '找不到控件'));
+              await sleep(200);
+            }
+            await sleep(260);
+            const shot = await page.screenshot({ format: 'jpeg' });
+            const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
+            if (!buf.length) throw new Error('没有截到画面');
+            writeFileSync(file, buf);
+            results[c.id] = { ok: true, cached: false };
+          } catch (e) {
+            results[c.id] = { ok: false, error: String((e && e.message) || e) };
+          }
+        }
+      } finally {
+        try { await page.close(); } catch {}
+      }
+    } catch (e) {
+      for (const c of cands) {
+        if (!results[c.id]) results[c.id] = { ok: false, error: '预览生成失败：' + String((e && e.message) || e) };
+      }
+    } finally {
+      try { if (b) await b.close(); } catch {}
+    }
+    return results;
+  }
+
+  /**
+   * 给选择界面生成/读取若干候选的预览图，返回 data URL（本地页面，不出本机）。
+   * 结果按「源文件哈希 + 画面编号」缓存，滚动回已看过的画面不再重复截图。
+   */
+  async function snapshotPreviewsForTask({ htmlBuf, name, stateIds } = {}) {
+    const meta = await scanSnapshotSource(htmlBuf, name || '页面', {});
+    const wanted = Array.isArray(stateIds) ? stateIds.map(String).slice(0, 12) : [];
+    const previews = {};
+    const todo = [];
+    for (const id of wanted) {
+      let c = null;
+      if (id === '__initial__') c = { id: '__initial__', label: '初始画面', steps: [] };
+      else c = (meta.candidates || []).find((x) => String(x.id) === id) || null;
+      if (!c) {
+        previews[id] = { ok: false, error: '找不到这个画面，请重新读取网页' };
+        continue;
+      }
+      const file = snapshotPreviewFile(meta.dir, id);
+      if (existsSync(file) && statSync(file).size > 0) {
+        previews[id] = { ok: true, cached: true, dataUrl: 'data:image/jpeg;base64,' + readFileSync(file).toString('base64') };
+      } else {
+        todo.push(c);
+      }
+    }
+    if (todo.length) {
+      const res = await generateSnapshotPreviews(meta.dir, todo);
+      for (const c of todo) {
+        const r = res[c.id] || { ok: false, error: '预览生成失败' };
+        const file = snapshotPreviewFile(meta.dir, c.id);
+        if (r.ok && existsSync(file) && statSync(file).size > 0) {
+          previews[c.id] = { ok: true, cached: !!r.cached, dataUrl: 'data:image/jpeg;base64,' + readFileSync(file).toString('base64') };
+        } else {
+          previews[c.id] = { ok: false, error: r.error || '预览生成失败' };
+        }
+      }
+    }
+    return { previews };
+  }
+
   async function runTaskSnapshot({ htmlBuf, name, rpVersion, job, task, version, artifact, hooks = {} } = {}) {
     const t0 = Date.now();
     if (!artifact) throw Object.assign(new Error('缺少产物记录'), { code: 'E_NO_ARTIFACT' });
@@ -943,5 +1041,5 @@ export function mountScene(ctx) {
   }
 
   cleanupOldWork();
-  return { handle, scanSnapshotForTask, runTaskSnapshot };
+  return { handle, scanSnapshotForTask, snapshotPreviewsForTask, runTaskSnapshot };
 }

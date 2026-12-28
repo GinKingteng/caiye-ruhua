@@ -161,3 +161,13 @@
 @media (max-width:720px){
   .sc-layout{grid-template-columns:1fr}
 }
+
+/* 操作快照选择：每项显示操作后的画面缩略图（懒加载，只生成可见项） */
+.sc-item .sc-thumb{width:104px;height:62px;flex:none;margin-left:auto;align-self:flex-start;border:1px solid var(--line);border-radius:7px;background:var(--card2);overflow:hidden;display:flex;align-items:center;justify-content:center;transition:border-color .14s}
+.sc-item:hover .sc-thumb{border-color:var(--line-in)}
+.sc-item .sc-thumb.has{background:#fff}
+.sc-item .sc-thumb img{width:100%;height:100%;display:block;object-fit:cover;object-position:top left;background:#fff}
+.sc-item .sc-thumb-msg{font-size:10px;line-height:1.4;color:var(--muted);text-align:center;padding:0 5px}
+@media (max-width:720px){
+  .sc-item .sc-thumb{width:88px;height:53px}
+}
