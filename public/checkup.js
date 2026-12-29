@@ -47,16 +47,292 @@
   function EN() { return ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US'; }
   function L(zh, en) { return EN() ? en : zh; }
   // B2：检查器自己生成的固定规则标题/详情模板/建议模板（不是被检查页面原文）。英文界面时按原文模板翻译；中文原样。
+  // ---------- 规则库固定文案英文化（只影响英文界面；中文源句与数据保持原样） ----------
+  var RT_NAMES = {
+    '空页面': 'Empty page',
+    '页面标题缺失或默认名': 'Page title missing or default name',
+    '页面重名': 'Duplicate page name',
+    '孤立页面': 'Orphan page',
+    '跳转目标不存在或空链接': 'Missing link target or empty link',
+    '导航与页面不一致': 'Navigation and pages out of sync',
+    '解析完整性告警': 'Parse integrity warning',
+    '元件超出画布或父容器': 'Widget outside canvas or parent container',
+    '疑似意外重叠': 'Possible unintended overlap',
+    '可点击元件空文本': 'Clickable widget with empty text',
+    '图片缺失或加载失败': 'Image missing or failed to load',
+    '默认名或无意义命名': 'Default or meaningless name',
+    '表单控件缺标签': 'Form control missing label',
+    '重复元件名称或 ID': 'Duplicate widget name or ID',
+    '按钮或可点击元件无交互': 'Button or clickable widget without interaction',
+    '显示动作被隐藏祖先遮蔽': 'Show action blocked by hidden ancestor',
+    '条件恒真或恒假': 'Condition always true or always false',
+    '不可达隐藏层': 'Unreachable hidden layer',
+    '弹窗打开后无关闭出口': 'Dialog opens with no way to close',
+    '表单提交无校验或无反馈': 'Form submit without validation or feedback',
+    '同一元件同一事件重复绑定': 'Same widget and event bound more than once',
+    '文本对比度不足': 'Insufficient text contrast',
+    '字号过小': 'Font size too small',
+    '文本溢出或截断': 'Text overflow or truncation',
+    '内容被背景或浮层遮挡': 'Content hidden by background or overlay',
+    '颜色不在规范色板内': 'Color not in the spec palette',
+    '与规范数值偏差': 'Deviation from spec values',
+    '占位文案或未替换': 'Placeholder copy not replaced',
+    '测试数据': 'Test data',
+    '错别字或用词错误': 'Typos or wrong wording',
+    '术语不一致': 'Inconsistent terminology',
+    '文案缺失': 'Missing copy',
+    '敏感或隐私信息': 'Sensitive or private information',
+    '链接或 URL 占位与格式问题': 'Placeholder link or URL format issue'
+  };
+  var RT_PREFIX = {
+    '空页面': 'Empty page',
+    '页面使用默认名': 'Page uses a default name',
+    '页面重名': 'Duplicate page name',
+    '孤立页面': 'Orphan page',
+    '跳转目标不存在': 'Link target not found',
+    '空链接': 'Empty link',
+    '站内跳转目标不存在': 'Internal link target not found',
+    '页面不在任何导航里': 'Page not in any navigation',
+    '解析完整性告警': 'Parse integrity warning',
+    '元件超出画布': 'Widget outside canvas',
+    '可点击元件无文案': 'Clickable widget has no text',
+    '图片缺失或加载失败': 'Image missing or failed to load',
+    '元件名无意义': 'Widget name is meaningless',
+    '元件未命名': 'Unnamed widget',
+    '表单控件缺标签': 'Form control missing label',
+    '重复元件名称': 'Duplicate widget name',
+    '重复元件 ID': 'Duplicate widget ID',
+    '可点击元件无交互': 'Clickable widget has no interaction',
+    '显示动作被隐藏祖先遮蔽': 'Show action blocked by hidden ancestor',
+    '条件恒真': 'Condition always true',
+    '条件恒假': 'Condition always false',
+    '不可达隐藏层': 'Unreachable hidden layer',
+    '弹窗/动态面板打开后无关闭出口': 'Dialog/dynamic panel opens with no way to close',
+    '表单提交无校验或无反馈': 'Form submit lacks validation or feedback',
+    '同一事件重复绑定': 'Duplicate binding for the same event',
+    '同一事件无条件重复绑定': 'Duplicate unconditional binding for the same event',
+    '文本对比度不足': 'Insufficient text contrast',
+    '字号过小': 'Font size too small',
+    '文本溢出/截断': 'Text overflow/truncation',
+    '内容被浮层遮挡': 'Content occluded by an overlay',
+    '占位文案未替换': 'Placeholder copy not replaced',
+    '疑似测试数据': 'Possible test data',
+    '术语不一致': 'Inconsistent terminology',
+    '文案缺失': 'Missing copy',
+    '占位/非法链接': 'Placeholder/invalid link',
+    '人工核对': 'Manual review',
+    '颜色不在规范色板内': 'Color not in the spec palette',
+    '对比度低于规范阈值': 'Contrast below the spec threshold'
+  };
+  var RT_EXACT = {
+    // 静态标题
+    '页面标题缺失': 'Page title missing',
+    '链接目标为空': 'Empty link target',
+    '对比度低于规范阈值': 'Contrast below the spec threshold',
+    // 修复建议（规则库固定句）
+    '字号调到 ≥ 12px；正文建议 ≥ 14px': 'Increase the font size to ≥ 12px; body text should be ≥ 14px',
+    '加宽元件/容器，或缩小字号、换行；或改为省略号 + tooltip': 'Widen the widget/container, reduce the font size, wrap the text, or use an ellipsis + tooltip',
+    '把浮层/遮罩移到内容后面，或调整层级与位置': 'Move the overlay/mask behind the content, or adjust stacking order and position',
+    '这个页面只有底板，补充页面标题、内容与主操作，或删除该页': 'This page has only a background plate; add a page title, content and a primary action, or delete the page',
+    '把页面名改成业务名称，如「订单管理」': 'Rename the page to a business name, e.g. “Order management”',
+    '重命名其中一个页面': 'Rename one of the pages',
+    '给该页加一个入口（菜单/按钮/链接），或删除该页': 'Add an entry point for this page (menu/button/link), or delete the page',
+    '把跳转目标改成已存在的页面，或移除空链接': 'Point the link to an existing page, or remove the empty link',
+    '在导航里补上该页入口，或确认它是否需要出现在导航中': 'Add an entry for this page to the navigation, or confirm whether it should appear there',
+    '有类型未解析/渲染失败：按提示检查对应页或提供 HTML 导出重试': 'Some types could not be parsed/rendered: follow the hints to check the affected pages, or provide an HTML export and try again',
+    '把元件挪回画布/容器内，或关闭父容器的裁剪，或放大容器': 'Move the widget back inside the canvas/container, turn off the parent’s clipping, or enlarge the container',
+    '调整两个元件的间距，避免文字互相遮挡': 'Adjust the spacing between the two widgets so text does not overlap',
+    '给按钮/链接加上文案，或提供图标并配 tooltip': 'Add text to the button/link, or provide an icon with a tooltip',
+    '补上图片文件，或换成本地 resources 里存在的图片': 'Add the image file, or switch to an image that exists in local resources',
+    '用业务语义命名（如「按钮-新建订单」），方便后续维护': 'Use business-meaningful names (e.g. “Button - New order”) for easier maintenance',
+    '给输入框加一个可见标签（或 placeholder + aria-label）': 'Add a visible label to the input (or a placeholder + aria-label)',
+    '重命名其中一个元件，避免后续交互绑定到错误的元件': 'Rename one of the widgets so interactions do not bind to the wrong one',
+    '给该按钮/链接加点击动作（跳转/显示/提交），或在原型中标注为静态展示': 'Add a click action (navigate/show/submit) to the button/link, or mark it as static in the prototype',
+    '先显示被隐藏的父容器，再显示子元件；或把父容器设为初始可见': 'Show the hidden parent container before the child; or make the parent visible initially',
+    '检查这个条件表达式是否写死；动态条件请引用变量': 'Check whether this condition is hard-coded; reference a variable for dynamic conditions',
+    '为这个隐藏层加一个显示入口，或改为初始可见，或删除': 'Add a way to show this hidden layer, make it visible initially, or delete it',
+    '在弹窗里加「取消/关闭」按钮，或给遮罩加点击关闭': 'Add a “Cancel/Close” button to the dialog, or make the mask close it on click',
+    '提交按钮加必填校验与成功/失败提示（如直接显示「请输入手机号」）': 'Add required-field validation and success/failure feedback to the submit button (e.g. show “Enter your phone number”)',
+    '合并重复的事件绑定，保留一个': 'Merge the duplicate event bindings and keep one',
+    '把占位文案换成真实业务文案': 'Replace placeholder copy with real business copy',
+    '换成真实示例数据（如「张伟」「138****5678」），避免测试数据上线': 'Use realistic sample data (e.g. “Zhang Wei”, “138****5678”) so test data does not ship',
+    '补上标题/空态文案，或图标按钮配 tooltip': 'Add the title/empty-state copy, or pair the icon button with a tooltip',
+    '删除或替换为脱敏后的示例数据': 'Delete it or replace it with masked sample data',
+    '把占位链接换成有效目标 URL，或改成页面跳转': 'Replace the placeholder link with a valid target URL, or turn it into a page navigation',
+    '请对照规范原文与原型人工核对': 'Compare the spec text with the prototype manually',
+    '把该颜色改为规范色板中的 ': 'Change the color to ',
+    // 固定标签 / 原因片段
+    '疑似密钥': 'Suspected secret key',
+    '身份证号': 'ID card number',
+    '银行卡号': 'Bank card number',
+    '手机号': 'Phone number',
+    '邮箱': 'Email',
+    '内网 URL': 'Intranet URL',
+    '内网 IP': 'Intranet IP',
+    '示例手机号': 'Sample phone number',
+    '示例邮箱': 'Sample email',
+    '必填校验': 'required validation',
+    '成功/失败反馈': 'success/failure feedback',
+    '缺少图片地址': 'missing image URL',
+    '图片不可用': 'image unavailable',
+    '未命名': 'unnamed',
+    '占位链接 #': 'placeholder link #',
+    'javascript: 伪链接': 'javascript: pseudo-link',
+    '本机地址（localhost/127.0.0.1）': 'local address (localhost/127.0.0.1)',
+    '示例域名 example.com/example.org': 'example domain example.com/example.org',
+    '缺少协议（http/https）': 'missing protocol (http/https)',
+    'URL 缺少协议且不是相对路径': 'URL has no protocol and is not a relative path',
+    'URL 非法（无法解析）': 'invalid URL (cannot be parsed)',
+    // 规范属性标签
+    '正文字号': 'Body font size', '标题字号': 'Heading font size', '主色': 'Primary color',
+    '成功色': 'Success color', '错误色': 'Error color', '警告色': 'Warning color', '链接色': 'Link color',
+    '背景色': 'Background color', '边框色': 'Border color', '文字色': 'Text color',
+    '宽度': 'Width', '高度': 'Height', '容器内边距': 'Container padding', '区块间距': 'Section gap', '页面边距': 'Page margin',
+    '交互': 'Interaction', '内容': 'Content', '结构/布局': 'Structure/layout', '数据': 'Data',
+    // 规范人工核对原因码
+    'missing-data': 'missing data', 'parse-limited': 'source parsing limited', 'subjective-judgment': 'subjective aesthetics / UX judgment', 'conflict': 'conflicting spec clauses'
+  };
+  function rtExact(t) { return Object.prototype.hasOwnProperty.call(RT_EXACT, t) ? RT_EXACT[t] : null; }
+  function rtList(s) {
+    return String(s == null ? '' : s).replace(/（/g, ' (').replace(/）/g, ')').replace(/、/g, ', ');
+  }
+  // 列表：页面（id）、ID 列表等
+  function rtPageList(s) {
+    return String(s == null ? '' : s).split('、').map(function (x) { return rtList(x); }).join(', ');
+  }
+  function rtParts(s) {
+    return String(s == null ? '' : s).split('；').map(function (x) { return rtPart(x); }).join('；');
+  }
+  // 原因 / 标签等被模板嵌入的中文片段（不碰用户数据）
+  function rtPart(s) {
+    if (s == null) return s;
+    var t = String(s), m;
+    var e = rtExact(t); if (e != null) return e;
+    if ((m = t.match(/^字号 (\d+)px < 最小字号 (\d+)px$/))) return 'font size ' + m[1] + 'px < minimum ' + m[2] + 'px';
+    if ((m = t.match(/^正文字号 (\d+)px < 建议的 14px$/))) return 'body font size ' + m[1] + 'px < recommended 14px';
+    if ((m = t.match(/^图片文件不存在（(.+)）$/))) return 'image file does not exist (' + m[1] + ')';
+    if (t === '图片加载失败（naturalWidth=0）') return 'image failed to load (naturalWidth=0)';
+    if ((m = t.match(/^名称为「(.+)」为默认名\/序号名$/))) return 'name “' + m[1] + '” is a default/sequence name';
+    if ((m = t.match(/^非常规协议 (.+)$/))) return 'uncommon protocol ' + m[1];
+    if ((m = t.match(/^左越界 (\d+)px$/))) return 'left overflow ' + m[1] + 'px';
+    if ((m = t.match(/^上越界 (\d+)px$/))) return 'top overflow ' + m[1] + 'px';
+    if ((m = t.match(/^右越界 (\d+)px$/))) return 'right overflow ' + m[1] + 'px';
+    if ((m = t.match(/^下越界 (\d+)px$/))) return 'bottom overflow ' + m[1] + 'px';
+    if ((m = t.match(/^超出页面画布（(.+?)）(.*)$/))) return 'outside the page canvas (' + m[1] + ')' + (m[2] ? ' ' + String(m[2]).split('、').map(function (x) { return rtPart(x); }).join(', ') : '');
+    if ((m = t.match(/^超出被裁剪父容器「(.+?)」(.*)$/))) return 'outside the clipped parent container “' + m[1] + '”' + (m[2] ? ' ' + String(m[2]).split('、').map(function (x) { return rtPart(x); }).join(', ') : '');
+    if ((m = t.match(/^（opacity\/透明度 ([\d.]+)，按 alpha 合成后计算）$/))) return ' (opacity ' + m[1] + ', calculated after alpha compositing)';
+    if ((m = t.match(/^实测文本溢出（overflowX=(true|false), overflowY=(true|false)）。$/))) return 'Measured text overflow (overflowX=' + m[1] + ', overflowY=' + m[2] + ').';
+    if ((m = t.match(/^实测滚动尺寸超过可视尺寸：scrollWidth (\d+) vs clientWidth (\d+)，scrollHeight (\d+) vs clientHeight (\d+)。$/))) return 'Measured scroll size exceeds the visible size: scrollWidth ' + m[1] + ' vs clientWidth ' + m[2] + ', scrollHeight ' + m[3] + ' vs clientHeight ' + m[4] + '.';
+    if ((m = t.match(/^实测滚动尺寸超过可视尺寸：scrollWidth (\d+) vs clientWidth (\d+)。$/))) return 'Measured scroll size exceeds the visible size: scrollWidth ' + m[1] + ' vs clientWidth ' + m[2] + '.';
+    if ((m = t.match(/^按文本估算：需要约 (\d+)×(\d+)px，节点仅 (\d+)×(\d+)px(.*)。$/))) return 'Estimated from text: needs about ' + m[1] + '×' + m[2] + 'px, node is only ' + m[3] + '×' + m[4] + 'px' + rtPart(m[5]) + '.';
+    if ((m = t.match(/^，宽度超出约 (\d+)px，高度超出约 (\d+)px$/))) return ', about ' + m[1] + 'px too wide and ' + m[2] + 'px too tall';
+    if ((m = t.match(/^，宽度超出约 (\d+)px$/))) return ', about ' + m[1] + 'px too wide';
+    if ((m = t.match(/^，高度超出约 (\d+)px$/))) return ', about ' + m[1] + 'px too tall';
+    if ((m = t.match(/^该类条款（(.+?)类）暂不支持自动比对，需人工核对$/))) return 'This category of clause (' + rtPart(m[1]) + ') is not auto-compared yet and needs manual review';
+    if ((m = t.match(/^规范中同属性「(.+?)」存在不同取值：(.+?)，请确认以哪条为准$/))) return 'The same spec property “' + rtPart(m[1]) + '” has different values: ' + m[2] + '; confirm which one wins';
+    if ((m = t.match(/^（按文本估算，可能偏差）(.*)$/))) return ' (estimated from text; may be off) ' + m[1];
+    return t;
+  }
+  // 规范比对的 reason 串（code 或 code；note）
+  function rtReason(s) {
+    return String(s == null ? '' : s).split('；').map(function (x) {
+      var e = rtExact(x); if (e != null) return e;
+      return rtPart(x);
+    }).join('; ');
+  }
+  var RT_RULES = [
+    // ---- 标题（特殊结构） ----
+    [/^内容被浮层遮挡：(.+) 被 (.+) 遮住$/, function (m) { return 'Content occluded by an overlay: ' + m[1] + ' covered by ' + m[2]; }],
+    [/^疑似意外重叠：「(.+)」压住「(.+)」$/, function (m) { return 'Possible unintended overlap: “' + m[1] + '” covers “' + m[2] + '”'; }],
+    [/^敏感\/隐私信息（(.+?)）：(.+)$/, function (m) { return 'Sensitive/private information (' + rtPart(m[1]) + '): ' + m[2]; }],
+    [/^页面重名：(.+)（(\d+) 个）$/, function (m) { return 'Duplicate page name: ' + m[1] + ' (' + m[2] + ')'; }],
+    [/^重复元件名称：(.+)（(\d+) 个）$/, function (m) { return 'Duplicate widget name: ' + m[1] + ' (' + m[2] + ')'; }],
+    [/^重复元件 ID：(.+)（(\d+) 个）$/, function (m) { return 'Duplicate widget ID: ' + m[1] + ' (' + m[2] + ')'; }],
+    [/^文案重复出现 (\d+) 次：(.+)$/, function (m) { return 'Copy appears ' + m[1] + ' times: ' + m[2]; }],
+    [/^解析完整性告警：(.+?)（(.+?)）$/, function (m) { return 'Parse integrity warning: ' + m[1] + ' (' + m[2] + ')'; }],
+    // ---- 细节 ----
+    [/^「(.+?)」文字色 (#[0-9a-fA-F]+) 在背景 (#[0-9a-fA-F]+) 上对比度 ([\d.]+):1，低于 (大字号|普通文本)下限 ([\d.]+):1(（opacity\/透明度 ([\d.]+)，按 alpha 合成后计算）)?。?$/, function (m) {
+      return '“' + m[1] + '” text color ' + m[2] + ' on background ' + m[3] + ' has contrast ' + m[4] + ':1, below the ' + (m[5] === '大字号' ? 'large-text' : 'normal-text') + ' minimum of ' + m[6] + ':1' + (m[7] ? ' (opacity ' + m[7] + ', calculated after alpha compositing)' : '') + '.';
+    }],
+    [/^把文字颜色加深\/背景调亮，使对比度 ≥ ([\d.]+):1（当前 ([\d.]+):1）$/, function (m) { return 'Darken the text color or lighten the background so contrast is ≥ ' + m[1] + ':1 (currently ' + m[2] + ':1).'; }],
+    [/^节点「(.+)」（type=([^）]+)）(.+)。$/, function (m) { return 'Node “' + m[1] + '” (type=' + m[2] + ') ' + rtPart(m[3]) + '.'; }],
+    [/^节点「(.+)」（([^）]+)）((?:实测|按文本估算).*)$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ') ' + rtPart(m[3]); }],
+    [/^内容节点「(.+)」（(.+?)，order (\d+)）被上层不透明节点「(.+)」（(.+?)，order (\d+)）遮挡 (\d+)%（阈值 (\d+)%）。$/, function (m) {
+      return 'Content node “' + m[1] + '” (' + m[2] + ', order ' + m[3] + ') is covered by the opaque layer on top “' + m[4] + '” (' + m[5] + ', order ' + m[6] + ') by ' + m[7] + '% (threshold ' + m[8] + '%).';
+    }],
+    [/^页面「(.+)」可见非背景节点 (\d+) 个，其中带文本内容的节点 0 个（仅有底板\/形状，无文本）。$/, function (m) { return 'Page “' + m[1] + '” has ' + m[2] + ' visible non-background nodes, none with text (only a background plate/shapes).'; }],
+    [/^页面「(.+)」可见非背景节点 (\d+) 个，其中带文本内容的节点 0 个。$/, function (m) { return 'Page “' + m[1] + '” has ' + m[2] + ' visible non-background nodes, none with text.'; }],
+    [/^页面「(.+)」（(.+?)）名称为默认名\/占位名，无法体现业务含义。$/, function (m) { return 'Page “' + m[1] + '” (' + m[2] + ') has a default/placeholder name that does not reflect its business purpose.'; }],
+    [/^页面（(.+?)）标题为空。$/, function (m) { return 'Page (' + m[1] + ') has an empty title.'; }],
+    [/^以下页面名称归一后相同：「(.+?)」→ (.+)。$/, function (m) { return 'These pages normalize to the same name: “' + m[1] + '” → ' + rtPageList(m[2]) + '.'; }],
+    [/^从首页「(.+?)」出发沿页面跳转（flows 共 (\d+) 条）无法到达页面「(.+?)」，且它不是首页；该页面没有入口。$/, function (m) { return 'Starting from the home page “' + m[1] + '” and following page links (' + m[2] + ' flows), page “' + m[3] + '” cannot be reached and is not the home page; it has no entry point.'; }],
+    [/^节点「(.+?)」的 openLink 目标「(.+?)」不在页面集合中。$/, function (m) { return 'The openLink target “' + m[2] + '” of node “' + m[1] + '” is not in the page set.'; }],
+    [/^节点「(.+?)」的 openLink 目标为空。$/, function (m) { return 'The openLink target of node “' + m[1] + '” is empty.'; }],
+    [/^节点「(.+?)」的 openUrl 值为「(.+?)」（# \/ javascript: \/ about:blank 视为空链接）。$/, function (m) { return 'The openUrl value of node “' + m[1] + '” is “' + m[2] + '” (# / javascript: / about:blank count as empty links).'; }],
+    [/^节点「(.+?)」的 openUrl 指向「(.+?)」，按页面 url\/name 均匹配不到页面。$/, function (m) { return 'The openUrl of node “' + m[1] + '” points to “' + m[2] + '”, which matches no page by url or name.'; }],
+    [/^页面「(.+?)」（(.+?)）不在任何导航项目标中（已扫描导航项 (\d+) 个链接，覆盖 (\d+) 个页面）。$/, function (m) { return 'Page “' + m[1] + '” (' + m[2] + ') is not targeted by any navigation item (' + m[3] + ' links scanned, covering ' + m[4] + ' pages).'; }],
+    [/^解析告警 (.+?) 出现 (\d+) 次（页面 (.+?)）：(.+)。$/, function (m) { return 'Parse warning ' + m[1] + ' appeared ' + m[2] + ' times (page ' + m[3] + '): ' + m[4] + '.'; }],
+    [/^解析告警 (.+?) 出现 (\d+) 次（页面 (.+?)）。$/, function (m) { return 'Parse warning ' + m[1] + ' appeared ' + m[2] + ' times (page ' + m[3] + ').'; }],
+    [/^解析告警 (.+?) 出现 (\d+) 次：(.+)。$/, function (m) { return 'Parse warning ' + m[1] + ' appeared ' + m[2] + ' times: ' + m[3] + '.'; }],
+    [/^解析告警 (.+?) 出现 (\d+) 次。$/, function (m) { return 'Parse warning ' + m[1] + ' appeared ' + m[2] + ' times.'; }],
+    [/^节点「(.+)」（(.+?)）位置 \((-?\d+),(-?\d+)\) 尺寸 (\d+)×(\d+)：(.+)。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ') at (' + m[3] + ',' + m[4] + '), size ' + m[5] + '×' + m[6] + ': ' + rtParts(m[7]) + '.'; }],
+    [/^节点「(.+?)」（order (\d+)）与「(.+?)」（order (\d+)）重叠面积 (\d+)px²，占较小节点面积 (\d+)%（阈值 (\d+)%），上层节点不透明或为文字，可能遮挡文字。$/, function (m) {
+      return 'Nodes “' + m[1] + '” (order ' + m[2] + ') and “' + m[3] + '” (order ' + m[4] + ') overlap by ' + m[5] + 'px², which is ' + m[6] + '% of the smaller node (threshold ' + m[7] + '%); the upper node is opaque or text, so it may cover text.';
+    }],
+    [/^节点「(.+?)」（(.+?)，type=(.+?)）可点击\/可交互，但文本为空，且没有图标、ariaLabel、tooltip 等替代语义。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') is clickable/interactive but has empty text and no icon, ariaLabel, tooltip or other alternative semantics.'; }],
+    [/^图片节点「(.+?)」（(.+?)）(.+)。$/, function (m) { return 'Image node “' + m[1] + '” (' + m[2] + ') ' + rtPart(m[3]) + '.'; }],
+    [/^节点「(.+?)」（(.+?)，type=(.+?)）(.+?)，后续定位\/维护困难。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') ' + rtPart(m[4]) + '; locating/maintaining it later is difficult.'; }],
+    [/^控件「(.+?)」（(.+?)，type=(.+?)）没有 label\/placeholder\/ariaLabel，且在控件上方 (\d+)px 或左方 (\d+)px 内未找到可关联的标签文本。$/, function (m) { return 'Control “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') has no label/placeholder/ariaLabel, and no associated label text was found within ' + m[4] + 'px above or ' + m[5] + 'px to the left.'; }],
+    [/^页面「(.+?)」中 (\d+) 个 (.+?) 类型元件同名「(.+?)」：(.+)。$/, function (m) { return 'On page “' + m[1] + '”, ' + m[2] + ' widgets of type ' + m[3] + ' share the name “' + m[4] + '”: ' + rtPageList(m[5]) + '.'; }],
+    [/^页面「(.+?)」中有 (\d+) 个节点的 id 都是「(.+?)」，交互\/证据定位会指向错误元件。$/, function (m) { return 'On page “' + m[1] + '”, ' + m[2] + ' nodes share the id “' + m[3] + '”; interactions and evidence will point to the wrong widget.'; }],
+    [/^节点「(.+)」（(.+?)，type=(.+?)）可见且未禁用、无交互祖先，但未绑定任何交互动作。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') is visible, not disabled and has no interactive ancestor, but has no interaction bound.'; }],
+    [/^节点「(.+?)」的 show 动作目标是「(.+?)」，但其祖先「(.+?)」初始隐藏且未在同序列显示，运行时目标仍不可见。$/, function (m) { return 'The show action of node “' + m[1] + '” targets “' + m[2] + '”, but its ancestor “' + m[3] + '” is initially hidden and not shown in the same sequence, so the target stays invisible at runtime.'; }],
+    [/^节点「(.+?)」（(.+?)）的事件 (.+?) 分支 (.+?) 条件「(.+?)」可静态判定为(真|假)，该分支将(总是|永远不会)执行。$/, function (m) {
+      return 'The condition “' + m[5] + '” in event ' + m[3] + ', branch ' + m[4] + ' of node “' + m[1] + '” (' + m[2] + ') statically evaluates to ' + (m[6] === '真' ? 'true' : 'false') + ', so this branch will ' + (m[7] === '总是' ? 'always' : 'never') + ' run.';
+    }],
+    [/^节点「(.+?)」（(.+?)）初始隐藏，已扫描全工程 (\d+) 个动作，没有任何 show\/toggle\/setPanelState 指向它或其祖先\/所在状态。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ') is initially hidden; across ' + m[3] + ' actions in the project, no show/toggle/setPanelState targets it, its ancestors or its state.'; }],
+    [/^层「(.+?)」（(.+?)，type=(.+?)）会被「(.+?)」打开，但层内没有任何 hide\/closePanel 指向它，也没有取消按钮、遮罩点击关闭或页面跳转可离开。$/, function (m) { return 'Layer “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') is opened by “' + rtPageList(m[4]) + '”, but no hide/closePanel inside points to it, and there is no cancel button, mask-click close or page navigation to leave.'; }],
+    [/^表单「(.+?)」的提交按钮「(.+?)」（(.+?)）缺少：(.+?)。表单内输入 (\d+) 个，提交按钮 (\d+) 个。$/, function (m) {
+      var miss = String(m[4]).split('、').map(function (x) { return rtPart(x); }).join(', ');
+      return 'The submit button “' + m[2] + '” (' + m[3] + ') of form “' + m[1] + '” lacks: ' + miss + '. Inputs in form: ' + m[5] + ', submit buttons: ' + m[6] + '.';
+    }],
+    [/^节点「(.+?)」（(.+?)）的事件 (.+?) 上 case「(.+?)」绑定了 (\d+) 次。$/, function (m) { return 'Event ' + m[3] + ' of node “' + m[1] + '” (' + m[2] + ') binds case “' + m[4] + '” ' + m[5] + ' times.'; }],
+    [/^节点「(.+?)」（(.+?)）的事件 (.+?) 有 (\d+) 个无条件分支，后执行的分支会覆盖\/重复前一个。$/, function (m) { return 'Event ' + m[3] + ' of node “' + m[1] + '” (' + m[2] + ') has ' + m[4] + ' unconditional branches; later ones override/repeat earlier ones.'; }],
+    [/^页面「(.+?)」出现占位文案「(.+?)」(\d+) 次（规则 #(\d+)）。$/, function (m) { return 'Page “' + m[1] + '” contains placeholder copy “' + m[2] + '” ' + m[3] + ' times (rule #' + m[4] + ').'; }],
+    [/^页面「(.+?)」的(值\(meta\.value\)|文本)「(.+?)」命中(.+?)（出现 (\d+) 次）。$/, function (m) { return 'On page “' + m[1] + '”, the ' + (m[2] === '文本' ? 'text' : 'value (meta.value)') + ' “' + m[3] + '” matches ' + rtPart(m[4]) + ' (' + m[5] + ' occurrences).'; }],
+    [/^同组术语出现多种写法：(.+?)；「(.+?)」与「(.+?)」不一致。$/, function (m) {
+      var forms = String(m[1]).split('、').map(function (x) {
+        var mm = x.match(/^(.+)\((\d+) 次\)$/); return mm ? (mm[1] + ' (×' + mm[2] + ')') : x;
+      }).join(', ');
+      return 'Terms in the same group appear in several forms: ' + forms + '; “' + m[2] + '” and “' + m[3] + '” are inconsistent.';
+    }],
+    [/^统一为「(.+?)」（规范术语）$/, function (m) { return 'Unify to “' + m[1] + '” (preferred term)'; }],
+    [/^节点「(.+?)」（(.+?)，type=(.+?)）属于标题\/空态类但文本为空，且无 ariaLabel\/tooltip\/图标语义。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + ', type=' + m[3] + ') is a title/empty-state type but has empty text and no ariaLabel/tooltip/icon semantics.'; }],
+    [/^节点「(.+?)」（(.+?)）的(.+?)中存在(.+?)（原文已打码）：(.+)。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + '): ' + m[3] + ' contains ' + rtPart(m[4]) + ' (masked): ' + m[5] + '.'; }],
+    [/^节点「(.+?)」（(.+?)）的(.+?)「(.+?)」(.+?)，用户点击后无法打开有效目标。$/, function (m) { return 'Node “' + m[1] + '” (' + m[2] + '): ' + m[3] + ' “' + m[4] + '” ${rtPart(m[5])}; clicking it cannot open a valid target.'.replace('${rtPart(m[5])}', rtPart(m[5])); }],
+    [/^人工核对：([\s\S]+)$/, function (m) { return 'Manual review: ' + locRuleText(m[1]); }],
+    [/^规范中同属性「(.+?)」存在不同取值：(.+?)，请确认以哪条为准$/, function (m) { return 'The same spec property “' + rtPart(m[1]) + '” has different values: ' + m[2] + '; confirm which one wins'; }],
+    [/^全项目「(.+?)」出现 (\d+) 次（(.+?)），疑似模板\/占位文本未替换。$/, function (m) { return 'Across the project, “' + m[1] + '” appears ' + m[2] + ' times (' + rtList(m[3]) + '), possibly template/placeholder copy not replaced.'; }],
+    [/^「(.+?)」的 (.+?) 颜色 (.+?) 不在规范色板（(.+?)）内，最接近 (.+?)(?:（ΔE ([\d.]+)）)?$/, function (m) { return 'The ' + m[2] + ' color ' + m[3] + ' of “' + m[1] + '” is not in the spec palette (' + m[4] + '); closest is ' + m[5] + (m[6] ? ' (ΔE ' + m[6] + ')' : '') + '.'; }],
+    [/^「(.+?)」文字色 (.+?) 与背景 (.+?) 对比度 (.+?)，低于规范阈值 (.+?)$/, function (m) { return 'The contrast between text color ' + m[2] + ' and background ' + m[3] + ' of “' + m[1] + '” is ' + m[4] + ', below the spec threshold of ' + m[5] + '.'; }],
+    [/^把该颜色改为规范色板中的 (.+)$/, function (m) { return 'Change the color to ' + m[1] + ' from the spec palette'; }],
+    [/^调整文字色或背景色，使对比度达到 (.+?) 以上$/, function (m) { return 'Adjust the text or background color so contrast reaches ' + m[1] + ' or more'; }],
+    [/^([\s\S]+)（无法自动判定，原因：([\s\S]+)）$/, function (m) { return m[1] + ' (cannot be determined automatically; reason: ' + rtReason(m[2]) + ')'; }]
+  ];
   function locRuleText(s) {
     if (s == null || !EN()) return s;
-    var t = String(s);
-    if (t === '文本对比度不足') return 'Insufficient text contrast';
-    var m = t.match(/^文本对比度不足：([\s\S]+)$/);
-    if (m) return 'Insufficient text contrast: ' + m[1];
-    m = t.match(/^「([\s\S]+?)」文字色 (#[0-9a-fA-F]+) 在背景 (#[0-9a-fA-F]+) 上对比度 ([\d.]+):1，低于 (大字号|普通文本)下限 ([\d.]+):1(。?)$/);
-    if (m) return '“' + m[1] + '” text color ' + m[2] + ' on background ' + m[3] + ' has contrast ' + m[4] + ':1, below the ' + (m[5] === '大字号' ? 'large-text' : 'normal-text') + ' minimum of ' + m[6] + ':1.';
-    m = t.match(/^把文字颜色加深\/背景调亮，使对比度 ≥ ([\d.]+):1（当前 ([\d.]+):1）$/);
-    if (m) return 'Darken the text color or lighten the background so contrast is ≥ ' + m[1] + ':1 (currently ' + m[2] + ':1).';
+    var t = String(s), i, m;
+    if (Object.prototype.hasOwnProperty.call(RT_NAMES, t)) return RT_NAMES[t];
+    var e = rtExact(t); if (e != null) return e;
+    for (i = 0; i < RT_RULES.length; i++) {
+      m = t.match(RT_RULES[i][0]);
+      if (m) return RT_RULES[i][1](m);
+    }
+    i = t.indexOf('：');
+    if (i > 0) {
+      var head = t.slice(0, i), tail = t.slice(i + 1);
+      if (Object.prototype.hasOwnProperty.call(RT_PREFIX, head)) return RT_PREFIX[head] + ': ' + tail;
+    }
     return t;
   }
   var CS = {
@@ -1276,7 +1552,7 @@
     if (CS.mode === 'spec') {
       return top + '<div class="ck-res-main"><section class="ck-col-right" id="ckRight">' + specRightHtml() + '</section></div>';
     }
-    var _note = EN() ? '<div class="ck-res-lang-note" style="margin:0 18px 10px;padding:8px 12px;border-radius:8px;background:rgba(127,127,127,.10);font-size:12px;line-height:1.6;color:var(--mute,#6b7280)">Note: issue titles, rule explanations, and the exported report content are generated in Simplified Chinese; the application interface is in English.</div>' : '';
+    var _note = EN() ? '<div class="ck-res-lang-note" style="margin:0 18px 10px;padding:8px 12px;border-radius:8px;background:rgba(127,127,127,.10);font-size:12px;line-height:1.6;color:var(--mute,#6b7280)">Note: rule titles, descriptions, and suggestions are shown in English in this interface; the exported report files and spec documents are still generated in Simplified Chinese and are not machine-translated. AI-generated findings may remain in the source language.</div>' : '';
     return top + _note + '<div class="ck-res-main"><aside class="ck-col-left" id="ckLeft">' + leftHtml() + '</aside><section class="ck-col-right" id="ckRight">' + checkupRightHtml() + '</section></div>';
   }
   function resultTopHtml() {
@@ -1756,7 +2032,7 @@
     if (!fileExists('report.html')) {
       return '<div class="ck-empty"><b>报告文件未生成</b>当前任务没有可预览的 report.html（可能产物被清理）。<br><button class="ck-btn sm" data-act="open-export">重新导出</button></div>';
     }
-    return '<div class="ck-frame-wrap">' + (EN() ? '<div class="ck-muted" style="margin:4px 0 8px">The report content is generated in the source language and is not machine-translated; the app interface is shown in English.</div>' : '') + '<div class="ck-frame-bar"><button class="ck-btn sm" data-act="open-external" data-target="report">打开报告</button><button class="ck-btn sm" data-act="open-external" data-target="dir">打开目录</button><span class="ck-muted">report.html' + (CS.dirName ? ' · ' + esc(CS.dirName) : '') + '</span></div>'
+    return '<div class="ck-frame-wrap">' + (EN() ? '<div class="ck-muted" style="margin:4px 0 8px">The report file is generated in Simplified Chinese (the source language) and is not machine-translated; the rule titles and descriptions shown in this interface are in English.</div>' : '') + '<div class="ck-frame-bar"><button class="ck-btn sm" data-act="open-external" data-target="report">打开报告</button><button class="ck-btn sm" data-act="open-external" data-target="dir">打开目录</button><span class="ck-muted">report.html' + (CS.dirName ? ' · ' + esc(CS.dirName) : '') + '</span></div>'
       + '<iframe class="ck-frame" sandbox="" src="' + esc(artifactUrl('report.html')) + '" title="检查报告预览"></iframe></div>';
   }
   function specItemHtml(it, isManual) {
@@ -1781,7 +2057,7 @@
   function manualListText(items) {
     return items.map(function (it, i) {
       var src = specRefLocation(it.specRef || {});
-      return (i + 1) + '. ' + (it.title || it.id || '') + '\n   ' + (it.detail || '') + '\n   原因：' + manualReasonLabel(it.manualReason)
+      return (i + 1) + '. ' + locRuleText(it.title || it.id || '') + '\n   ' + locRuleText(it.detail || '') + '\n   ' + L('原因：', 'Reason: ') + manualReasonLabel(it.manualReason)
         + (it.specRef && it.specRef.quote ? '\n   规范原文：' + it.specRef.quote : '') + (src ? '\n   位置：' + src : '');
     }).join('\n\n');
   }
@@ -1812,12 +2088,12 @@
       html += '<div class="ck-alert warn ck-mb12"><div>' + L('规范中同一属性出现不同取值：冲突条款单列，不计入三态，请确认以哪条规范为准后点「确认已核对」（可随时撤销）。', 'The same property has different values in the spec. Conflicting clauses are listed separately and excluded from the three states. Confirm which spec value wins and click “Confirm reviewed” (you can undo at any time).') + '</div></div>';
       html += '<div class="ck-manual-list">' + conflicts.map(function (it) {
         var note = conflictNoteOf(it);
-        return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-chip danger">' + L('冲突', 'Conflict') + '</span><span class="ck-mi-title" data-no-i18n>' + esc(it.title || it.id || '') + '</span>'
+        return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-chip danger">' + L('冲突', 'Conflict') + '</span><span class="ck-mi-title" data-no-i18n>' + esc(locRuleText(it.title || it.id || '')) + '</span>'
           + '<button class="ck-btn xs" data-act="copy-manual" data-id="' + esc(it.id || '') + '">' + L('复制', 'Copy') + '</button>'
           + (specManualResolved(it) ? '<span class="ck-chip ok">' + L('已确认核对', 'Confirmed') + '</span><button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="open">' + L('撤销', 'Undo') + '</button>' : '<button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="confirmed">' + L('确认已核对', 'Confirm reviewed') + '</button>')
           + '</div>'
           + (note ? '<div class="ck-mi-body ck-conflict-note" data-no-i18n>' + esc(note) + '</div>' : '')
-          + (it.detail ? '<div class="ck-mi-body" data-no-i18n>' + esc(it.detail) + '</div>' : '')
+          + (it.detail ? '<div class="ck-mi-body" data-no-i18n>' + esc(locRuleText(it.detail)) + '</div>' : '')
           + (it.specRef && it.specRef.quote ? '<div class="ck-mi-body"><div class="ck-quote" data-no-i18n>' + esc(it.specRef.quote) + (specRefLocation(it.specRef) ? '<span class="ck-q-src">' + L('来源：', 'Source: ') + esc(specRefLocation(it.specRef)) + '</span>' : '') + '</div></div>' : '')
           + '</div>';
       }).join('') + '</div></div>';
@@ -1826,12 +2102,12 @@
     if (manuals.length) html += '<div class="ck-muted ck-mt6">人工判断项不参与自动判定率；核对后点「标记已核对」会记住你的判断，可随时撤销。</div>';
     if (!manuals.length) html += '<div class="ck-muted">没有需要人工核对的条款。</div>';
     else html += '<div class="ck-manual-list">' + manuals.map(function (it) {
-      return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-badge medium">人工</span><span class="ck-mi-title">' + esc(it.title || it.id || '') + '</span>'
+      return '<div class="ck-manual-item"><div class="ck-mi-top"><span class="ck-badge medium">人工</span><span class="ck-mi-title">' + esc(locRuleText(it.title || it.id || '')) + '</span>'
         + (it.manualReason ? '<span class="ck-chip warn">' + esc(manualReasonLabel(it.manualReason)) + '</span>' : '')
         + '<button class="ck-btn xs" data-act="copy-manual" data-id="' + esc(it.id || '') + '">复制</button>'
         + (specManualResolved(it) ? '<span class="ck-chip ok">已人工核对</span><button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="open">撤销</button>' : '<button class="ck-btn xs" data-act="mark" data-target="spec" data-id="' + esc(it.id || '') + '" data-status="confirmed">标记已核对</button>')
         + '</div>'
-        + (it.detail ? '<div class="ck-mi-body">' + esc(it.detail) + '</div>' : '')
+        + (it.detail ? '<div class="ck-mi-body">' + esc(locRuleText(it.detail)) + '</div>' : '')
         + (it.specRef ? '<div class="ck-mi-body"><div class="ck-quote">' + (it.specRef.quote ? esc(it.specRef.quote) : '<span class="ck-muted">（无原文摘录）</span>')
           + (specRefLocation(it.specRef) ? '<span class="ck-q-src">来源：' + esc(specRefLocation(it.specRef)) + '</span>' : '') + '</div>'
           + (it.specRef.expected ? '<div class="ck-mt6"><b>规范要求：</b>' + esc(it.specRef.expected) + '</div>' : '') + '</div>' : '')
