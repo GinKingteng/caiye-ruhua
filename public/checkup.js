@@ -1922,7 +1922,7 @@
     if (crop) html += '<div><img class="ck-ev-crop" data-asset="' + esc(crop) + '" alt="问题区域截图"><div class="ck-ev-cap">问题区域截图（裁剪）</div></div>';
     if (shot) html += '<div><div class="ck-ev-shot"><img data-asset="' + esc(shot) + '" data-bbox="' + (bbox ? esc(JSON.stringify(bbox)) : '') + '" data-scale="' + (ev.scale != null ? esc(ev.scale) : '') + '" alt="页面截图"><div class="ck-bbox" hidden></div></div><div class="ck-ev-cap ck-shot-cap">' + (bbox ? '页面截图（红框为问题位置）' : '页面截图') + '</div></div>';
     if (!crop && !shot && !it.evidenceMissing) html += '<div class="ck-ev-missing">没有附带截图。</div>';
-    if (snippet) html += '<div><div class="ck-ev-cap ck-mt6">原文摘录</div><div class="ck-quote">' + esc(snippet) + '</div></div>';
+    if (snippet) html += '<div><div class="ck-ev-cap ck-mt6">原文摘录</div><div class="ck-quote" data-no-i18n>' + esc(snippet) + '</div></div>';
     html += '</div>';
     return html;
   }

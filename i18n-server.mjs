@@ -21,14 +21,16 @@ function loadDict() {
       try { return { re: new RegExp('^(?:' + p.re + ')$'), en: String(p.en), reSrc: p.re }; } catch { return null; }
     }).filter(Boolean);
     // 片段兜底用的正则：键长>=2 的中文词块，按长度降序（正则交替优先匹配靠前的）。
-    // 上限放到 200 字符：设计检查的错误模板会把较长的固定中文句当作捕获数据（如 E_BAD_TYPE 的 detail.message），
-    // 放宽后才能把整段固定句替换成英文；最终仍要求结果不含中文，不会产出中英混排。
+    // 上限 40：长字典键只做整句/pattern 精确匹配，不参与片段兜底，避免误翻用户内容（长固定句由 patterns 覆盖）。
     const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const fragKeys = Object.keys(strings).filter(k => typeof k === 'string' && k.length >= 2 && k.length <= 200 && /[\u3400-\u9FFF]/.test(k))
+    const allKeys = Object.keys(strings).filter(k => typeof k === 'string' && k.length >= 2 && k.length <= 200 && /[\u3400-\u9FFF]/.test(k))
       .sort((a, b) => b.length - a.length);
-    let fragRe = null;
-    if (fragKeys.length) { try { fragRe = new RegExp(fragKeys.map(escRe).join('|'), 'g'); } catch { fragRe = null; } }
-    cache = { mtime: st.mtimeMs, strings, patterns, compiled, fragRe };
+    const mkFrag = (ks) => { if (!ks.length) return null; try { return new RegExp(ks.map(escRe).join('|'), 'g'); } catch { return null; } };
+    const fragKeys = allKeys.filter(k => k.length <= 40);
+    const fragRe = mkFrag(fragKeys);
+    // 长键（41–200）只在命中已知错误模板 pattern 时用来翻译捕获到的固定说明；普通文本/用户内容不走它
+    const fragReLong = mkFrag(allKeys);
+    cache = { mtime: st.mtimeMs, strings, patterns, compiled, fragRe, fragReLong };
   } catch { /* 没词典就原样返回 */ }
   return cache;
 }
@@ -41,17 +43,18 @@ export function localizeText(text, lang) {
   const core = m[2];
   if (!core) return text;
   const d = loadDict();
-  let out;
+  let out; let viaPattern = false;
   if (Object.prototype.hasOwnProperty.call(d.strings, core)) out = d.strings[core];
   else {
     for (const p of d.compiled) {
-      if (p.re.test(core)) { out = core.replace(p.re, p.en); break; }
+      if (p.re.test(core)) { out = core.replace(p.re, p.en); viaPattern = true; break; }
     }
   }
   if (out === undefined || out === null) out = core;
-  if (d.fragRe && /[\u3400-\u9FFF]/.test(out)) {
-    // 片段兜底：模板拼出的整句里替换已知词块（长度>=2 的字典键，长键优先）
-    out = out.replace(d.fragRe, (m0) => (Object.prototype.hasOwnProperty.call(d.strings, m0) ? d.strings[m0] : m0));
+  const fragReUse = viaPattern ? (d.fragReLong || d.fragRe) : d.fragRe;
+  if (fragReUse && /[\u3400-\u9FFF]/.test(out)) {
+    // 片段兜底：模板拼出的整句里替换已知词块。命中错误模板 pattern 允许长键（捕获到的固定说明）；普通文本只做 ≤40 短键，避免误翻用户内容
+    out = out.replace(fragReUse, (m0) => (Object.prototype.hasOwnProperty.call(d.strings, m0) ? d.strings[m0] : m0));
   }
   if (out === core) return text;
   // 片段替换后仍残留中文说明整句未翻译，宁可保留原文也不返回中英混排
