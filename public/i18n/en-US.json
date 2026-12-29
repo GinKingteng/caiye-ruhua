@@ -1856,7 +1856,34 @@
     "没能在访达/资源管理器中显示该文件": "Could not show the file in Finder / Explorer",
     "全选": "Select all",
     "正在准备上传…": "Preparing upload…",
-    "选择文件夹…": "Choose folder…"
+    "选择文件夹…": "Choose folder…",
+    "打开页面，寻找可交互控件": "Open the page and look for interactive controls",
+    "逐个点开页签，补全候选场景": "Open tabs one by one to complete candidate scenes",
+    "采集场景快照": "Capture scene snapshots",
+    "打包 .rp，生成可编辑文件": "Package the .rp into an editable file",
+    "请模型挑选场景": "Ask the model to pick scenes",
+    "页面没有返回可识别的结构": "The page returned no recognizable structure",
+    "页签（切换后是不同内容）": "Tabs (different content after switching)",
+    "页面上的按钮 / 操作": "Buttons / actions on the page",
+    "找不到输入框": "Input box not found",
+    "找不到触发元素": "Trigger element not found",
+    "找不到聚焦元素": "Focus element not found",
+    "没有可合并的页面": "No pages to merge",
+    "没有可平铺的页面": "No pages to tile",
+    "找不到之前读取的页面，请重新读取 HTML。": "The previously read page cannot be found; read the HTML again.",
+    "还没有勾选任何场景。先在列表里勾选要生成的交互，或只生成整页。": "No scenes selected yet. Select the interactions to generate in the list, or generate only the whole page.",
+    "正在真实浏览器里逐个复现你勾选的场景…": "Reproducing your selected scenes one by one in a real browser…",
+    "当前选择下没有可生成的内容：请勾选场景，或勾选“另外再生成一份只含整页的 .rp”。": "Nothing to generate for the current selection: select scenes, or check “Also generate an extra .rp with only the whole page”.",
+    "找不到之前读取的页面，请先读取 HTML。": "The previously read page cannot be found; read the HTML first.",
+    "页面上没有找到可交互的控件，无需 AI 挑选。": "No interactive controls were found on the page; AI picking is not needed.",
+    "当前版本没有模型调用接口": "This version has no model-calling interface",
+    "），已按默认规则先帮你勾选，你也可以手动改。": ") — the default rules preselected scenes for you; you can still change them manually.",
+    "模型不可用，已按默认规则勾选": "The model is unavailable; scenes were selected by the default rules",
+    "返回为空": "the response was empty",
+    "已找到可交互控件": "Interactive controls found",
+    "控件不可见：": "Control not visible: ",
+    "AI 没有返回可用结果（": "AI returned no usable result (",
+    "模型没有给出有效候选（": "The model gave no valid candidates ("
   },
   "patterns": [
     {
@@ -2150,6 +2177,102 @@
     {
       "re": "^文件路径不合法：(.+)$",
       "en": "Invalid file path: $1"
+    },
+    {
+      "re": "^悬停目标找不到：(.+)$",
+      "en": "Hover target not found: $1"
+    },
+    {
+      "re": "^输入框找不到：(.+)$",
+      "en": "Input box not found: $1"
+    },
+    {
+      "re": "^输入框聚焦失败：(.+)$",
+      "en": "Failed to focus the input box: $1"
+    },
+    {
+      "re": "^采集场景 (\\d+)/(\\d+)：(.+)$",
+      "en": "Capturing scene $1/$2: $3"
+    },
+    {
+      "re": "^逐个采集画面：初始页面 \\+ (\\d+) 个场景$",
+      "en": "Capturing views one by one: initial page + $1 scenes"
+    },
+    {
+      "re": "^自动挑选代表画面：初始页面 \\+ (\\d+) 个代表状态$",
+      "en": "Auto-picking representative views: initial page + $1 representative states"
+    },
+    {
+      "re": "^操作「(.+?)」点不动：(.+)$",
+      "en": "Action “$1” cannot be performed: $2"
+    },
+    {
+      "re": "^找到 (\\d+) 个可点控件$",
+      "en": "Found $1 clickable controls"
+    },
+    {
+      "re": "^「(.+?)」没有生成页面$",
+      "en": "“$1” did not produce a page"
+    },
+    {
+      "re": "^已采集 (\\d+)/(\\d+)：(.+)$",
+      "en": "Captured $1/$2: $3"
+    },
+    {
+      "re": "^「(.+?)」采集失败，已跳过继续$",
+      "en": "“$1” failed to capture and was skipped"
+    },
+    {
+      "re": "^整理第 (\\d+)/(\\d+) 份：(.+)$",
+      "en": "Preparing part $1/$2: $3"
+    },
+    {
+      "re": "^整理「(.+?)」失败：(.+)$",
+      "en": "Failed to prepare “$1”: $2"
+    },
+    {
+      "re": "^写成 Axure：第 (\\d+)/(\\d+) 份（(.+?)，(\\d+) 页）$",
+      "en": "Writing Axure: part $1/$2 ($3, $4 pages)"
+    },
+    {
+      "re": "^生成「(.+?)」后没能发布可读文件$",
+      "en": "“$1” was generated but no readable file could be published"
+    },
+    {
+      "re": "^已完成 (\\d+)/(\\d+) 份$",
+      "en": "Completed $1/$2"
+    },
+    {
+      "re": "^已生成 (\\d+) 份原型（共 (\\d+) 页）$",
+      "en": "Generated $1 outputs ($2 pages total)"
+    },
+    {
+      "re": "^找不到控件：(.+)$",
+      "en": "Control not found: $1"
+    },
+    {
+      "re": "^控件不可见：(.+)$",
+      "en": "Control not visible: $1"
+    },
+    {
+      "re": "^「(.+?)」没有转出内容$",
+      "en": "“$1” produced no content"
+    },
+    {
+      "re": "^无法解析页面尺寸：(.+)$",
+      "en": "Cannot parse page dimensions: $1"
+    },
+    {
+      "re": "^AI 没有返回可用结果（(.+)）$",
+      "en": "AI returned no usable result ($1)"
+    },
+    {
+      "re": "^模型没有给出有效候选（(.+)）$",
+      "en": "The model gave no valid candidates ($1)"
+    },
+    {
+      "re": "^丢弃了 (\\d+) 个未知 id$",
+      "en": "Discarded $1 unknown ids"
     }
   ]
 }
