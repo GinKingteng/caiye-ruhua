@@ -1650,19 +1650,21 @@ function renderArtBar() {
   if (!need) { bar.innerHTML = ''; return; }
   let h = '';
   if (arts.length) {
-    h += `<div class="m0-artgroup" role="tablist" aria-label="产物切换">${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id))).join('')}</div>`;
+    // 只有多个不同来源的产物并排时才显示「按操作还原 / AI 增强」类型标签；同类产物只留名称与页数，减少噪音
+    const showType = new Set(arts.map((a) => artType(a).text)).size > 1;
+    h += `<div class="m0-artgroup" role="tablist" aria-label="产物切换">${arts.map((a) => artChipHtml(a, v.artifactId === a.id || (v.ab && v.bArtifactId === a.id), showType)).join('')}</div>`;
   } else h += '<div class="m0-artgroup"><span class="m0-art-empty">还没有产物</span></div>';
   if (rts.length) h += `<div class="m0-artgroup"><span class="m0-artgroup-cap">运行时</span>${rts.map((a) => runtimeChipHtml(a)).join('')}</div>`;
   bar.innerHTML = h;
 }
-function artChipHtml(a, active) {
+function artChipHtml(a, active, showType = true) {
   const type = artType(a); const n = Math.max(1, pageCountOf(a)); const st = artStatusText(a); const dg = downgradeOf(a);
   const s = a.snapshot || {}; const partTxt = (s.parts > 1) ? ` · 第 ${s.part}/${s.parts} 卷` : '';
   const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
   const view = curView(); const abMode = !!(view && view.ab);
   const isA = abMode && view.artifactId === a.id; const isB = abMode && view.bArtifactId === a.id;
   return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
-    <span class="m0-tb ${type.cls}">${esc(type.text)}</span>
+    ${showType ? `<span class="m0-tb ${type.cls}">${esc(type.text)}</span>` : ''}
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
     <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span> · <span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? ' · <span class="ai">✦ AI 增强</span>' : ''}${dg ? ' · <span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
   </button>`;
