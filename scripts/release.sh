@@ -42,6 +42,8 @@ PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
 # M0 多档视口 + 选择文件残留/设置文案/无障碍回归（只读，不写数据）
 PORT=7799 "$NODE" "$HERE/scripts/ui-m0-ux-widths.mjs" | tail -2
 PORT=7799 "$NODE" "$HERE/scripts/ui-m0-a11y-pick.mjs" | tail -2
+# 状态一致性与布局：设置页隐藏顶栏/快捷键隔离/返回恢复、三页铺满、结果图放大、英文复数
+"$NODE" "$HERE/scripts/ui-m0-state-consistency.mjs" | tail -2
 
 echo "== 4.2/5 原型体检回归 =="
 NODE="$NODE" "$NODE" "$HERE/scripts/checkup-size.mjs"

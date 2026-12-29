@@ -31,7 +31,7 @@
       .replace(/：/g, ': ').replace(/，/g, ', ').replace(/。/g, '. ')
       .replace(/（/g, ' (').replace(/）/g, ')').replace(/、/g, ', ')
       .replace(/；/g, '; ').replace(/！/g, '! ').replace(/？/g, '? ')
-      .replace(/「/g, '“').replace(/」/g, '”').replace(/[ \t]{2,}/g, ' ').trim();
+      .replace(/「/g, '“').replace(/」/g, '”').replace(/＋/g, '+').replace(/[ \t]{2,}/g, ' ').trim();
   }
   function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 

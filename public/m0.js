@@ -465,7 +465,7 @@ function buildResultDom() {
           <div class="m0-zoom" role="group" aria-label="网页缩放">
             <button type="button" id="m0ZoomOut" title="缩小网页" aria-label="缩小网页">−</button>
             <button type="button" id="m0ZoomVal" title="恢复原始比例（100%）">100%</button>
-            <button type="button" id="m0ZoomIn" title="放大网页" aria-label="放大网页">＋</button>
+            <button type="button" id="m0ZoomIn" title="放大网页" aria-label="放大网页">+</button>
           </div>
           <button type="button" class="m0-reset-btn" id="m0ResetBtn1" title="把原网页重置到初始页面">↺ 重置</button>
         </div>
@@ -1418,7 +1418,30 @@ function renderShotInto(el, art, page) {
 function setShotImg(el, url, art, page) {
   el.innerHTML = '';
   const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.src = url; img.draggable = false;
+  // 结果图可点击/回车放大查看（短图也能看清），Esc 或点击关闭
+  img.title = '点击放大查看'; img.tabIndex = 0; img.setAttribute('role', 'button'); img.setAttribute('aria-label', '点击放大查看');
   el.appendChild(img);
+}
+function openShotZoom(srcImg) {
+  let z = E('m0ShotZoom');
+  if (!z) {
+    z = document.createElement('div'); z.id = 'm0ShotZoom'; z.className = 'm0-shotzoom'; z.hidden = true;
+    z.setAttribute('role', 'dialog'); z.setAttribute('aria-modal', 'true'); z.setAttribute('aria-label', '查看大图');
+    z.innerHTML = '<button type="button" class="m0-shotzoom-x" aria-label="关闭大图">✕</button><img alt="">';
+    document.body.appendChild(z);
+    z.addEventListener('click', (e) => { if (e.target === z || e.target.closest('.m0-shotzoom-x') || e.target.tagName === 'IMG') closeShotZoom(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !z.hidden) { e.preventDefault(); e.stopPropagation(); closeShotZoom(); } }, true);
+  }
+  const zi = z.querySelector('img'); const url = srcImg.currentSrc || srcImg.src || '';
+  if (!url) return;
+  zi.src = url; zi.alt = srcImg.alt || '';
+  z.__from = srcImg; z.hidden = false; document.body.classList.add('m0-shotzoom-open');
+  try { z.querySelector('button').focus({ preventScroll: true }); } catch (e) {}
+}
+function closeShotZoom() {
+  const z = E('m0ShotZoom'); if (!z || z.hidden) return;
+  z.hidden = true; document.body.classList.remove('m0-shotzoom-open');
+  try { if (z.__from && z.__from.isConnected) z.__from.focus({ preventScroll: true }); } catch (e) {}
 }
 function loadShotBlob(aid, page) {
   const key = aid + ':' + page;
@@ -2396,4 +2419,9 @@ async function bootShell() {
   setInterval(() => { if (S.tasksLoaded && !S.running && document.visibilityState !== 'hidden') refreshTasks(); }, 8000);
   window.__m0Ready = true;
 }
+// 结果图放大查看：事件委托（结果图会被反复重绘，委托可覆盖全部 .m0-shot img）
+document.addEventListener('click', (e) => { const img = e.target && e.target.closest && e.target.closest('.m0-shot img'); if (img) openShotZoom(img); });
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('.m0-shot img')) { e.preventDefault(); openShotZoom(e.target); }
+});
 bootShell().catch((e) => { try { console.error('[m0] boot failed', e); toast('界面启动失败：' + (e && e.message || e), 6000); } catch (_) {} });

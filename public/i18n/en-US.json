@@ -1239,7 +1239,7 @@
     "结果工作区": "Result workspace",
     "英文系统显示 English，其余显示简体中文。": "English on English systems, Simplified Chinese otherwise.",
     "设计检查": "Design Check",
-    "＋ 新建任务": "＋ New task",
+    "＋ 新建任务": "+ New task",
     "还没有原生产物": "No native output yet",
     "整份结果图": "Full result image",
     "点击查看这个已生成的产物（直接复用，不会重新生成）": "Click to view this generated output (reused as is, no regeneration)",
@@ -1542,7 +1542,11 @@
     "上次的按页面还原已取消": "The last page restore was canceled",
     "上次的按页面还原没有找到结果记录（可能服务重启或已取消），请重新选择文件": "No result record found for the last page restore (the service may have restarted or it was canceled); choose the file again",
     "上次的按页面还原结束了，但任务列表里没有找到结果；可点左侧任务列表查看，或重新选择文件。": "The last page restore finished, but no result was found in the task list; check the task list on the left or choose the file again.",
-    "未命名页面": "Untitled page"
+    "未命名页面": "Untitled page",
+    "1 页": "1 page",
+    "点击放大查看": "Click to view larger",
+    "查看大图": "View full-size image",
+    "关闭大图": "Close image viewer"
   },
   "patterns": [
     {

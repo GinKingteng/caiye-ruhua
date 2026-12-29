@@ -1070,6 +1070,13 @@ def audit_prototype(root_node, emitted_preview, compile_plan, strict_audit=False
             # 只占图标或文字极小一角（抗锯齿/贴边）不算压字
             if _ov_area < 0.2 * min(_ink_area, _img_area):
                 continue
+            # 小角标压在 emoji/字形级小图上（例如 🔔 右上角的未读数字「9」）：图片本身只有字形大小
+            # （≤24px）、文字是 1–2 个字符的角标、且角标文字仍有至少 25% 的墨迹露在外面，
+            # 属于设计内的角标叠加（预览里数字清晰可读），不算「图标盖住文字」。
+            # 真正的图标压字（图标较大、整段文字被盖）仍会照常报出。
+            _badge_len = len(str(a.get("text", "")).strip())
+            if max(_iw, _ih) <= 24 and _badge_len <= 2 and _ov_area < 0.75 * _ink_area:
+                continue
             text_image_overlap_count += 1
             failures.append({"gate": "no_text_image_overlap", "severity": "structural",
                              "widget": a.get("name", ""), "widget2": _ic.get("name", ""),
