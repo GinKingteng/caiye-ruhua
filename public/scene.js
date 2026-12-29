@@ -894,7 +894,30 @@
       refreshM0();
     }
     function syncRp() { const rv = r('rpver'); if (rv) rv.value = String(curRpVersion()); }
-    host.__sceneApp = { scanFile, resumeTask, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layouts: orderLayouts(), layout: orderLayouts()[0] || '' }) };
+    const fmetaText = (g) => g.initialOnlyFallback ? '没有可切换的画面' : L((g.candidateCount || 0) + ' 个画面 · ' + ((g.groups || []).length) + ' 类', (g.candidateCount || 0) + ' views · ' + ((g.groups || []).length) + ' groups');
+    // 语言切换：L()/T() 直接生成的文案不经过词典还原，这里把候选列表、计数、摘要、结果与预览副标题按当前语言重绘一遍（不改变已勾选状态与前缀）
+    function relabelAfterLang() {
+      try {
+        const g = st.info; if (!g) return;
+        const fm = r('fmeta'); if (fm) fm.textContent = fmetaText(g);
+        renderGroups();
+        renderStep3();
+        if (Array.isArray(st.lastArts) && st.lastArts.length) {
+          const done = st.lastArts.filter(a => a.status === 'done');
+          const bad = st.lastArts.filter(a => ['failed', 'canceled', 'interrupted'].includes(a.status));
+          renderOutputs(done, st.lastArts, bad);
+          const dt = r('detail');
+          if (dt) { const _pages = done.reduce((n, a) => n + (Number(a.pageCount) || 0), 0); dt.textContent = L('已生成 ' + done.length + '/' + st.lastArts.length + ' 份原型（共 ' + _pages + ' 页）', 'Generated ' + done.length + '/' + st.lastArts.length + ' outputs (' + _pages + ' pages)'); }
+          const se = r('state'); if (se) se.textContent = bad.length ? (done.length ? '部分完成' : '生成失败') : '完成';
+        }
+        if (st.lightboxId) lightboxPaint();
+      } catch (e) {}
+    }
+    if (!window.__sceneLangListener) {
+      window.__sceneLangListener = true;
+      window.addEventListener('caiye:langchange', () => { try { const a = document.getElementById('sceneView'); if (a && a.__sceneApp && a.__sceneApp.relabel) a.__sceneApp.relabel(); } catch (e) {} });
+    }
+    host.__sceneApp = { scanFile, resumeTask, relabel: relabelAfterLang, isBusy: () => !!st.busy, reset: resetState, hasSession: (id) => !!(id && st.taskId === id && st.info), syncRp, selection: () => ({ stateIds: orderedSelection(), layouts: orderLayouts(), layout: orderLayouts()[0] || '' }) };
     return host.__sceneApp;
   }
 

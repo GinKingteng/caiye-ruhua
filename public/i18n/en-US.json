@@ -1883,7 +1883,8 @@
     "已找到可交互控件": "Interactive controls found",
     "控件不可见：": "Control not visible: ",
     "AI 没有返回可用结果（": "AI returned no usable result (",
-    "模型没有给出有效候选（": "The model gave no valid candidates ("
+    "模型没有给出有效候选（": "The model gave no valid candidates (",
+    "推荐": "Recommended"
   },
   "patterns": [
     {

@@ -3004,3 +3004,10 @@ window.addEventListener('message', (ev) => {
   }
 });
 bootShell().catch((e) => { try { console.error('[m0] boot failed', e); toast('界面启动失败：' + (e && e.message || e), 6000); } catch (_) {} });
+
+// 语言切换：L()/T() 直接生成的文案不经过词典还原，重绘这些区域（任务子文本、文件 chip、运行提示、结果页头/页码/结果图 alt 等）。
+window.addEventListener('caiye:langchange', () => {
+  try { renderTaskList(); } catch (e) {}
+  try { const f = E('wsFile'); if (f && !f.hidden) renderFilePage(); } catch (e) {}
+  try { if (S && S.cur) { renderHeadAB(); renderPageBar(); renderShots(); } } catch (e) {}
+});
