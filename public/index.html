@@ -34,6 +34,40 @@
   --sh-2:0 8px 24px rgba(20,24,32,.09), 0 2px 6px rgba(20,24,32,.05);
   --sh-3:0 22px 56px rgba(20,24,32,.18), 0 4px 12px rgba(20,24,32,.08);
   --sh-card:0 1px 2px rgba(16,24,40,.03), 0 12px 32px rgba(16,24,40,.05);
+  /* 以下为界面修复令牌（原 ui-unify 的第二组 :root，2026-12-29 等价并入此处，值不变） */
+  --nav-glass:rgba(255,255,255,.86); --nav-line:rgba(24,27,32,.06);
+  --nav-shadow:0 1px 2px rgba(16,24,40,.03), 0 10px 28px rgba(25,40,80,.05);
+  --ck-bg:#E8F3EF; --ck-ink:#18794E; --spec-bg:#EDE9FB; --spec-ink:#5B48B8;
+  /* 固定色 / 遮罩 / 滚动条（浅深主题同值；m0.css 里原为字面量，数值不变） */
+  --white:#fff; --ink-strong:#111;
+  --mask:rgba(15,23,42,.34); --overlay:rgba(10,14,22,.62); --zoom-close-bg:rgba(255,255,255,.92);
+  --scroll-thumb:rgba(120,132,152,.30); --scroll-thumb-active:rgba(120,132,152,.48); --scroll-thumb-fx:rgba(120,132,152,.35);
+  /* 圆角阶梯：名字即像素值（既有 --r-xs/sm/md/lg 不动，值不合并、不改名） */
+  --r-2:2px; --r-3:3px; --r-5:5px; --r-7:7px; --r-8:8px; --r-10:10px; --r-11:11px; --r-13:13px;
+  --r-14:14px; --r-15:15px; --r-16:16px; --r-17:17px; --r-20:20px; --r-22:22px; --r-pill:999px;
+  /* 阴影：由 m0.css 的 box-shadow 字面量逐值搬入（深浅同值；深浅差异由选择器各自覆盖） */
+  --sh-nav:0 1px 2px rgba(20,24,32,.12), 0 0 0 1px var(--line);
+  --sh-pop:0 18px 60px rgba(15,23,42,.24);
+  --sh-ctl:0 1px 2px rgba(16,24,40,.06);
+  --sh-ctl-dark:0 1px 2px rgba(0,0,0,.4), 0 14px 34px rgba(0,0,0,.38);
+  --sh-pri:0 1px 2px rgba(16,24,40,.10), 0 6px 16px rgba(37,99,235,.20);
+  --sh-pri-hover:0 2px 4px rgba(16,24,40,.12), 0 8px 20px rgba(37,99,235,.26);
+  --sh-pri-sm:0 1px 2px rgba(16,24,40,.10), 0 8px 20px rgba(37,99,235,.24);
+  --sh-ring:0 0 0 3px rgba(37,99,235,.09);
+  --sh-drop:0 10px 30px rgba(37,99,235,.10);
+  --sh-icon:0 2px 8px rgba(37,99,235,.10), inset 0 0 0 1px color-mix(in srgb,var(--brand) 10%,transparent);
+  --sh-focus:0 0 0 4px color-mix(in srgb,var(--brand) 8%,transparent), 0 14px 36px rgba(37,99,235,.07);
+  --sh-seg:0 1px 2px rgba(16,24,40,.07), 0 0 0 1px var(--line);
+  --sh-el08:0 1px 2px rgba(16,24,40,.08), 0 0 0 1px var(--line);
+  --sh-el05:0 1px 2px rgba(16,24,40,.05), 0 0 0 1px var(--line);
+  --sh-el14:0 1px 2px rgba(16,24,40,.14), 0 0 0 1px var(--line);
+  --sh-work:0 1px 2px rgba(16,24,40,.03), 0 12px 32px rgba(16,24,40,.045);
+  --sh-soft:0 1px 2px rgba(16,24,40,.03);
+  --sh-zoom:0 24px 80px rgba(0,0,0,.38);
+  --sh-x:0 2px 8px rgba(0,0,0,.25);
+  --sh-pane:0 1px 2px rgba(16,24,40,.04), 0 6px 18px rgba(16,24,40,.05);
+  --sh-pg:0 1px 2px rgba(16,24,40,.08);
+  --sh-axsw:0 1px 3px rgba(31,111,235,.28);
 }
 /* 深色：走 macOS 原生深灰，不给纯黑 */
 html[data-theme="dark"]{
@@ -51,6 +85,10 @@ html[data-theme="dark"]{
   --sh-2:0 10px 28px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.30);
   --sh-3:0 24px 60px rgba(0,0,0,.55), 0 6px 16px rgba(0,0,0,.35);
   --sh-card:0 1px 2px rgba(0,0,0,.22), 0 14px 36px rgba(0,0,0,.24);
+  /* 原 ui-unify 第二组深色令牌，等价并入（值不变） */
+  --nav-glass:rgba(27,30,36,.86); --nav-line:rgba(255,255,255,.05);
+  --nav-shadow:0 12px 34px rgba(0,0,0,.28);
+  --ck-bg:#1D2D27; --ck-ink:#6FD1A4; --spec-bg:#282342; --spec-ink:#B7A8F5;
 }
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
@@ -650,8 +688,6 @@ html[data-theme="dark"] .setdirty{color:#e0a43c}
 <link rel="stylesheet" href="/static/checkup.css?v=20261219c">
 <style id="ui-unify">
 /* 统一界面：角色 = 顶部导航 / 侧栏导航 / 主工作区；蓝色品牌色不变；深浅色都只改表面与层级 */
-:root{--nav-glass:rgba(255,255,255,.86);--nav-line:rgba(24,27,32,.06);--nav-shadow:0 1px 2px rgba(16,24,40,.03),0 10px 28px rgba(25,40,80,.05);--ck-bg:#E8F3EF;--ck-ink:#18794E;--spec-bg:#EDE9FB;--spec-ink:#5B48B8}
-html[data-theme="dark"]{--nav-glass:rgba(27,30,36,.86);--nav-line:rgba(255,255,255,.05);--nav-shadow:0 12px 34px rgba(0,0,0,.28);--ck-bg:#1D2D27;--ck-ink:#6FD1A4;--spec-bg:#282342;--spec-ink:#B7A8F5}
 #app{background:
   radial-gradient(900px 520px at 88% -8%, rgba(37,99,235,.09), transparent 62%),
   radial-gradient(760px 500px at -8% 106%, rgba(99,102,241,.06), transparent 60%),var(--bg)}
