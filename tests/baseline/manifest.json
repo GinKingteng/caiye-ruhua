@@ -1,0 +1,93 @@
+{
+  "_readme": [
+    "裁页入画转换保真度量的固定样本清单（manifest）。",
+    "目的：把转换回归的样本集固定下来，样本数不再随调试漂移（历史基线曾 4→6→1→14→6 变动，导致数字不可比）。",
+    "用法：node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json [--prev <上一份 baseline.json>]",
+    "本文件进 git；同目录下的其他 *.json 基线结果被 .gitignore 忽略、只留在本机。",
+    "扩展新夹具：在 fixtures 数组里追加一项（id 唯一；file 相对 tests/fixtures，或 path 相对仓库根，或 absolute 绝对路径）。",
+    "  audit-metrics --manifest 会把每个样本的 sha256 与 fixture 集指纹一起写进结果 JSON；指纹不同的两份 baseline 不可直接比 delta（判为未验证）。",
+    "新增夹具后需要同步更新本清单，并在提交说明里写明「样本集变更」，否则 --prev 会把样本集变化当成退化（或未验证）。"
+  ],
+  "schema": "caiye-baseline-manifest/1",
+  "version": 1,
+  "updatedAt": "2026-12-30",
+  "description": "固定 6 个核心 fixture 样本 + 本地 20 个真实样本的脱敏规则（真实样本只在本机读取，不进仓库）。",
+  "fixtures": [
+    {
+      "id": "powergrid",
+      "file": "powergrid.html",
+      "category": "dashboard/layout",
+      "expectJson": "powergrid.expect.json",
+      "hasExpect": true,
+      "sizeMismatchHistory": false,
+      "notes": "6 页数据中心看板（导航/表格/图表混合），转换最慢（基线约 12s）；expect.json 含 6 页与 6 个导航项"
+    },
+    {
+      "id": "baseline-full",
+      "file": "baseline-full.html",
+      "category": "full-page/layout",
+      "expectJson": null,
+      "hasExpect": false,
+      "sizeMismatchHistory": true,
+      "notes": "5 页综合页；无 expect.json（M5 分母缺失）；基线 previewSize 1440×1304 非视口整数倍"
+    },
+    {
+      "id": "gradient-contrast",
+      "file": "gradient-contrast.html",
+      "category": "visual/contrast",
+      "expectJson": null,
+      "hasExpect": false,
+      "sizeMismatchHistory": true,
+      "notes": "渐变深色顶栏 + 半透明白底白字，9 个元件；无 expect.json"
+    },
+    {
+      "id": "visual-gradient",
+      "file": "visual-gradient.html",
+      "category": "visual/gradient",
+      "expectJson": "visual-gradient.expect.json",
+      "hasExpect": true,
+      "sizeMismatchHistory": true,
+      "notes": "单页视觉自检（卡片 + 渐变块）；基线 previewSize 非视口整数倍"
+    },
+    {
+      "id": "long-page",
+      "file": "long-page.html",
+      "category": "layout/long-page",
+      "expectJson": "long-page.expect.json",
+      "hasExpect": true,
+      "sizeMismatchHistory": true,
+      "notes": "单页长页面（基线 previewSize 1440×1732，高 ≠ 900）；无导航/无第二个视图"
+    },
+    {
+      "id": "table-basic",
+      "file": "table-basic.html",
+      "category": "table",
+      "expectJson": "table-basic.expect.json",
+      "hasExpect": true,
+      "sizeMismatchHistory": true,
+      "notes": "单页数据表格 + 分页条；基线 previewSize 848×341 非视口整数倍"
+    }
+  ],
+  "realSamples": {
+    "count": 20,
+    "source": "~/Documents/青藤原型/import-*.html",
+    "dedupe": "按文件内容 sha256 去重，同内容保留 mtime 最新的一份",
+    "selection": "去重后按 mtime 倒序取前 20 个；去重后不足 20 个时取全部，并在输出里标注 available 数（不补造样本）",
+    "privacy": "真实样本只在本机读取、不复制进仓库；仓库里只记录 glob 规则与数量，不写真实文件名/哈希",
+    "runner": "node scripts/real-samples.mjs --count 20",
+    "hasExpect": false,
+    "notes": "真实样本无 expect.json，M5（多页识别率）对它们不适用；M7 口径为 Pillow 离线代理（01-preview.png），不是 Axure 渲染"
+  },
+  "extension": {
+    "howToAdd": "在 fixtures 数组追加一项（或把 entry 指向新夹具），并把 hasExpect/expectJson 标注准确；同一个 manifest 文件内容变化会改变 fixture 集指纹。",
+    "fields": {
+      "id": "唯一 id（字符串）",
+      "file": "相对 tests/fixtures 的文件名（如 xxx.html）",
+      "path": "可选：相对仓库根（如 tests/fixtures/xxx.html）或绝对路径；与 file 至少给一个",
+      "category": "样本类别（layout/table/form/interaction/visual/scroll/...）",
+      "expectJson": "对应 *.expect.json 的相对 tests/fixtures 文件名；没有就是 null",
+      "hasExpect": "true=有真值标注，M5 适用；false=没有，M5 对该样本不适用（N/A，不是未验证）",
+      "sizeMismatchHistory": "历史基线是否出现过 M7 sizeMismatch（仅记录，便于解释 M7 波动）"
+    }
+  }
+}
