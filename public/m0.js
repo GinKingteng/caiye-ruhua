@@ -1740,7 +1740,10 @@ async function regenWithAxureVersion(target) {
   }
 }
 function pageBtnHtml(p, cur, side) {
-  const nm = p.title || p.name || ''; const txt = nm ? (p.index + ' ' + nm) : ('第 ' + p.index + ' 页');
+  const nm = p.title || p.name || '';
+  // 页名本身已带序号（如 Axure 的「01 初始页面」「第 1 页」）时不再重复加页序，只保留一个序号
+  const hasOwnNo = /^\s*(?:第\s*)?\d/.test(nm);
+  const txt = nm ? (hasOwnNo ? nm : (p.index + ' ' + nm)) : ('第 ' + p.index + ' 页');
   return `<button type="button" class="m0-pg${p.index === cur ? ' on' : ''}" data-side="${side}" data-page="${p.index}" aria-pressed="${p.index === cur}" title="${esc((p.name ? 'name: ' + p.name + ' · ' : '') + (p.title ? 'title: ' + p.title : '第 ' + p.index + ' 页'))}">${esc(txt)}</button>`;
 }
 function renderHeadAB() {
