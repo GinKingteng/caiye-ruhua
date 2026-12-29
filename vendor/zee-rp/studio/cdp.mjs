@@ -21,8 +21,21 @@ const BUNDLED_CHROME = (() => {
   } catch { return ''; }
 })();
 
+// 开发仓（proto-studio 主目录）往上四层不是 App 的 Resources，找不到随包 Chrome。
+// macOS 上退回到本机已安装的裁页入画 App 自带的 headless shell：本地测试与发版运行环境一致，
+// 也避免系统 Chrome 把沙箱 iframe 放进独立 target（按主 target 取 frame tree 的脚本会找不到它）。
+const INSTALLED_APP_CHROME = (() => {
+  if (process.platform !== 'darwin') return '';
+  const cands = [
+    '/Applications/裁页入画.app/Contents/Resources/chrome/chrome-headless-shell-mac-arm64/chrome-headless-shell',
+    '/Applications/裁页入画.app/Contents/Resources/chrome/chrome-headless-shell-mac-x64/chrome-headless-shell',
+  ];
+  return cands.find(p => existsSync(p)) || '';
+})();
+
 const CHROME_CANDIDATES = [
   BUNDLED_CHROME,
+  INSTALLED_APP_CHROME,
   process.env.CHROME_BIN,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',

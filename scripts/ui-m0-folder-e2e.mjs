@@ -27,6 +27,13 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 主仓目录下 cdp.mjs 的相对路径找不到 App 内置 Chrome，会回落到系统 Google Chrome；
+// 系统 Chrome 把沙箱 iframe 放在单独 target，本脚本的 Page.getFrameTree 找不到它。
+// 所以在没有显式指定浏览器时，优先用 App 自带的 headless shell（与发版运行环境一致）。
+if (!process.env.CHROME_PATH && !process.env.CHROME_BIN) {
+  const _b = '/Applications/裁页入画.app/Contents/Resources/chrome/chrome-headless-shell-mac-arm64/chrome-headless-shell';
+  if (fs.existsSync(_b)) process.env.CHROME_PATH = _b;
+}
 const SERVER = path.join(DIR, 'server.mjs');
 const FIXTURE_DIR = path.join(DIR, 'tests', 'fixtures', 'folder-site');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
