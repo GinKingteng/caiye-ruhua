@@ -46,6 +46,19 @@
   function T(x) { return (window.t && typeof window.t === 'function') ? window.t(x) : x; }
   function EN() { return ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US'; }
   function L(zh, en) { return EN() ? en : zh; }
+  // B2：检查器自己生成的固定规则标题/详情模板/建议模板（不是被检查页面原文）。英文界面时按原文模板翻译；中文原样。
+  function locRuleText(s) {
+    if (s == null || !EN()) return s;
+    var t = String(s);
+    if (t === '文本对比度不足') return 'Insufficient text contrast';
+    var m = t.match(/^文本对比度不足：([\s\S]+)$/);
+    if (m) return 'Insufficient text contrast: ' + m[1];
+    m = t.match(/^「([\s\S]+?)」文字色 (#[0-9a-fA-F]+) 在背景 (#[0-9a-fA-F]+) 上对比度 ([\d.]+):1，低于 (大字号|普通文本)下限 ([\d.]+):1(。?)$/);
+    if (m) return '“' + m[1] + '” text color ' + m[2] + ' on background ' + m[3] + ' has contrast ' + m[4] + ':1, below the ' + (m[5] === '大字号' ? 'large-text' : 'normal-text') + ' minimum of ' + m[6] + ':1.';
+    m = t.match(/^把文字颜色加深\/背景调亮，使对比度 ≥ ([\d.]+):1（当前 ([\d.]+):1）$/);
+    if (m) return 'Darken the text color or lighten the background so contrast is ≥ ' + m[1] + ':1 (currently ' + m[2] + ':1).';
+    return t;
+  }
   var CS = {
     mode: 'checkup',
     step: 'prepare',
@@ -1508,7 +1521,7 @@
     var st = issueStatus(it), sev = it.severity || 'medium';
     return '<div class="ck-issue' + (it.id === CS.activeIssueId ? ' on' : '') + (st === 'ignored' || st === 'false-positive' ? ' ignored' : '') + '" data-issue="' + esc(it.id || '') + '">'
       + '<span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span>'
-      + '<div class="ck-issue-main"><div class="ck-issue-title" data-no-i18n>' + esc(it.title || it.ruleId || '未命名问题') + '</div>'
+      + '<div class="ck-issue-main"><div class="ck-issue-title" data-no-i18n>' + esc(locRuleText(it.title || it.ruleId || '未命名问题')) + '</div>'
       + '<div class="ck-issue-meta"><span>' + esc(pageLabel(it)) + '</span><span class="ck-rule-id">' + esc(it.ruleId || '') + '</span>'
       + (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : '')
       + '</div></div><span class="ck-dot ' + esc(st) + '" title="' + esc(STATUS[st] || st) + '"></span></div>';
@@ -1542,7 +1555,7 @@
       var collapsed = !!CS.collapsedGroups[g.key], it0 = g.first;
       return '<div class="ck-group"><div class="ck-group-hd" data-act="toggle-group" data-key="' + esc(g.key) + '"><span class="ck-g-arrow">' + (collapsed ? '▸' : '▾') + '</span>'
         + '<span class="ck-badge ' + esc(it0.severity || 'medium') + '">' + esc(sevLabel(it0.severity) || it0.severity || L('中', 'Medium')) + '</span>'
-        + '<span class="ck-g-title">' + esc(it0.title || it0.ruleId || '') + ' · ' + esc(pageLabel(it0)) + '</span><span class="ck-g-n">×' + g.items.length + '</span></div>'
+        + '<span class="ck-g-title">' + esc(locRuleText(it0.title || it0.ruleId || '')) + ' · ' + esc(pageLabel(it0)) + '</span><span class="ck-g-n">×' + g.items.length + '</span></div>'
         + (collapsed ? '' : '<div class="ck-group-items">' + g.items.map(issueRowHtml).join('') + '</div>') + '</div>';
     }).join('');
   }
@@ -1682,7 +1695,7 @@
   function ruleInfoHtml(it) {
     var rm = CS.ruleMap && CS.ruleMap[it.ruleId];
     if (!rm) return '<div class="ck-muted">' + esc(L('规则 ' + (it.ruleId || '') + '：' + (CS.rulesLoaded ? '规则库中没有该规则。' : '正在读取规则说明…'), 'Rule ' + (it.ruleId || '') + ': ' + (CS.rulesLoaded ? 'This rule is not in the rule library.' : 'Loading the rule description…'))) + '</div>';
-    var rows = [['名称', rm.name || it.ruleId]];
+    var rows = [['名称', locRuleText(rm.name || it.ruleId)]];
     if (rm.mode) rows.push(['检查方式', ruleModeLabel(rm.mode)]);
     if (rm.category) rows.push(['类别', catLabel(rm.category)]);
     if (rm.severity) rows.push(['默认严重度', sevLabel(rm.severity) || rm.severity]);
@@ -1709,14 +1722,14 @@
     var html = '<div class="ck-detail">'
       + '<div class="ck-d-head"><span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span><span class="ck-d-rule">' + esc(it.ruleId || '') + '</span>'
       + '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span><span class="ck-grow"></span><span class="ck-muted">' + esc(scopeTxt) + '</span></div>'
-      + '<h2>' + esc(it.title || '未命名问题') + '</h2>'
-      + (it.detail ? '<div class="ck-d-desc">' + esc(it.detail) + '</div>' : '')
+      + '<h2>' + esc(locRuleText(it.title || '未命名问题')) + '</h2>'
+      + (it.detail ? '<div class="ck-d-desc">' + esc(locRuleText(it.detail)) + '</div>' : '')
       + markButtons(it, 'issue', 'issue')
       + '<div class="ck-sec"><h4>证据</h4>' + evidenceBlockHtml(it) + '</div>';
     var loc = locationKvHtml(it);
     if (loc) html += '<div class="ck-sec"><h4>定位</h4>' + loc + '</div>';
     if (it.meta && typeof it.meta === 'object' && Object.keys(it.meta).length) html += '<div class="ck-sec"><h4>实际值</h4>' + metaKvHtml(it.meta) + '</div>';
-    if (it.suggestion) html += '<div class="ck-sec"><h4>修复建议</h4><div class="ck-suggest">' + esc(it.suggestion) + '</div></div>';
+    if (it.suggestion) html += '<div class="ck-sec"><h4>修复建议</h4><div class="ck-suggest">' + esc(locRuleText(it.suggestion)) + '</div></div>';
     if (it.specRef) html += '<div class="ck-sec"><h4>规范引用</h4>' + specRefBlockHtml(it.specRef) + '</div>';
     html += '<div class="ck-sec"><h4>规则说明</h4>' + ruleInfoHtml(it) + '</div>';
     html += '</div>';
@@ -1752,15 +1765,15 @@
     var sev = it.severity || 'medium';
     var html = '<details class="ck-spec-item"' + (CS.specAllOpen ? ' open' : '') + '>'
       + '<summary>' + (specItemIsConflict(it) ? '<span class="ck-chip danger">冲突</span>' : (isManual ? '<span class="ck-badge medium">人工</span>' : '<span class="ck-badge ' + esc(sev) + '">' + sevChip(sev) + '</span>'))
-      + '<span class="ck-si-title">' + esc(it.title || it.ruleId || '需人工核对') + '</span>'
+      + '<span class="ck-si-title">' + esc(locRuleText(it.title || it.ruleId || '需人工核对')) + '</span>'
       + (mres ? '<span class="ck-chip ok">已人工核对</span>' : (st !== 'open' ? '<span class="ck-chip ' + chipForStatus(st) + '">' + esc(STATUS[st] || st) + '</span>' : ''))
       + '</summary><div class="ck-spec-body">';
     if (isManual) html += '<div class="ck-spec-block ck-muted">人工判断项不参与自动判定率；这里的标记只记录你的核对结果。</div>';
-    if (it.detail) html += '<div class="ck-spec-block">' + esc(it.detail) + '</div>';
+    if (it.detail) html += '<div class="ck-spec-block">' + esc(locRuleText(it.detail)) + '</div>';
     if (isManual && it.manualReason) html += '<div class="ck-spec-block"><h5>需人工核对原因</h5>' + esc(manualReasonLabel(it.manualReason)) + '</div>';
     if (it.specRef) html += '<div class="ck-spec-block"><h5>规范依据</h5>' + specRefBlockHtml(it.specRef) + '</div>';
     html += '<div class="ck-spec-block"><h5>证据</h5>' + evidenceBlockHtml(it) + '</div>';
-    if (it.suggestion) html += '<div class="ck-spec-block"><h5>修复建议</h5>' + esc(it.suggestion) + '</div>';
+    if (it.suggestion) html += '<div class="ck-spec-block"><h5>修复建议</h5>' + esc(locRuleText(it.suggestion)) + '</div>';
     html += markButtons(it, 'spec', isManual ? 'spec-manual' : 'spec-fail');
     html += '</div></details>';
     return html;
