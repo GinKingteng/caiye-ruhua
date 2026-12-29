@@ -2251,7 +2251,8 @@ function artChipHtml(a, active, showType = true) {
   const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
   const view = curView(); const abMode = !!(view && view.ab);
   const isA = abMode && view.artifactId === a.id; const isB = abMode && view.bArtifactId === a.id;
-  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc(L('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st, 'Click to view this generated output (reused as is, no regeneration)' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + T(st)))}">
+  const rpNameEn = a.rpName ? String(a.rpName).replace(/^操作还原-/, 'Interaction restore-').replace(/^平铺一页-/, 'Single flat page-').replace(/^多页跳转-/, 'Multi-page navigation-').replace(/^按页面还原-/, 'Page restore-').replace(/^AI 增强-/, 'AI enhancement-').replace(/^完整交互-/, 'Full interactive-') : '';
+  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc(L('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st, 'Click to view this generated output (reused as is, no regeneration)' + (rpNameEn ? ' · ' + rpNameEn : '') + ' · ' + T(st)))}">
     ${showType ? `<span class="m0-tb ${type.cls}">${esc(type.text)}</span>` : ''}
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
     <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span><span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? '<span class="m0-ai-tag">✦ AI 增强</span>' : ''}${dg ? '<span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
