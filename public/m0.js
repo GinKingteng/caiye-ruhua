@@ -464,7 +464,7 @@ function buildResultDom() {
           <span class="m0-sp"></span>
           <div class="m0-zoom" role="group" aria-label="网页缩放">
             <button type="button" id="m0ZoomOut" title="缩小网页" aria-label="缩小网页">−</button>
-            <button type="button" id="m0ZoomVal" title="恢复原始比例（100%）">100%</button>
+            <button type="button" id="m0ZoomVal" title="恢复适应面板宽度">100%</button>
             <button type="button" id="m0ZoomIn" title="放大网页" aria-label="放大网页">+</button>
           </div>
           <button type="button" class="m0-reset-btn" id="m0ResetBtn1" title="把原网页重置到初始页面">↺ 重置</button>
@@ -1330,8 +1330,14 @@ function ensureSlot(t, ver) {
   }
   const slot = document.createElement('div'); slot.className = 'm0-slot'; slot.dataset.task = t.id;
   const ifr = document.createElement('iframe'); ifr.className = 'm0-frame'; ifr.title = '原网页预览'; ifr.src = url;
-  slot.appendChild(ifr); stage().appendChild(slot);
-  entry = { slot, iframe: ifr, url, loaded: false, bytes: Number(ver.source.bytes) || 0, reloading: 0 };
+  // 原网页按固定逻辑宽 1440 排版，再整体等比缩放；页面高度由注入脚本上报（sandbox 下跨域读不到）
+  ifr.style.width = '1440px'; ifr.style.height = '900px'; ifr.style.transformOrigin = '0 0';
+  ifr.style.position = 'absolute'; ifr.style.left = '0'; ifr.style.top = '0';
+  // 包一层舞台：舞台尺寸 = 逻辑尺寸 × 缩放（滚动条的范围按缩放后算，不会多滚出空白）
+  const wrap = document.createElement('div'); wrap.className = 'm0-frame-stage';
+  wrap.style.position = 'relative'; wrap.style.overflow = 'hidden';
+  wrap.appendChild(ifr); slot.appendChild(wrap); stage().appendChild(slot);
+  entry = { slot, wrap, iframe: ifr, url, loaded: false, bytes: Number(ver.source.bytes) || 0, reloading: 0, docW: 0, docH: 0 };
   S.slots.set(t.id, entry);
   S.pool.markIframe(t.id, true);
   ifr.addEventListener('load', () => onFrameLoad(t.id, ifr));
@@ -1368,13 +1374,39 @@ function onFrameError(taskId, ifr) {
   const entry = S.slots.get(taskId); if (!entry || entry.iframe !== ifr) return;
   if (curTask() && curTask().id === taskId && S.rst.status === 'loading' && entry.reloading) failReset(entry.reloading);
 }
+function frameLogicalW(en) { return Math.max(1440, en && en.docW ? en.docW : 0); }
+function frameLogicalH(en) { return Math.max(900, en && en.docH ? en.docH : 0); }
+function frameFitK(t, en) {
+  let w = 0;
+  try { if (en && en.slot) w = en.slot.getBoundingClientRect().width; } catch (e) {}
+  if (!w) { const ph = E('m0SlotPh'); if (ph) w = ph.getBoundingClientRect().width; }
+  if (!w) w = 560;
+  return w / Math.max(1, frameLogicalW(en));
+}
+function zoomKOf(t, fitK) {
+  const z = t ? S.zoomByTask[t.id] : 'fit';
+  if (z === 'fit' || z == null || !Number.isFinite(Number(z))) return fitK;
+  return clamp(Number(z), 0.15, 2);
+}
 function applyZoom() {
-  const t = curTask(); const z = t ? zoomNumOf(t.id) : 1;
-  const val = E('m0ZoomVal'); if (val) val.textContent = Math.round(z * 100) + '%';
+  const t = curTask(); const el = E('m0ZoomVal');
   const entry = t && S.slots.get(t.id);
-  if (entry) {
-    if (z === 1) { entry.iframe.style.width = '100%'; entry.iframe.style.height = '100%'; entry.iframe.style.transform = ''; }
-    else { entry.iframe.style.width = (100 / z) + '%'; entry.iframe.style.height = (100 / z) + '%'; entry.iframe.style.transform = 'scale(' + z + ')'; entry.iframe.style.transformOrigin = '0 0'; }
+  const v = curView(); const view = (v && v.view) || 'cmp';
+  // 结果图单独视图 / A|B：两侧图各自按栏宽适应，不跟随左栏缩放
+  const single = E('m0ShotSingle'); const img = single && single.querySelector('img');
+  if (view === 'shot' || view === 'ab') { if (img) { img.style.width = ''; img.style.maxWidth = ''; img.style.height = ''; } }
+  if (!entry) return;
+  const fitK = frameFitK(t, entry);
+  const k = zoomKOf(t, fitK);
+  if (el) el.textContent = Math.round(k * 100) + '%';
+  // 左栏：固定逻辑宽排版后整体缩放（同一 k 下，右图也按 k 显示 → 两侧像素比例一致）
+  const lw = frameLogicalW(entry), lh = frameLogicalH(entry);
+  entry.iframe.style.width = lw + 'px';
+  entry.iframe.style.height = lh + 'px';
+  entry.iframe.style.transform = 'scale(' + k + ')';
+  if (entry.wrap) { entry.wrap.style.width = Math.round(lw * k) + 'px'; entry.wrap.style.height = Math.round(lh * k) + 'px'; }
+  if (view === 'cmp' && img) {
+    if (img.naturalWidth > 0) { img.style.width = Math.round(img.naturalWidth * k) + 'px'; img.style.maxWidth = 'none'; img.style.height = 'auto'; }
   }
 }
 function syncStage() {
@@ -1398,8 +1430,11 @@ function syncStage() {
 }
 function zoomStep(delta) {
   const t = curTask(); if (!t || !S.cur) return;
-  const cur = zoomNumOf(t.id); let z = delta === 0 ? 1 : clamp(Math.round((cur + delta) * 20) / 20, 0.3, 2);
-  S.zoomByTask[t.id] = z === 1 ? 'fit' : z; saveZoom(); applyZoom(); interact();
+  const entry = t && S.slots.get(t.id);
+  const fitK = frameFitK(t, entry);
+  if (delta === 0) S.zoomByTask[t.id] = 'fit';
+  else S.zoomByTask[t.id] = clamp(Math.round((zoomKOf(t, fitK) + delta) * 100) / 100, 0.15, 2);
+  saveZoom(); applyZoom(); interact();
 }
 function renderShotInto(el, art, page) {
   if (!el) return;
@@ -1417,7 +1452,9 @@ function renderShotInto(el, art, page) {
 }
 function setShotImg(el, url, art, page) {
   el.innerHTML = '';
-  const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.src = url; img.draggable = false;
+  const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.draggable = false;
+  img.addEventListener('load', () => { try { applyZoom(); } catch (e) {} });
+  img.src = url;
   // 结果图可点击/回车放大查看（短图也能看清），Esc 或点击关闭
   img.title = '点击放大查看'; img.tabIndex = 0; img.setAttribute('role', 'button'); img.setAttribute('aria-label', '点击放大查看');
   el.appendChild(img);
@@ -2423,5 +2460,21 @@ async function bootShell() {
 document.addEventListener('click', (e) => { const img = e.target && e.target.closest && e.target.closest('.m0-shot img'); if (img) openShotZoom(img); });
 document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('.m0-shot img')) { e.preventDefault(); openShotZoom(e.target); }
+});
+
+// 原网页（sandbox 跨域）通过 postMessage 上报自身内容尺寸：用于把整页高度交给外层滚动
+window.addEventListener('message', (ev) => {
+  const d = ev.data; if (!d || d.__caiyeFrame !== 1) return;
+  for (const [tid, en] of S.slots) {
+    if (!en || !en.iframe || en.iframe.contentWindow !== ev.source) continue;
+    const w = Math.min(6000, Math.max(320, Number(d.w) || 0)), h = Math.min(30000, Math.max(200, Number(d.h) || 0));
+    if (!w || !h) break;
+    const nw = Math.max(1440, w), nh = Math.max(900, h);
+    if (en.docW !== nw || en.docH !== nh) {
+      en.docW = nw; en.docH = nh;
+      try { if (curTask() && curTask().id === tid) { applyZoom(); syncStage(); } } catch (e) {}
+    }
+    break;
+  }
 });
 bootShell().catch((e) => { try { console.error('[m0] boot failed', e); toast('界面启动失败：' + (e && e.message || e), 6000); } catch (_) {} });

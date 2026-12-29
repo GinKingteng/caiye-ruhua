@@ -1546,7 +1546,8 @@
     "1 页": "1 page",
     "点击放大查看": "Click to view larger",
     "查看大图": "View full-size image",
-    "关闭大图": "Close image viewer"
+    "关闭大图": "Close image viewer",
+    "恢复适应面板宽度": "Fit to panel width"
   },
   "patterns": [
     {

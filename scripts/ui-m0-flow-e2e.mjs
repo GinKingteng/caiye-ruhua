@@ -377,12 +377,12 @@ async function main() {
     const zoomed = parseFloat(mz.zoom) < parseFloat(zoom0);
     ck('4.6a 点缩放「−」：百分比变小', zoomed, { before: zoom0, after: mz.zoom });
     if (mz.slotShown) {
-      const f = mz.frame && mz.slot ? (near(mz.frame.x, mz.slot.x, 2) && near(mz.frame.w, mz.slot.w, 2) && near(mz.frame.h, mz.slot.h, 2)) : false;
-      ck('4.6b 缩放后 iframe 舞台仍贴合（.m0-frame 与 .m0-slot.on 尺寸一致）', !!f, { frame: mz.frame, slot: mz.slot, zoom: mz.zoom });
+      const f = mz.frame && mz.slot ? (near(mz.frame.x, mz.slot.x, 2) && near(mz.frame.y, mz.slot.y, 2) && mz.frame.w > 0 && mz.frame.w <= mz.slot.w + 4) : false;
+      ck('4.6b 缩放后原网页仍贴左栏左上角、宽度不超过面板', !!f, { frame: mz.frame, slot: mz.slot, zoom: mz.zoom });
     } else sk('4.6b 缩放后 iframe 舞台贴合', '当前没有可见的 .m0-slot.on');
     await ev(`document.getElementById('m0ZoomVal').click()`); await sleep(300);
     const mr = await measure();
-    ck('4.6c 点缩放百分比（复位）：回到 100%', mr.zoom === '100%', { before: zoom0, zoomed: mz.zoom, reset: mr.zoom });
+    ck('4.6c 点缩放百分比（复位）：回到初始的适应宽度值', mr.zoom === zoom0, { before: zoom0, zoomed: mz.zoom, reset: mr.zoom });
   } else sk('4.6 缩放 − 与复位', { reason: '缩放控件不存在', zoomOut: m.zoomOut, zoomReset: m.zoomReset });
 
   // 4.7 重置按钮 → 弹确认 → 取消（不重载）
@@ -423,7 +423,7 @@ async function main() {
   ck('4.9a 收起侧栏：主区与左右两栏变宽', folded.sideFold && folded.main.w > before.main.w + 150 && folded.src.w > before.src.w + 50 && folded.right.w > before.right.w + 50,
     { sideFold: folded.sideFold, side: [before.side && before.side.w, folded.side && folded.side.w], main: [before.main.w, folded.main.w], src: [before.src.w, folded.src.w], right: [before.right.w, folded.right.w] });
   ck('4.9b 收起侧栏后：.m0-slot.on 与 #m0SlotPh 贴合', fit(folded), { ph: folded.ph, slot: folded.slot });
-  ck('4.9c 收起侧栏后：.m0-frame 与 .m0-slot.on 贴合', !!(folded.frame && folded.slot) && near(folded.frame.x, folded.slot.x, 2) && near(folded.frame.y, folded.slot.y, 2) && near(folded.frame.w, folded.slot.w, 2) && near(folded.frame.h, folded.slot.h, 2), { frame: folded.frame, slot: folded.slot });
+  ck('4.9c 收起侧栏后：原网页等比放大贴满左栏宽度（左上角对齐，高度不超过左栏）', !!(folded.frame && folded.slot) && near(folded.frame.x, folded.slot.x, 2) && near(folded.frame.y, folded.slot.y, 2) && near(folded.frame.w, folded.slot.w, 3) && folded.frame.h > 0 && folded.frame.h <= folded.slot.h + 4, { frame: folded.frame, slot: folded.slot });
   await ev(`document.getElementById('btnFold').click()`); await sleep(900);
   const expanded = await measure();
   ck('4.9d 展开侧栏：布局恢复（主区/两栏宽度回到收起前）', !expanded.sideFold && near(expanded.main.w, before.main.w, 2) && near(expanded.src.w, before.src.w, 2) && near(expanded.right.w, before.right.w, 2),
