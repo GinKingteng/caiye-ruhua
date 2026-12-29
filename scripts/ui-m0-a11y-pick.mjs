@@ -44,14 +44,22 @@ try {
   ck('prefers-reduced-motion: reduce 下过渡收敛', parseFloat(rm) < 0.01, rm);
   await page.send('Emulation.setEmulatedMedia', { features: [] });
   const csssrc = fs.readFileSync(DIR + 'public/m0.css', 'utf8');
-  ck('焦点可见规则覆盖任务项/页码', csssrc.includes('.m0-task:focus-visible') && csssrc.includes('.m0-pg:focus-visible'), null);
+  const htmlsrc2 = fs.readFileSync(DIR + 'public/index.html', 'utf8');
+  ck('焦点可见规则覆盖任务项/页码与全局兜底', csssrc.includes('.m0-task:focus-visible') && csssrc.includes('.m0-pg:focus-visible') && htmlsrc2.includes(':where(a,button,input,select,textarea,[tabindex]):focus-visible'), null);
+  const toastAttr = await ev(`(()=>{const t=document.getElementById('toast'); return {role:t&&t.getAttribute('role'), live:t&&t.getAttribute('aria-live')};})()`);
+  ck('toast 具备 role=status / aria-live=polite', toastAttr.role === 'status' && toastAttr.live === 'polite', toastAttr);
   // 首页/AI/设计检查/帮助层新短文案（不出现旧长文案）
   const txt0 = await ev(`document.body.innerText`);
   ck('首页不再出现旧的整段方式说明', !txt0.includes('先本地基线，再由 AI 做第二意见改写并过门禁'), null);
-  await ev(`document.getElementById('m0ModeHelpBtn').click()`); await sleep(250);
+  await ev(`document.getElementById('m0ModeHelpBtn').focus(); document.getElementById('m0ModeHelpBtn').click()`); await sleep(250);
   const help = await ev(`document.querySelector('#m0ModeHelpMask').innerText`);
   ck('帮助层已精简（保留三种方式名与关键词）', help.includes('按页面还原') && help.includes('按操作还原') && help.includes('AI 增强') && !help.includes('Axure-ready HTML'), null);
-  await ev(`document.getElementById('m0ModeHelpX').click()`);
+  const hf = await ev(`document.activeElement && document.activeElement.id`);
+  await ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}))`); await sleep(100);
+  const hf2 = await ev(`document.activeElement && document.activeElement.id`);
+  await ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`); await sleep(200);
+  const hclose = await ev(`({hidden:document.getElementById('m0ModeHelpMask').hidden, active:document.activeElement&&document.activeElement.id})`);
+  ck('帮助层打开聚焦关闭按钮、Tab 不逃出、Esc 关闭后焦点回到触发按钮', hf === 'm0ModeHelpX' && hf2 === 'm0ModeHelpX' && hclose.hidden && hclose.active === 'm0ModeHelpBtn', { hf, hf2, hclose });
   const sceneId = process.env.UX_SCENE_TASK_ID, taskId = process.env.UX_TASK_ID;
   if (sceneId) {
     await ev(`localStorage.setItem('cyrh.m0.route.v1', JSON.stringify({primary:'web', taskId:${JSON.stringify(sceneId)}, checkPanel:null}))`);

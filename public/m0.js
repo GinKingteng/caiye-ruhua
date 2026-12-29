@@ -115,6 +115,7 @@ let toastTimer = 0;
 function toast(msg, ms = 2600) {
   let t = E('toast');
   if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  if (!t.getAttribute('role')) { t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); t.setAttribute('aria-atomic', 'true'); }
   t.textContent = msg; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), ms);
 }
@@ -674,16 +675,37 @@ function taskNameOf(fileName) { return String(fileName || '未命名页面').rep
 function bindFileDom() {
   const methods = E('m0Methods');
   methods.addEventListener('click', (e) => { const c = e.target.closest('.m0-method'); if (c) setMethod(c.dataset.method); });
+  let lastHelpFocus = null;
   const openHelp = (on) => {
     const m = E('m0ModeHelpMask'); if (!m) return;
+    if (on) lastHelpFocus = document.activeElement;
     m.hidden = !on;
     const b = E('m0ModeHelpBtn'); if (b) b.setAttribute('aria-expanded', on ? 'true' : 'false');
     if (on) { const x = E('m0ModeHelpX'); if (x && x.focus) x.focus(); }
+    else {
+      try {
+        if (lastHelpFocus && lastHelpFocus.focus && document.contains(lastHelpFocus)) lastHelpFocus.focus();
+        else if (b && b.focus) b.focus();
+      } catch (e) {}
+    }
   };
   E('m0ModeHelpBtn').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openHelp(E('m0ModeHelpMask').hidden); });
   E('m0ModeHelpMask').addEventListener('click', (e) => { if (e.target === E('m0ModeHelpMask')) openHelp(false); });
   E('m0ModeHelpX').addEventListener('click', () => openHelp(false));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && E('m0ModeHelpMask') && !E('m0ModeHelpMask').hidden) openHelp(false); });
+  document.addEventListener('keydown', (e) => {
+    const m = E('m0ModeHelpMask'); if (!m || m.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); openHelp(false); return; }
+    if (e.key === 'Tab') {
+      // 帮助层是模态弹层：Tab 只在弹层内循环，不把焦点带到背后的页面
+      const card = m.querySelector('.m0-help-card'); if (!card) return;
+      const fs = [...card.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0 || el === document.activeElement);
+      if (!fs.length) return;
+      const first = fs[0], last = fs[fs.length - 1];
+      if (!card.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  });
   const dz = E('m0Dz');
   dz.addEventListener('click', () => pickHtmlFile());
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickHtmlFile(); } });

@@ -51,6 +51,8 @@ html[data-theme="dark"]{
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+/* 键盘焦点兜底：所有可交互控件都有可见焦点环；已有更具体样式的控件保留自己的样式 */
+html body :where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 html,body{height:100%}
 body{
   font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
@@ -1148,7 +1150,7 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
 </dialog>
 
 <div id="dropveil"><span>松手，开始转</span></div>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <input type="file" id="fileIn" accept=".html,.htm" hidden>
 
 <div id="newTabs" hidden></div>
