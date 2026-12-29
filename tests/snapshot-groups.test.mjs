@@ -151,3 +151,44 @@ test('policy 规范化：非法值回退，合法值保留', () => {
   assert.equal(normalizeVolumePolicy({ maxStatePagesPerVolume: 'x' }).maxStatePagesPerVolume, d.maxStatePagesPerVolume);
   assert.equal(normalizeVolumePolicy({ maxStatePagesPerVolume: 0 }).maxStatePagesPerVolume, d.maxStatePagesPerVolume);
 });
+
+test('悬停 / 输入画面：独立归类，默认不自动勾选，显式或按类别可选', () => {
+  const cands = [
+    mk('h01', '悬停 · 订单管理', { kind: 'hover', trigger: 'hover', steps: [{ action: 'hover', selector: '#nav-order', label: '订单管理' }] }),
+    mk('h02', '悬停 · 更多', { kind: 'hover', trigger: 'hover', steps: [{ action: 'hover', selector: '#js-more', label: '更多' }] }),
+    mk('i01', '聚焦 · 搜索框', { kind: 'input', trigger: 'focus', steps: [{ action: 'focus', selector: '#kw', label: '搜索框' }] }),
+    mk('i02', '输入后 · 搜索框', { kind: 'input', trigger: 'input', exampleText: 'test', steps: [{ action: 'input', selector: '#kw', label: '搜索框', text: 'test' }] }),
+    mk('a01', '打开说明'),
+  ];
+  assert.equal(classifySnapshotCandidate(cands[0]), 'hover');
+  assert.equal(classifySnapshotCandidate(cands[2]), 'input');
+  const b = buildSnapshotGroups(cands);
+  const hg = b.groups.find((g) => g.kind === 'hover');
+  const ig = b.groups.find((g) => g.kind === 'input');
+  assert.ok(hg && ig, '应有 hover 与 input 分组，不能落进 detail');
+  assert.equal(hg.label, '悬停显示');
+  assert.match(hg.desc, /默认不勾选/);
+  assert.match(ig.desc, /默认不勾选/);
+  assert.equal(hg.defaultSelectedCount, 0, '悬停画面默认不自动勾选');
+  assert.equal(ig.defaultSelectedCount, 0, '输入/聚焦画面默认不自动勾选');
+  assert.ok(hg.states.every((s) => s.defaultSelected === false));
+  assert.ok(ig.states.every((s) => s.defaultSelected === false));
+  const def = resolveSnapshotSelection(b.groups, undefined);
+  assert.ok(!def.stateIds.includes('h01') && !def.stateIds.includes('i01') && !def.stateIds.includes('i02'));
+  assert.ok(def.stateIds.includes('a01'), '旧类别的默认代表不受影响');
+  // 类别全选 / 显式勾选可以纳入
+  assert.deepEqual(resolveSnapshotSelection(b.groups, { selectedGroupIds: ['g-hover'] }).stateIds, ['h01', 'h02']);
+  assert.deepEqual(resolveSnapshotSelection(b.groups, { selectedGroupIds: ['g-input'] }).stateIds, ['i01', 'i02']);
+  assert.deepEqual(resolveSnapshotSelection(b.groups, { selectedStateIds: ['h01', 'i02'] }).stateIds, ['h01', 'i02']);
+  // trigger / exampleText / 步骤 action 保留
+  const s = ig.states.find((x) => x.stateId === 'i02');
+  assert.equal(s.trigger, 'input');
+  assert.equal(s.exampleText, 'test');
+  assert.equal(s.steps[0].action, 'input');
+  assert.equal(hg.states[0].steps[0].action, 'hover');
+  // 分卷：显式勾选的新画面也按组打包、首页不计入状态页
+  const p = planSnapshotVolumes({ groups: b.groups, selectedStateIds: ['h01', 'i01', 'i02'], volumePolicy: { maxStatePagesPerVolume: 24 } });
+  assert.equal(p.totalStatePages, 3);
+  assert.equal(p.totalPages, 4);
+  assert.deepEqual(p.volumes[0].stateIds, ['h01', 'i01', 'i02']);
+});

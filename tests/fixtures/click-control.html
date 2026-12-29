@@ -1,0 +1,16 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>点击对照</title>
+<style>
+body{margin:0;padding:28px;font:14px "PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa;color:#1f2937}
+button{padding:9px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
+.panel{display:none;margin-top:18px;padding:14px 16px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;color:#1e3a8a}
+.panel.show{display:block}
+</style></head>
+<body>
+<button id="open-panel" type="button">打开说明</button>
+<div class="panel" id="panel">这里是点击后出现的内容。</div>
+<script>
+document.getElementById('open-panel').addEventListener('click', function () {
+  document.getElementById('panel').classList.add('show');
+});
+</script>
+</body></html>

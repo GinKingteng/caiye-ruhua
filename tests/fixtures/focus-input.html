@@ -1,0 +1,104 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>悬停、聚焦与输入画面</title>
+<style>
+body{margin:0;padding:28px;font:14px "PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa;color:#1f2937}
+.top{position:relative;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:12px 16px;display:flex;gap:14px;align-items:center}
+.menu-item{position:relative;padding:10px 12px;cursor:pointer;border-radius:8px}
+.menu-item:hover{color:#1a56db}
+.submenu{display:none;position:absolute;left:0;top:44px;min-width:170px;margin:0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 10px 24px rgba(0,0,0,.14);z-index:5}
+.menu-item:hover .submenu{display:block}
+.submenu li{padding:8px 10px;color:#374151}
+.js-more{position:relative;padding:10px 12px;cursor:pointer;color:#374151}
+.js-menu{display:none;position:absolute;left:0;top:44px;min-width:170px;margin:0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 10px 24px rgba(0,0,0,.14);z-index:5}
+.js-more.open .js-menu{display:block}
+.js-menu li{padding:8px 10px;color:#374151}
+.field{margin-top:22px;max-width:360px}
+.field label{display:block;margin-bottom:6px;color:#374151}
+.field input{width:100%;box-sizing:border-box;height:36px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;outline:none;font:inherit;background:#fff}
+#kw:focus{border-color:#1a56db;box-shadow:0 0 0 2px rgba(26,86,219,.18)}
+#kw:focus-visible{outline:2px solid #1a56db;outline-offset:1px}
+#pwd:focus{border-color:#dc2626}
+.suggest-list{display:none;margin:8px 0 0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px}
+.suggest-list.show{display:block}
+.suggest-list li{padding:6px 8px;color:#374151}
+.validate-tip{display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}
+.validate-tip.show{display:block}
+.pwd-note{color:#6b7280;font-size:12px;margin-top:8px}
+#open-panel{margin-top:22px;padding:9px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
+.panel{display:none;margin-top:18px;padding:14px 16px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;color:#1e3a8a}
+.panel.show{display:block}
+</style></head>
+<body>
+<div class="top" id="nav">
+  <div class="menu-item" id="nav-order">订单管理
+    <ul class="submenu" id="sub-order"><li>订单列表</li><li>售后工单</li><li>发货管理</li></ul>
+  </div>
+  <div class="menu-item" id="nav-goods">商品管理
+    <ul class="submenu" id="sub-goods"><li>商品列表</li><li>库存预警</li></ul>
+  </div>
+  <div class="js-more" id="js-more"><span id="js-more-label">更多</span>
+    <ul class="js-menu" id="js-menu"><li>帮助中心</li><li>联系客服</li></ul>
+  </div>
+</div>
+
+<div class="field" id="kw-field">
+  <label for="kw">搜索框</label>
+  <input id="kw" name="kw" type="search" placeholder="搜索商品" autocomplete="off">
+  <ul class="suggest-list" id="suggest"></ul>
+</div>
+
+<div class="field" id="code-field">
+  <label for="code">数量</label>
+  <input id="code" name="code" type="text" placeholder="数量" autocomplete="off">
+  <div class="validate-tip" id="code-tip">请输入 6 位以上内容</div>
+</div>
+
+<div class="field" id="pwd-field">
+  <label for="pwd">密码</label>
+  <input id="pwd" name="pwd" type="password" placeholder="密码" autocomplete="current-password">
+  <div class="pwd-note">密码输入框不会被自动扫描或采集。</div>
+</div>
+
+<div class="field" id="token-field">
+  <label for="token">令牌</label>
+  <input id="token" name="token" type="text" placeholder="令牌" autocomplete="off">
+</div>
+
+<button id="open-panel" type="button">打开说明</button>
+<div class="panel" id="panel">这里是《订单管理说明》的详情内容。</div>
+
+<script>
+// JS mouseover 下拉：外层与内层两处监听都指向同一个菜单（用于验证同浮层多入口去重）
+var jsMore = document.getElementById('js-more');
+var jsMoreLabel = document.getElementById('js-more-label');
+var jsMenu = document.getElementById('js-menu');
+function showMore() { jsMore.classList.add('open'); }
+function hideMore() { jsMore.classList.remove('open'); }
+jsMore.addEventListener('mouseover', showMore);
+jsMoreLabel.addEventListener('mouseover', showMore);
+jsMore.addEventListener('mouseleave', hideMore);
+
+var kw = document.getElementById('kw');
+var suggest = document.getElementById('suggest');
+function paintSuggest(typed) {
+  var items = typed
+    ? ['搜索“' + typed + '”的建议一', '搜索“' + typed + '”的建议二']
+    : ['热门搜索：订单', '热门搜索：发票'];
+  suggest.innerHTML = items.map(function (t) { return '<li>' + t + '</li>'; }).join('');
+  suggest.classList.add('show');
+}
+kw.addEventListener('focus', function () { if (!kw.value) paintSuggest(''); });
+kw.addEventListener('input', function () { paintSuggest(kw.value); });
+
+var code = document.getElementById('code');
+var codeTip = document.getElementById('code-tip');
+code.addEventListener('input', function () { codeTip.classList.toggle('show', String(code.value || '').length < 6); });
+
+document.getElementById('open-panel').addEventListener('click', function () {
+  document.getElementById('panel').classList.add('show');
+});
+
+// 模拟页面里已有的敏感内容（property，不进 HTML 属性；任何快照都不应包含它）
+document.getElementById('pwd').value = 'PwdSecret-2026-not-saved';
+document.getElementById('token').value = 'TokenX-2026-not-saved';
+</script>
+</body></html>

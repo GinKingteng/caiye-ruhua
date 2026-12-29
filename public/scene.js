@@ -79,6 +79,7 @@
           <button type="button" class="sc-segbtn" data-gview="path" aria-pressed="false">按操作路径</button>
         </span>
       </div>
+      <div class="sc-hovernote" data-r="hoverNote" hidden>悬停、聚焦、输入后的画面默认不勾选；需要的话在下面手动勾选，或按类别全选。</div>
       <div class="sc-list" data-r="list"></div>
     </section>
 
@@ -277,9 +278,19 @@
       t.textContent = displayLabelOf(s, id); t.hidden = false;
       if (inp) { inp.hidden = true; inp.value = ''; }
       const ren = r('lbRename'); if (ren) ren.hidden = !(id !== '__initial__' && id !== '__base__');
-      r('lbSub').textContent = steps.length > 1
-        ? '前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]
-        : (steps.length === 1 ? '点击「' + steps[0] + '」后的画面' : '当前初始画面');
+      let lbSubText;
+      if (s.kind === 'hover') {
+        lbSubText = '悬停「' + (steps[0] || '') + '」后出现的画面';
+      } else if (s.kind === 'input') {
+        lbSubText = s.trigger === 'focus'
+          ? '聚焦「' + (steps[0] || '') + '」后出现的画面'
+          : '在「' + (steps[0] || '') + '」输入' + (s.exampleText ? '「' + s.exampleText + '」' : '') + '后出现的画面';
+      } else {
+        lbSubText = steps.length > 1
+          ? '前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]
+          : (steps.length === 1 ? '点击「' + steps[0] + '」后的画面' : '当前初始画面');
+      }
+      r('lbSub').textContent = lbSubText;
       r('lightbox').hidden = false;
       if (!st.previews.has(id)) { st.previewQueue.add(id); schedulePreviewFlush(0); }
       if (id !== '__initial__' && id !== '__base__' && !st.previews.has('__base__')) {
@@ -433,6 +444,8 @@
     function renderGroups() {
       const info = st.info; const list = r('list'); if (!info || !list) return;
       const groups = buildDisplayGroups(); st._displayGroups = groups;
+      const hn = r('hoverNote');
+      if (hn) hn.hidden = !(info.groups || []).some((g) => g.kind === 'hover' || g.kind === 'input');
       const tip = r('tooltip');
       const shown = groups.reduce((n, g) => n + g.states.length, 0);
       if (tip) {
@@ -459,6 +472,8 @@
           const on = st.selected.has(s.stateId);
           const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
           const parts = [];
+          if (s.kind === 'hover') parts.push('悬停后出现的画面');
+          else if (s.kind === 'input') parts.push(s.trigger === 'focus' ? '聚焦后出现的画面' : ('示例输入：' + (s.exampleText || 'test')));
           if (steps.length > 1) parts.push('先 ' + steps.slice(0, -1).join(' → '));
           const shownLabel = displayLabelOf(s, s.stateId);
           if (s.context && !shownLabel.includes(s.context)) parts.push(s.context);

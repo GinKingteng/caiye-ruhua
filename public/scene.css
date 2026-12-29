@@ -119,6 +119,9 @@
 .sc-reshd{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .sc-oscenes{margin-top:4px;font-size:11.5px;color:var(--ink2);line-height:1.55;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .sc-note{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--muted);line-height:1.65}
+/* 悬停/输入画面默认不勾选的说明 */
+.sc-hovernote{margin:0 0 8px;padding:8px 12px;border:1px dashed var(--line);border-radius:9px;background:var(--card2);font-size:11.5px;line-height:1.6;color:var(--muted)}
+.sc-hovernote[hidden]{display:none}
 @media (max-width:720px){
   .sc-tools-tip{margin-left:0;flex:1 1 100%;order:9}
   .sc-reshd{justify-content:flex-start}
@@ -246,6 +249,8 @@
 .sc-group[data-kind="tree"]{--cat:#0e7490;--cat-bg:#e1f5fa}
 .sc-group[data-kind="detail"]{--cat:#be185d;--cat-bg:#fce9f2}
 .sc-group[data-kind="toast"]{--cat:#64748b;--cat-bg:#eef2f7}
+.sc-group[data-kind="hover"]{--cat:#0369a1;--cat-bg:#e0f2fe}
+.sc-group[data-kind="input"]{--cat:#4338ca;--cat-bg:#eef2ff}
 .sc-group[data-kind="path"]{--cat:#334155;--cat-bg:#e9edf3}
 .sc-group[data-kind="initial"]{--cat:#475569;--cat-bg:#eef2f7}
 .sc-group .sc-gtools{opacity:.62;transition:opacity .14s}
