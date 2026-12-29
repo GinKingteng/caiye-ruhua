@@ -409,6 +409,21 @@
     var clean = msg.replace(/\s+at\s+[\s\S]*$/, '').replace(/^(TypeError|Error|RangeError):\s*/, '').trim();
     return errObj(code || 'E_UNKNOWN', fallback || clean || L('操作失败', 'Operation failed'), L('请重试一次；如果还不行，返回准备步骤重新选择文件。', 'Try again; if it still fails, go back to the prepare step and choose the file again.'));
   }
+  // 运行期错误里的固定中文文案（errors.mjs 标题/提示、run-job.mjs 的空内容提示）；英文界面时翻译，中文原样。
+  function locRuntimeMsg(s) {
+    if (s == null || !EN()) return s;
+    var t = String(s), m;
+    if (t === '页面没有可提取内容') return 'No extractable content on the page';
+    if (t === '请确认 HTML 里有可见文字或元件，或换一个网页') return 'Make sure the HTML has visible text or widgets, or try another webpage.';
+    m = t.match(/^(原型页面|页面|改版页面|设计稿页面|设计方案页面)没有可提取内容（HTML 可能是空骨架，或没有可见文字\/元件）。请换一个页面后重试。$/);
+    if (m) {
+      var lab = m[1] === '原型页面' ? 'The prototype page' : 'The page';
+      return lab + ' has no extractable content (the HTML may be an empty shell, or there is no visible text or widgets). Please try another page.';
+    }
+    m = t.match(/^页面没有可提取内容：([\s\S]+)$/);
+    if (m) return 'No extractable content: ' + locRuntimeMsg(m[1]);
+    return t;
+  }
   function errText(e) {
     if (!e) return L('未知错误', 'Unknown error');
     if (typeof e === 'string') return e;
@@ -645,7 +660,7 @@
     var extra = '';
     if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) extra = '<br>' + esc(L('缺少产物：', 'Missing outputs: ') + e.detail.missing.join(L('、', ', ')));
     var sysBtn = (e.code === 'E_WRITE' || /EACCES|EPERM|EROFS|permission|只读/.test(String(e.message || ''))) ? ' <button class="ck-btn xs" data-act="open-sysset">' + esc(L('打开系统设置', 'Open System Settings')) + '</button>' : '';
-    return '<div class="ck-alert err"><div><b>' + esc(e.message || L('操作失败', 'Operation failed')) + '</b>' + (e.hint ? '<br>' + esc(e.hint) : '') + extra + sysBtn + '</div></div>';
+    return '<div class="ck-alert err"><div><b>' + esc(locRuntimeMsg(e.message || L('操作失败', 'Operation failed'))) + '</b>' + (e.hint ? '<br>' + esc(locRuntimeMsg(e.hint)) : '') + extra + sysBtn + '</div></div>';
   }
 
   // ---------- 准备步骤 ----------
@@ -1844,6 +1859,7 @@
     var crop = typeof ev.crop === 'string' ? ev.crop : '';
     var shot = typeof ev.screenshot === 'string' ? ev.screenshot : '';
     var snippet = typeof ev.snippet === 'string' ? ev.snippet : '';
+    if (snippet && EN()) snippet = snippet.replace(/（该页出现 (\d+) 次）\s*$/, ' ($1 on this page)');
     var html = '<div class="ck-ev">';
     if (it.evidenceMissing) html += '<div class="ck-ev-missing">' + esc(L('未生成截图证据（' + missingReasonLabel(it.evidenceMissing) + '），坐标与文本证据仍然有效。', 'No screenshot evidence was generated (' + T(missingReasonLabel(it.evidenceMissing)) + '); coordinate and text evidence are still valid.')) + '</div>';
     if (crop) html += '<div><img class="ck-ev-crop" data-asset="' + esc(crop) + '" alt="问题区域截图"><div class="ck-ev-cap">问题区域截图（裁剪）</div></div>';

@@ -1884,7 +1884,9 @@
     "控件不可见：": "Control not visible: ",
     "AI 没有返回可用结果（": "AI returned no usable result (",
     "模型没有给出有效候选（": "The model gave no valid candidates (",
-    "推荐": "Recommended"
+    "推荐": "Recommended",
+    "页面没有可提取内容": "No extractable content on the page",
+    "请确认 HTML 里有可见文字或元件，或换一个网页": "Make sure the HTML has visible text or widgets, or try another webpage."
   },
   "patterns": [
     {
