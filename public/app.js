@@ -2855,6 +2855,10 @@ function setSec(name) {
   $$('.set-sec').forEach(s => s.classList.toggle('on', s.dataset.sec === name));
   const body = $('#setBody');
   if (body) body.scrollTop = 0;
+  // 顶栏动作只对当前分栏有意义：测试连接只在「模型」；保存在通用/模型/产物；「关于」没有可保存项
+  const page = $('#setPage'); if (page) page.dataset.sec = name;
+  const testBtn = $('#btnSetTest'); if (testBtn) testBtn.hidden = name !== 'model';
+  const saveBtn = $('#btnSetSave'); if (saveBtn) saveBtn.hidden = name === 'about';
 }
 // 「关于」显示内容：版本、构建时间、平台、更新日志、反馈等（设置页与关于对话框共用）
 function aboutHtml(a, localFailed = 0) {
@@ -3194,6 +3198,9 @@ function bind() {
   });
   document.addEventListener('keydown', e => {
     if (SET_OPEN) return; // 设置页是独立页面：不响应折叠侧栏等主界面快捷键
+    if (document.querySelector('dialog[open]')) return; // 关于/日志等原生对话框打开时不响应主界面快捷键
+    const hm = document.getElementById('m0ModeHelpMask'); if (hm && !hm.hidden) return; // 帮助弹层打开时
+    if (document.body.classList.contains('m0-full')) return; // 全屏时不改主界面
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); $s('#btnFold').click(); }
   });
   $s('#btnNewTask').onclick = () => {

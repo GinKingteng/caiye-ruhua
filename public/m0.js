@@ -69,6 +69,7 @@ const S = {
   full: false, rst: { ...DEFAULT_RESET_STATE, link: 'off' },
   resetAt: null, resetTimer: 0,
   zoomByTask: lsGet(LS_ZOOM, {}) || {},
+  rzoomByTask: lsGet('cyrh.rzoom.v1', {}) || {},
   interactedTasks: new Set(),
   leaveCheck: false,
   enh: null, enhNote: null, bannerNote: null,
@@ -473,7 +474,7 @@ function buildResultDom() {
       </div>
       <div class="m0-pane m0-pane-right" id="m0PaneRight">
         <div class="m0-rhd" id="m0RhdSingle">
-          <span class="m0-dot b" aria-hidden="true"></span><b id="m0RhdTitle">Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><span class="m0-axsw" id="m0AxSw" role="group" aria-label="切换 Axure 版本重新生成" hidden></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
+          <span class="m0-dot b" aria-hidden="true"></span><b id="m0RhdTitle">Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><div class="m0-zoom m0-rzoom" role="group" aria-label="结果图缩放"><button type="button" id="m0RZoomOut" title="缩小结果图" aria-label="缩小结果图">−</button><button type="button" id="m0RZoomVal" title="恢复适应面板宽度">100%</button><button type="button" id="m0RZoomIn" title="放大结果图" aria-label="放大结果图">+</button></div><span class="m0-axsw" id="m0AxSw" role="group" aria-label="切换 Axure 版本重新生成" hidden></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
         </div>
         <div class="m0-pagebar" id="m0PageBar"></div>
         <div class="m0-single" id="m0Single"><div class="m0-shot" id="m0ShotSingle"></div></div>
@@ -1388,26 +1389,50 @@ function zoomKOf(t, fitK) {
   if (z === 'fit' || z == null || !Number.isFinite(Number(z))) return fitK;
   return clamp(Number(z), 0.15, 2);
 }
+function rightImageFitK(img) {
+  let w = 0; try { w = (img && img.parentElement) ? img.parentElement.clientWidth : 0; } catch (e) {}
+  if (!w) w = 560;
+  return (img && img.naturalWidth > 0) ? Math.max(0.05, w / img.naturalWidth) : 1;
+}
+function rightZoomKOf(t, img) {
+  const fit = rightImageFitK(img);
+  const z = t ? (S.rzoomByTask || {})[t.id] : 'fit';
+  if (z === 'fit' || z == null || !Number.isFinite(Number(z))) return fit;
+  return clamp(Number(z), 0.1, 3);
+}
+function applyRightZoom() {
+  const t = curTask(); const single = E('m0ShotSingle'); const img = single && single.querySelector('img');
+  const el = E('m0RZoomVal'); const view = (curView() || {}).view || 'cmp';
+  if (!img) { if (el) el.textContent = '100%'; return; }
+  const k = rightZoomKOf(t, img);
+  if (el) el.textContent = Math.round(k * 100) + '%';
+  if (view === 'cmp' || view === 'shot') {
+    if (img.naturalWidth > 0) { img.style.width = Math.round(img.naturalWidth * k) + 'px'; img.style.maxWidth = 'none'; img.style.height = 'auto'; }
+  } else { img.style.width = ''; img.style.maxWidth = ''; img.style.height = ''; }
+}
 function applyZoom() {
   const t = curTask(); const el = E('m0ZoomVal');
   const entry = t && S.slots.get(t.id);
-  const v = curView(); const view = (v && v.view) || 'cmp';
-  // 结果图单独视图 / A|B：两侧图各自按栏宽适应，不跟随左栏缩放
-  const single = E('m0ShotSingle'); const img = single && single.querySelector('img');
-  if (view === 'shot' || view === 'ab') { if (img) { img.style.width = ''; img.style.maxWidth = ''; img.style.height = ''; } }
-  if (!entry) return;
-  const fitK = frameFitK(t, entry);
-  const k = zoomKOf(t, fitK);
-  if (el) el.textContent = Math.round(k * 100) + '%';
-  // 左栏：固定逻辑宽排版后整体缩放（同一 k 下，右图也按 k 显示 → 两侧像素比例一致）
-  const lw = frameLogicalW(entry), lh = frameLogicalH(entry);
-  entry.iframe.style.width = lw + 'px';
-  entry.iframe.style.height = lh + 'px';
-  entry.iframe.style.transform = 'scale(' + k + ')';
-  if (entry.wrap) { entry.wrap.style.width = Math.round(lw * k) + 'px'; entry.wrap.style.height = Math.round(lh * k) + 'px'; }
-  if (view === 'cmp' && img) {
-    if (img.naturalWidth > 0) { img.style.width = Math.round(img.naturalWidth * k) + 'px'; img.style.maxWidth = 'none'; img.style.height = 'auto'; }
+  if (entry) {
+    const fitK = frameFitK(t, entry);
+    const k = zoomKOf(t, fitK);
+    if (el) el.textContent = Math.round(k * 100) + '%';
+    const lw = frameLogicalW(entry), lh = frameLogicalH(entry);
+    entry.iframe.style.width = lw + 'px';
+    entry.iframe.style.height = lh + 'px';
+    entry.iframe.style.transform = 'scale(' + k + ')';
+    if (entry.wrap) { entry.wrap.style.width = Math.round(lw * k) + 'px'; entry.wrap.style.height = Math.round(lh * k) + 'px'; }
   }
+  // 右栏结果图独立缩放：左栏的缩放不再牵动右栏（各控各的）
+  applyRightZoom();
+}
+function rzoomStep(delta) {
+  const t = curTask(); if (!t) return;
+  const single = E('m0ShotSingle'); const img = single && single.querySelector('img');
+  if (delta === 0) S.rzoomByTask[t.id] = 'fit';
+  else S.rzoomByTask[t.id] = clamp(Math.round((rightZoomKOf(t, img) + delta) * 100) / 100, 0.1, 3);
+  try { lsSet('cyrh.rzoom.v1', S.rzoomByTask || {}); } catch (e) {}
+  applyZoom();
 }
 function syncStage() {
   stage();
@@ -2290,6 +2315,9 @@ function bindResultDom() {
   E('m0ZoomIn').addEventListener('click', () => zoomStep(0.1));
   E('m0ZoomOut').addEventListener('click', () => zoomStep(-0.1));
   E('m0ZoomVal').addEventListener('click', () => zoomStep(0));
+  const _rzo = E('m0RZoomOut'); if (_rzo) _rzo.addEventListener('click', () => rzoomStep(-0.1));
+  const _rzi = E('m0RZoomIn'); if (_rzi) _rzi.addEventListener('click', () => rzoomStep(0.1));
+  const _rzv = E('m0RZoomVal'); if (_rzv) _rzv.addEventListener('click', () => rzoomStep(0));
   E('m0OpenAxure').addEventListener('click', () => actOpen('open-axure'));
   E('m0Reveal').addEventListener('click', () => actOpen('reveal'));
   E('m0OpenBrowser').addEventListener('click', () => actOpen('browser'));

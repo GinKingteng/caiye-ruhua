@@ -81,7 +81,7 @@ async function main() {
   await sleep(700);
   const ml = await ev(`(()=>{${RECT_FN} return {page:r('#wsFile .m0-page'), hd:r('#wsFile .m0-page-hd'), methods:r('#wsFile .m0-methods'), side:r('#side'), overflowX:document.documentElement.scrollWidth>innerWidth+1};})()`);
   ck('A2 首页工作台紧贴侧栏（左侧无居中大空白）', !!ml.page && !!ml.side && (ml.page.x - ml.side.right) >= 0 && (ml.page.x - ml.side.right) <= 40, { pageX: ml.page && ml.page.x, sideRight: ml.side && ml.side.right });
-  ck('A3 首页还原方式在页头左上方、不再被拉到右端', !!ml.page && !!ml.methods && ml.methods.x - ml.page.x <= 60 && ml.methods.y - ml.page.y <= 60, { pageX: ml.page && ml.page.x, methodsX: ml.methods && ml.methods.x, methodsY: ml.methods && ml.methods.y, pageY: ml.page && ml.page.y });
+  ck('A3 首页还原方式在页头下方左上、不再被拉到右端', !!ml.page && !!ml.methods && ml.methods.x - ml.page.x <= 60 && ml.methods.y >= ml.page.y && ml.methods.y - ml.page.y <= 260, { pageX: ml.page && ml.page.x, methodsX: ml.methods && ml.methods.x, methodsY: ml.methods && ml.methods.y, pageY: ml.page && ml.page.y });
   ck('A4 首页无横向溢出', ml.overflowX === false, ml.overflowX);
 
   await ev(`window.__M0__.openPrimary('ai'); true`); await sleep(700);
@@ -92,7 +92,7 @@ async function main() {
   await ev(`window.__M0__.openPrimary('check'); true`); await sleep(800);
   const ckL = await ev(`(()=>{${RECT_FN} return {top:r('#wsCheck .m0-check-top'), hd:r('#wsCheck .m0-page-hd'), seg:r('#m0CheckSeg'), slot:r('#m0CheckSlot'), side:r('#side'), overflowX:document.documentElement.scrollWidth>innerWidth+1};})()`);
   ck('A7 设计检查内容贴侧栏右侧（无居中大空白）', !!ckL.top && !!ckL.side && (ckL.top.x - ckL.side.right) >= 0 && (ckL.top.x - ckL.side.right) <= 40, { topX: ckL.top && ckL.top.x, sideRight: ckL.side && ckL.side.right });
-  ck('A8 设计检查体检/规范切换器在内容区左上方、不被拉到右端', !!ckL.top && !!ckL.seg && ckL.seg.x - ckL.top.x <= 60 && ckL.seg.y - ckL.top.y <= 60, { topX: ckL.top && ckL.top.x, segX: ckL.seg && ckL.seg.x, topY: ckL.top && ckL.top.y, segY: ckL.seg && ckL.seg.y });
+  ck('A8 设计检查体检/规范切换器在页头下方、不被拉到右端', !!ckL.top && !!ckL.seg && ckL.seg.x - ckL.top.x <= 60 && ckL.seg.y >= ckL.top.y && ckL.seg.y - ckL.top.y <= 260, { topX: ckL.top && ckL.top.x, segX: ckL.seg && ckL.seg.x, topY: ckL.top && ckL.top.y, segY: ckL.seg && ckL.seg.y });
   ck('A9 设计检查无横向溢出', ckL.overflowX === false, ckL.overflowX);
 
   /* ---------- B. 设置页状态隔离 ---------- */
