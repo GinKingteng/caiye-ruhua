@@ -1109,3 +1109,26 @@ body.m0 #taskList{padding:0 8px 12px}
 @media (max-width:560px){
   .m0-res-head-r{justify-self:start;flex-wrap:wrap}
 }
+
+/* ==========================================================================
+   2026-12-29 14:35 · 交互整改①
+   - 设置页是独立页面：打开后隐藏应用顶栏（一级标签/品牌/连接状态/图标）与底部状态栏，
+     只保留设置页自己的返回、标题、保存；返回后自动恢复，不会出现“标签能点但页面不动”。
+   - 首页 / AI 生成 / 设计检查：内容改为左对齐、填满侧栏右侧可用宽度，消除侧栏与主内容之间
+     的大片空白（结果页之前已经是贴侧栏对齐）。
+   ========================================================================== */
+body.set-open header,body.set-open footer{display:none!important}
+body.m0 #wsFile .m0-page,
+body.m0 #wsAi .m0-ai-host,
+body.m0 .m0-check-top{max-width:1280px;margin-left:0;margin-right:0}
+#m0CheckSlot #checkupView:not([data-step="result"]) .ck-top,
+#m0CheckSlot .ck-wrap.ck-prep{max-width:1280px;margin-left:0;margin-right:0}
+
+/* 宽屏下内容铺满后，标题与切换器不再被“两端拉伸”成中间一大条空白：统一为上下相邻、左对齐 */
+@media (min-width:1025px){
+  #wsFile .m0-page{display:flex;flex-direction:column;align-items:stretch}
+}
+@media (min-width:900px){
+  .m0-check-top{display:block}
+  .m0-check-top .m0-check-bar{margin-top:14px}
+}

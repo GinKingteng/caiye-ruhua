@@ -3193,6 +3193,7 @@ function bind() {
     try { $('#htmlFrame').contentDocument.addEventListener('contextmenu', e => e.preventDefault()); } catch (e) {}
   });
   document.addEventListener('keydown', e => {
+    if (SET_OPEN) return; // 设置页是独立页面：不响应折叠侧栏等主界面快捷键
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); $s('#btnFold').click(); }
   });
   $s('#btnNewTask').onclick = () => {

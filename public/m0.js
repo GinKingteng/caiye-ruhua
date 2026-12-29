@@ -576,6 +576,8 @@ async function openTaskFromList(id) {
   await openTask(id);
 }
 async function openCheckTask(t, kind) {
+  if (document.body.classList.contains('set-open')) return; // 设置页独立：不接受主界面的程序化导航
+
   if (S.running) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
   captureViewState();
   S.cur = null; S.curError = null; stopPolling(); S.full = false; document.body.classList.remove('m0-full');
@@ -599,6 +601,8 @@ function renderChrome() {
   saveRoute();
 }
 function openPrimary(p) {
+  if (document.body.classList.contains('set-open')) return; // 设置页独立：不接受主界面的程序化导航
+
   if (!PRIMARY_IDS.includes(p)) return;
   if (S.running && p !== 'web') { toast('转换还在进行中：完成或取消后再切到别的入口', 3000); return; }
   if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('正在读取或生成多页原型：完成后再切换入口', 3000); return; }
@@ -624,6 +628,8 @@ function openPrimary(p) {
   renderTaskList(); syncStage();
 }
 function openNewTask() {
+  if (document.body.classList.contains('set-open')) return; // 设置页独立：不接受主界面的程序化导航
+
   if (S.running) { toast('还有转换在进行中：完成或取消后再新建', 3000); return; }
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   if (sceneBusy) { toast('正在读取或生成多页原型，完成后再新建任务', 3000); return; }
@@ -1181,6 +1187,8 @@ async function openSettings(sec) {
 
 /* ---------------- 任务打开 / 轮询 ---------------- */
 async function openTask(id, opts = {}) {
+  if (document.body.classList.contains('set-open')) return; // 设置页独立：不接受主界面的程序化导航
+
   if (!id) return;
   // 本地转换拿到 taskId 后会立刻打开它自己的结果工作区：左边原网页马上可预览、右边显示排队/生成中占位，
   // 后续由工作区轮询自动换成完成的 Axure 对照。只放行这条正在转换的任务；别的任务仍需等它结束。
