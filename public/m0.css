@@ -1237,3 +1237,6 @@ body.m0-shotzoom-open{overflow:hidden}
 #wsFile .m0-actionbar #m0Go:disabled{opacity:.5}
 /* 设置页「关于」不显示保存/测试连接/副标题/未保存标记 */
 #setPage[data-sec="about"] .set-sub,#setPage[data-sec="about"] .setdirty{display:none!important}
+
+/* 右栏：缩放控件与 Axure 版本切换之间留出分隔，避免挤成「+ 9 11」 */
+.m0-rhd .m0-rzoom{margin-right:8px;padding-right:10px;border-right:1px solid var(--hair)}
