@@ -20,9 +20,11 @@ function loadDict() {
     const compiled = patterns.map(p => {
       try { return { re: new RegExp('^(?:' + p.re + ')$'), en: String(p.en), reSrc: p.re }; } catch { return null; }
     }).filter(Boolean);
-    // 片段兜底用的正则：键长>=2 的中文词块，按长度降序（正则交替优先匹配靠前的）
+    // 片段兜底用的正则：键长>=2 的中文词块，按长度降序（正则交替优先匹配靠前的）。
+    // 上限放到 200 字符：设计检查的错误模板会把较长的固定中文句当作捕获数据（如 E_BAD_TYPE 的 detail.message），
+    // 放宽后才能把整段固定句替换成英文；最终仍要求结果不含中文，不会产出中英混排。
     const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const fragKeys = Object.keys(strings).filter(k => typeof k === 'string' && k.length >= 2 && k.length <= 40 && /[\u3400-\u9FFF]/.test(k))
+    const fragKeys = Object.keys(strings).filter(k => typeof k === 'string' && k.length >= 2 && k.length <= 200 && /[\u3400-\u9FFF]/.test(k))
       .sort((a, b) => b.length - a.length);
     let fragRe = null;
     if (fragKeys.length) { try { fragRe = new RegExp(fragKeys.map(escRe).join('|'), 'g'); } catch { fragRe = null; } }
@@ -75,16 +77,19 @@ export function localizeApiBody(body, lang) {
       if (t !== out[k]) { out[k] = t; changed = true; }
     }
   }
-  if (out.details && typeof out.details === 'object' && !Array.isArray(out.details)) {
-    const det = { ...out.details };
-    let dc = false;
-    for (const k of ['message', 'hint']) {
-      if (typeof det[k] === 'string' && det[k]) {
-        const t = localizeText(det[k], lang);
-        if (t !== det[k]) { det[k] = t; dc = true; }
+  // errorBody 的错误详情字段叫 detail（单数），其它接口有 details（复数）；两者都做同样的 message/hint 本地化。
+  for (const dk of ['details', 'detail']) {
+    if (out[dk] && typeof out[dk] === 'object' && !Array.isArray(out[dk])) {
+      const det = { ...out[dk] };
+      let dc = false;
+      for (const k of ['message', 'hint']) {
+        if (typeof det[k] === 'string' && det[k]) {
+          const t = localizeText(det[k], lang);
+          if (t !== det[k]) { det[k] = t; dc = true; }
+        }
       }
+      if (dc) { out[dk] = det; changed = true; }
     }
-    if (dc) { out.details = det; changed = true; }
   }
   return changed ? out : body;
 }

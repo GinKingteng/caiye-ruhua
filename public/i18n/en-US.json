@@ -1886,7 +1886,220 @@
     "模型没有给出有效候选（": "The model gave no valid candidates (",
     "推荐": "Recommended",
     "页面没有可提取内容": "No extractable content on the page",
-    "请确认 HTML 里有可见文字或元件，或换一个网页": "Make sure the HTML has visible text or widgets, or try another webpage."
+    "请确认 HTML 里有可见文字或元件，或换一个网页": "Make sure the HTML has visible text or widgets, or try another webpage.",
+    "压缩包包含不安全的路径（zip-slip），已拒绝": "Archive contains an unsafe path (zip-slip) and was rejected",
+    "请检查上传的文件类型与参数后重试": "Check the uploaded file type and parameters, then try again.",
+    "请在 Axure 里「发布 → 生成 HTML」后重新打包上传，或用 .rp 检查": "In Axure, choose “Publish → Generate HTML”, then zip and upload it again; or use a .rp file.",
+    "压缩包不是 Axure HTML 包（缺少 data/document.js）": "Archive is not an Axure HTML bundle (missing data/document.js)",
+    "请确认选择的是 Axure 导出的 .rp 文件，重新导出后再上传；或改用 Axure 导出的 HTML 包": "Make sure you chose an .rp file exported from Axure, export it again and upload it; or use the HTML bundle exported from Axure.",
+    "不是有效的 Axure .rp 文件（文件头应为 ac ef）": "Not a valid Axure .rp file (the file header should be ac ef)",
+    "页数超过上限，请拆分后再检查": "Too many pages; split the prototype and try again.",
+    "请确认文件里有文字内容，或改用 .docx / .md / .txt 规范": "Make sure the file contains text, or use a .docx / .md / .txt spec instead.",
+    "未能从 PDF 提取到文本（可能是扫描件），请改用 Word / Markdown / HTML 规范": "Could not extract text from the PDF (it may be a scan). Use a Word / Markdown / HTML spec instead.",
+    "缺少可重新导出所需产物，请重新检查": "Required outputs for re-export are missing. Run the checkup again.",
+    "这个文件解析失败：": "Could not parse this file: ",
+    "创建体检目录": "create the checkup folder",
+    "写入体检结果": "write the checkup results",
+    "读取或写入文件失败（可能是权限不足或文件被占用）。请确认文件可读后重试。": "Failed to read or write a file (insufficient permissions or the file may be in use). Make sure the file is readable and try again.",
+    "无法创建体检目录，请检查输出目录是否可写": "Could not create the checkup folder. Check that the output folder is writable.",
+    "无法创建体检目录，请检查输出目录是否可写后重试": "Could not create the checkup folder. Check that the output folder is writable and try again.",
+    "无法创建体检目录": "Could not create the checkup folder",
+    "原型文件读取失败": "Could not read the prototype file",
+    "规范来源为 Axure .rp：按静态解析结果提取设计 Token 生成条款，未执行浏览器渲染，布局/交互/内容类条款可能存在偏差，复杂条款请人工复核": "The spec source is an Axure .rp file: design tokens and clauses were extracted statically without browser rendering; layout/interaction/content clauses may be inaccurate, so review complex clauses manually.",
+    "规范来源为 Axure HTML 包：按静态解析结果提取设计 Token 生成条款，未执行浏览器渲染，布局/交互/内容类条款可能存在偏差，复杂条款请人工复核": "The spec source is an Axure HTML bundle: design tokens and clauses were extracted statically without browser rendering; layout/interaction/content clauses may be inaccurate, so review complex clauses manually.",
+    "规范文件类型不支持（支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json）": "Unsupported spec file type (supported: .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json)",
+    "AI 语义检查与规范比对": "AI semantic check & spec comparison",
+    "写入体检结果失败（输出目录可能只读或磁盘空间不足）。请检查输出目录权限/磁盘空间后重试。": "Failed to write the checkup results (the output folder may be read-only or the disk may be full). Check the output folder permissions and free disk space, then try again.",
+    "上传已过期，请重新上传": "The upload has expired. Please upload the file again.",
+    "不支持 .xlsx 规范文件，请另存为 .docx / .md / .txt / .pdf 后再上传": "Unsupported .xlsx spec file. Save it as .docx / .md / .txt / .pdf and upload it again.",
+    "文件为空，请重新选择有效的 .rp 文件": "The file is empty. Choose a valid .rp file again.",
+    "文件为空（0 字节），请确认文件里有文字内容后再上传": "The file is empty (0 bytes). Make sure it contains text and upload it again.",
+    "文件为空（0 字节），请重新选择 HTML 文件": "The file is empty (0 bytes). Choose an HTML file again.",
+    "请选择非空的 .html / .htm 网页文件": "Choose a non-empty .html / .htm webpage file.",
+    "不是有效的 Axure 原型文件（.rp 文件头应为 ac ef）。请确认选择的是 Axure 导出的 .rp 文件，或重新导出后再上传": "Not a valid Axure prototype file (the .rp header should be ac ef). Make sure you chose an .rp file exported from Axure, or export it again and upload it.",
+    "压缩包不是 Axure 导出的 HTML 原型包（缺少 data/document.js）。请在 Axure 里「发布 → 生成 HTML」后重新打包上传；若是设计规范文档压缩包，请切到「设计规范」模式上传": "The archive is not an HTML prototype bundle exported from Axure (missing data/document.js). In Axure, choose “Publish → Generate HTML”, then zip and upload it again; if this is a design-spec archive, switch to “Design spec” mode and upload it there.",
+    "文件内容不是 HTML（未找到 <html> / <!doctype> / <body> 等标签），请确认选择的是网页文件": "The file content is not HTML (no <html> / <!doctype> / <body> tags found). Make sure you chose a webpage file.",
+    "请确认选择的是 .html / .htm 网页文件；纯文本请改用 .txt 作为设计规范上传": "Make sure you chose a .html / .htm webpage file; for plain text, upload a .txt file as the design spec instead.",
+    "上传暂存目录没有写入权限（可能是磁盘只读或系统未授权）。请检查输出目录权限，或在系统设置里给本应用授权后重试。": "The upload staging folder is not writable (the disk may be read-only or the app may lack permission). Check the output folder permissions, or grant access to the app in System Settings and try again.",
+    "磁盘空间不足，无法保存上传的文件。请清理磁盘空间后重试。": "Not enough disk space to save the uploaded file. Free some disk space and try again.",
+    "输出目录所在的磁盘是只读的，无法保存上传的文件。请换一个可写的输出目录后重试。": "The disk containing the output folder is read-only, so the uploaded file cannot be saved. Choose a writable output folder and try again.",
+    "不是规范文件": "Not a spec file",
+    "不是原型文件": "Not a prototype file",
+    "jobId 格式不对": "Invalid jobId format",
+    "已有一个体检正在进行，请等它结束": "A checkup is already running. Wait for it to finish.",
+    "没有可导出的格式": "No exportable formats selected",
+    "这个体检任务已经不存在了（可能被清理，或输出目录换过）。请重新体检一次，或换一个历史任务打开。": "This checkup task no longer exists (it may have been cleaned up or the output folder changed). Run the checkup again, or open another history task.",
+    "这个任务的体检文件夹已经找不到了（可能被移动或删除）。请重新体检一次。": "The checkup folder for this task can no longer be found (it may have been moved or deleted). Run the checkup again.",
+    "体检文件夹已经不在了（可能被移动或删除）。请重新体检一次。": "The checkup folder is gone (it may have been moved or deleted). Run the checkup again.",
+    "要打开的文件已经不在了（可能被移动或删除）。请在结果页重新导出后再试，或手动打开体检文件夹查看。": "The file to open is gone (it may have been moved or deleted). Export again from the result page and try again, or open the checkup folder manually.",
+    "没能在访达/资源管理器里显示这个文件夹。请手动打开输出目录查看。": "Could not reveal this folder in Finder/Explorer. Open the output folder manually to view it.",
+    "没能打开这个文件（可能系统没有可用的默认打开程序，或没有访问权限）。请手动打开体检文件夹查看，或在系统设置里检查默认程序。": "Could not open this file (the system may have no default app for it, or access may be denied). Open the checkup folder manually to view it, or check the default app in System Settings.",
+    "没有权限读写体检文件（输出目录可能是只读的，或系统未授权本应用访问）。请换一个可写的输出目录，或在系统设置里给本应用授权后重试。": "No permission to read or write checkup files (the output folder may be read-only, or the app may lack access). Choose a writable output folder, or grant access to the app in System Settings and try again.",
+    "磁盘空间不足，无法完成体检。请清理磁盘空间后重试。": "Not enough disk space to finish the checkup. Free some disk space and try again.",
+    "输出目录所在的磁盘是只读的，无法写入体检结果。请换一个可写的输出目录后重试。": "The disk containing the output folder is read-only, so checkup results cannot be written. Choose a writable output folder and try again.",
+    "这个位置不能写": "This location is not writable",
+    "换一个有写入权限的目录再试": "Choose a folder you have write access to and try again.",
+    "请选择一个绝对路径目录": "Choose an absolute folder path.",
+    "请稍后重试": "Please try again later.",
+    "文件路径不合法：输出目录需要绝对路径": "Invalid file path: the output folder must be an absolute path.",
+    "文件名必须是字符串": "The file name must be a string",
+    "文件名不能为空": "The file name cannot be empty",
+    "文件名包含 NUL 字符": "The file name contains a NUL character",
+    "非法文件名": "Invalid file name",
+    "文件名包含非法字符（< > : \" | ? * 或控制符）": "The file name contains illegal characters (< > : \" | ? * or control characters)",
+    "文件名不能以点或空格结尾": "The file name cannot end with a dot or a space",
+    "请上传 Axure 导出的 .rp / .zip，或网页 .html / .htm 文件": "Upload an .rp / .zip exported from Axure, or an .html / .htm webpage file.",
+    "文件大小非法": "Invalid file size",
+    "请重新选择要检查的原型文件": "Choose the prototype file to check again",
+    "文件为空": "The file is empty",
+    "请重新选择非空的原型文件": "Choose a non-empty prototype file",
+    "buffer 必须是 Buffer 或 Uint8Array": "buffer must be a Buffer or Uint8Array",
+    "不是有效的 Axure 原型文件（.rp 文件头应为 ac ef）。请确认选择的是 Axure 导出的 .rp 文件，或改为从 Axure 重新导出后再上传": "Not a valid Axure prototype file (the .rp header should be ac ef). Make sure you chose an .rp file exported from Axure, or export it again from Axure and upload it.",
+    "文件扩展名为 .zip，但内容像单页 HTML，按单页 HTML 处理": "The file has a .zip extension but its content looks like a single HTML page; treating it as a single-page HTML file.",
+    "文件不是有效的 zip 压缩包": "The file is not a valid zip archive",
+    "文件内容不是 HTML（未找到 <html>/<!doctype>/<body>）": "The file content is not HTML (no <html>/<!doctype>/<body> found)",
+    "请确认选择的是网页文件（.html / .htm）": "Make sure you chose a webpage file (.html / .htm)",
+    "通用 HTML：无浏览器渲染布局，坐标为按文档顺序的估算值（bbox 仅作定位参考）": "Generic HTML: no browser-rendered layout; coordinates are estimated from document order (bbox is for reference only).",
+    "HTML 文字尺寸按字符数与字号估算，未做真实字体测量": "HTML text sizes are estimated from character count and font size, without real font measurement.",
+    "输入路径不是文件": "The input path is not a file",
+    "输入必须是 HTML 文件路径、zip 路径或 Buffer": "The input must be an HTML file path, a zip path, or a Buffer",
+    "压缩包中未找到可解析的 HTML 页面": "No parsable HTML pages were found in the archive",
+    "单页 Axure HTML：仅解析当前页，页面跳转不可校验": "Single-page Axure HTML: only the current page is parsed; page links cannot be validated",
+    "文件内容不是 HTML（未找到任何 HTML 标签）": "The file content is not HTML (no HTML tags found)",
+    "rp 路径为空": "The .rp path is empty",
+    "无法读取原型文件，请确认文件存在且有读取权限后重新上传": "Could not read the prototype file. Make sure it exists and is readable, then upload it again.",
+    "rp 文件为空": "The .rp file is empty",
+    "原型文件解析超时，文件可能过大或结构异常，请重新导出 .rp 后重试": "Prototype parsing timed out; the file may be too large or malformed. Export the .rp again and retry.",
+    "原型文件不存在或已被移动，请重新上传": "The prototype file does not exist or was moved. Please upload it again.",
+    "这个 .rp 文件解析失败，结构无法识别。可以重新导出 .rp，或导出 HTML 包再试": "This .rp file could not be parsed (unrecognized structure). Export the .rp again, or export an HTML bundle and try that instead.",
+    "rp-read 没有输出 JSON": "rp-read produced no JSON output",
+    "(未指定页面)": "(unspecified page)",
+    "(未指定链接)": "(unspecified link)",
+    "(未知变量)": "(unknown variable)",
+    "rp-read 输出为空或格式不对": "rp-read output is empty or malformed",
+    "rp 中没有可解析的页面": "No parsable pages in the .rp file",
+    "未能从 rp 中读取到页面": "Could not read any pages from the .rp file",
+    "样式取自 MyStyle.PropList 的已知 DOA 属性；缺失字段使用默认值（正文 #333333 / 14px，表单控件与按钮底色 #FFFFFF）": "Styles use known DOA properties from MyStyle.PropList; missing fields use defaults (body #333333 / 14px; form controls and buttons #FFFFFF).",
+    "动态面板状态内部元件未展开（仅保留状态名）；中继器行模板元件按容器内相对坐标纳入": "Inner widgets of dynamic-panel states were not expanded (state names are kept); repeater row-template widgets are included with container-relative coordinates.",
+    "站点地图缺失，页面列表取自 HTML 文件": "The sitemap is missing; the page list is taken from HTML files",
+    "未识别到 Axure 版本或站点地图，页面列表取自 HTML 文件": "No Axure version or sitemap was recognized; the page list is taken from HTML files",
+    "未能识别 Axure 版本号": "Could not identify the Axure version",
+    "Axure 包中未找到可用页面": "No usable pages were found in the Axure archive",
+    "压缩包中未找到 HTML 页面": "No HTML pages were found in the archive",
+    "压缩包内只有一个 HTML 页面": "The archive contains only one HTML page",
+    "找不到对应 HTML 页面文件": "Could not find the matching HTML page file",
+    "rp 文件 ≤ 100MB": ".rp file ≤ 100MB",
+    "zip 包 ≤ 200MB": ".zip archive ≤ 200MB",
+    "解压总量 ≤ 500MB": "Total extracted size ≤ 500MB",
+    "zip 条目 ≤ 20000": ".zip entries ≤ 20000",
+    "单文件 ≤ 50MB": "Single file ≤ 50MB",
+    "docx 解压 ≤ 200MB": ".docx extracted size ≤ 200MB",
+    "PDF ≤ 500 页": "PDF ≤ 500 pages",
+    "页面数 > 300 时提示截断风险": "Warn about truncation risk when pages > 300",
+    "报告最多内嵌 200 张图": "Report embeds at most 200 images",
+    "模型调用 ≤ 8 次": "Model calls ≤ 8",
+    "单次输入 ≤ 8000 tokens": "Input per call ≤ 8000 tokens",
+    "单页渲染超时 15s": "Per-page render timeout 15s",
+    "规范文件路径为空": "The spec file path is empty",
+    "规范文件为空": "The spec file is empty",
+    "docx 中没有可提取的文本": "No extractable text in the .docx file",
+    "encoding-assumed: 文件编码未识别，已按 GBK/非严格 UTF-8 解码": "encoding-assumed: file encoding not recognized; decoded as GBK / lenient UTF-8",
+    "JSON 规范中没有任何键值": "The JSON spec contains no key-value entries",
+    "JSON 规范文件格式不对，请检查括号、引号和逗号是否完整、成对": "Invalid JSON spec format. Check that brackets, quotes and commas are complete and paired.",
+    "PDF 解析超时（超过 60 秒）": "PDF parsing timed out (over 60 seconds)",
+    "PDF 已加密，无法读取": "The PDF is encrypted and cannot be read",
+    "PDF 解析结果为空（未读到任何页面）": "PDF parsing returned no pages",
+    "PDF 未抽取到文本，疑似扫描件/图片型 PDF（请提供文字版 PDF 或先做 OCR）": "No text was extracted from the PDF; it may be a scan or image-only PDF (provide a text PDF or run OCR first)",
+    "PDF 解析失败": "PDF parsing failed",
+    "规范文本编码无法识别（请另存为 UTF-8 或 GBK 后重试）": "Unrecognized spec text encoding (save it as UTF-8 or GBK and try again)",
+    "docx 缺少 word/document.xml，文件可能已损坏或不是 Word 文档": "The .docx lacks word/document.xml; the file may be corrupt or not a Word document",
+    "docx 文档 XML 表格结构不完整": "The .docx XML table structure is incomplete",
+    "docx 文档 XML 段落结构不完整": "The .docx XML paragraph structure is incomplete",
+    "pdf-empty: PDF 未读到任何页面": "pdf-empty: no pages were read from the PDF",
+    "规范文本为空，无法切分条款": "The spec text is empty; clauses cannot be split",
+    "内嵌图片": "Embedded images",
+    "zip 输入不是 Buffer/Uint8Array/ArrayBuffer": "zip input must be a Buffer, Uint8Array or ArrayBuffer",
+    "文件太短，不是完整 zip": "The file is too short to be a complete zip",
+    "找不到 EOCD（压缩包结束记录）": "EOCD (end of central directory) not found",
+    "zip64 EOCD 偏移越界": "zip64 EOCD offset out of bounds",
+    "zip64 EOCD 签名不匹配": "zip64 EOCD signature mismatch",
+    "中央目录使用 zip64 哨兵值但缺少 zip64 EOCD": "Central directory uses zip64 sentinel values but has no zip64 EOCD",
+    "不支持分卷 zip": "Multi-volume zip archives are not supported",
+    "分卷/中央目录条目数不一致": "Multi-volume / central directory entry counts do not match",
+    "中央目录偏移越界": "Central directory offset out of bounds",
+    "中央目录条目截断": "Central directory entry truncated",
+    "中央目录条目字段越界": "Central directory entry field out of bounds",
+    "不支持分卷 zip 条目": "Multi-volume zip entries are not supported",
+    "不是有效的 zip（缺少 PK 签名）": "Not a valid zip (missing PK signature)",
+    "stored 条目压缩/解压尺寸不一致": "Stored entry compressed/uncompressed sizes do not match",
+    "AI 调用已取消": "AI call was canceled",
+    "模型不可用：未注入 ask": "Model unavailable: ask was not injected",
+    "模型返回不是合法 JSON": "The model did not return valid JSON",
+    "模型返回缺少 items 数组": "The model response is missing the items array",
+    "语义检查": "Semantic check",
+    "规范解析增强": "Spec parsing enhancement",
+    "设计规范起草": "Design spec drafting",
+    "命名含义不明确": "Ambiguous naming intent",
+    "疑似错别字": "Possible typo",
+    "术语不一致": "Inconsistent terminology",
+    "模型补足": "Added by model",
+    "(空)": "(empty)",
+    "缺少裁剪参数（src/out/box）": "Missing crop parameters (src/out/box)",
+    "裁剪脚本 scripts/checkup-image.py 不存在": "The crop script scripts/checkup-image.py does not exist",
+    "裁剪完成但输出文件不存在": "Cropping finished but the output file does not exist",
+    "无法计算裁剪框（bbox 非法）": "Cannot compute the crop box (invalid bbox)",
+    "out 路径非法": "Invalid out path",
+    "未检测到外壳控制口": "Shell control port not detected",
+    "缺少 checkup.json": "Missing checkup.json",
+    "writeZip: entries 不能为空": "writeZip: entries cannot be empty",
+    "readZip: 找不到 EOCD": "readZip: EOCD not found",
+    "readZip: 中央目录越界": "readZip: central directory out of bounds",
+    "readZip: 中央目录签名错误": "readZip: central directory signature error",
+    "readZip: 本地文件头签名错误": "readZip: local file header signature error",
+    "IR 必须是对象": "IR must be an object",
+    "缺少 project 对象": "Missing project object",
+    "pageCount 必须是整数": "pageCount must be an integer",
+    "widgetCount 必须是整数": "widgetCount must be an integer",
+    "sourceHash 必须是字符串": "sourceHash must be a string",
+    "pages 必须是数组": "pages must be an array",
+    "pages 不能为空": "pages cannot be empty",
+    "页面必须是对象": "Each page must be an object",
+    "页面 id 必须是非空字符串": "Page id must be a non-empty string",
+    "name 必须是字符串": "name must be a string",
+    "width 必须是非负有限数": "width must be a non-negative finite number",
+    "height 必须是非负有限数": "height must be a non-negative finite number",
+    "nodes 必须是数组": "nodes must be an array",
+    "节点必须是对象": "Each node must be an object",
+    "节点 id 必须是非空字符串": "Node id must be a non-empty string",
+    "w 不能为负": "w cannot be negative",
+    "h 不能为负": "h cannot be negative",
+    "visible 必须是布尔": "visible must be a boolean",
+    "state 必须是非空字符串": "state must be a non-empty string",
+    "text 必须是字符串": "text must be a string",
+    "order 必须是有限数": "order must be a finite number",
+    "parentId 必须是字符串或 null": "parentId must be a string or null",
+    "children 必须是数组": "children must be an array",
+    "style 必须是对象": "style must be an object",
+    "style 字段不得为 null": "style fields cannot be null",
+    "style 字段必须是标量": "style fields must be scalars",
+    "interactions 必须是数组": "interactions must be an array",
+    "interaction 必须是对象": "Each interaction must be an object",
+    "event 必须是非空字符串": "event must be a non-empty string",
+    "actions 必须是数组": "actions must be an array",
+    "action 必须是对象": "Each action must be an object",
+    "states 必须是数组或 null": "states must be an array or null",
+    "节点不能把自己作为子节点": "A node cannot be its own child",
+    "flows 必须是数组": "flows must be an array",
+    "flow 必须是对象": "Each flow must be an object",
+    "缺少 parseReport 对象": "Missing parseReport object",
+    "supported 必须是布尔": "supported must be a boolean",
+    "warnings 必须是数组": "warnings must be an array",
+    "limits 必须是数组": "limits must be an array",
+    "spec 必须为 null 或含 clauses 数组的对象": "spec must be null or an object with a clauses array",
+    "design 必须是对象": "design must be an object",
+    "文件名不能包含路径分隔符（/、\\）、..、盘符或控制字符": "The file name cannot contain path separators (/ or \\), \"..\", drive letters, or control characters.",
+    "文件名不能包含路径分隔符": "The file name cannot contain path separators",
+    "文件名包含非法字符（\\ / : * ? \" < > |）或 Windows 保留名": "The file name contains illegal characters (\\ / : * ? \" < > |) or a Windows reserved name."
   },
   "patterns": [
     {
@@ -2276,6 +2489,418 @@
     {
       "re": "^丢弃了 (\\d+) 个未知 id$",
       "en": "Discarded $1 unknown ids"
+    },
+    {
+      "re": "^文件 (.+?)，超过 (.+?) 上限$",
+      "en": "File $1 exceeds the $2 limit"
+    },
+    {
+      "re": "^文件超过 (\\d+) 字节上限$",
+      "en": "File exceeds the $1-byte limit"
+    },
+    {
+      "re": "^压缩包条目数超过 (\\d+) 上限$",
+      "en": "Archive exceeds the $1-entry limit"
+    },
+    {
+      "re": "^单个文件解压后超过 (\\d+) 字节上限$",
+      "en": "A file exceeds the $1-byte limit after extraction"
+    },
+    {
+      "re": "^页数 (\\d+) 页超过上限，请拆分后再检查$",
+      "en": "Page count ($1 pages) exceeds the limit; split the prototype and try again."
+    },
+    {
+      "re": "^规范解析失败：(.+)$",
+      "en": "Spec parsing failed: $1"
+    },
+    {
+      "re": "^缺少可重新导出所需产物，请重新检查（缺失：(.+)）$",
+      "en": "Required outputs for re-export are missing. Run the checkup again (missing: $1)."
+    },
+    {
+      "re": "^原型页面没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The prototype page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^规范来源页面没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The spec source page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^(?:页面|改版页面|设计稿页面|设计方案页面)没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^没有权限(.+?)（输出目录可能是只读的，或系统未授权本应用访问）。请换一个可写的输出目录，或在系统设置 → 隐私与安全性 → 文件与文件夹里给「裁页入画」授权后重试。$",
+      "en": "No permission to $1 (the output folder may be read-only, or the app has not been granted access). Choose a writable output folder, or grant the app access in System Settings → Privacy & Security → Files and Folders, then try again."
+    },
+    {
+      "re": "^磁盘空间不足，无法(.+?)。请清理磁盘空间后重试。$",
+      "en": "Not enough disk space to $1. Free some disk space and try again."
+    },
+    {
+      "re": "^输出目录所在的磁盘是只读的，无法(.+?)。请换一个可写的输出目录后重试。$",
+      "en": "The disk containing the output folder is read-only, so the app cannot $1. Choose a writable output folder and try again."
+    },
+    {
+      "re": "^找不到输出目录，无法(.+?)。请检查输出目录是否被移动或删除后重试。$",
+      "en": "The output folder could not be found, so the app cannot $1. Check whether the output folder was moved or deleted, then try again."
+    },
+    {
+      "re": "^规范来源为压缩包：已解析其中的「(.+?)」，压缩包内其他文件未参与解析$",
+      "en": "Spec source is an archive: parsed “$1” from it; other files in the archive were not parsed."
+    },
+    {
+      "re": "^不支持的文件类型：未知（支持 (.+?)）$",
+      "en": "Unsupported file type: unknown (supported: $1)"
+    },
+    {
+      "re": "^不支持的文件类型：无扩展名（支持 (.+?)）$",
+      "en": "Unsupported file type: no extension (supported: $1)"
+    },
+    {
+      "re": "^不支持的文件类型：(.+?)（支持 (.+?)）$",
+      "en": "Unsupported file type: $1 (supported: $2)"
+    },
+    {
+      "re": "^这个位置不能写：(.+)$",
+      "en": "This location is not writable: $1"
+    },
+    {
+      "re": "^文件名不能是系统保留名：(.+)$",
+      "en": "The file name cannot be a reserved system name: $1"
+    },
+    {
+      "re": "^文件名过长（最多 (\\d+) 个字符）$",
+      "en": "The file name is too long (maximum $1 characters)"
+    },
+    {
+      "re": "^rp 文件超过上限 (.+?)（当前 (.+?)）$",
+      "en": "The .rp file exceeds the limit of $1 (current: $2)"
+    },
+    {
+      "re": "^zip 包超过上限 (.+?)（当前 (.+?)）$",
+      "en": "The .zip archive exceeds the limit of $1 (current: $2)"
+    },
+    {
+      "re": "^HTML 文件超过上限 (.+?)（当前 (.+?)）$",
+      "en": "The HTML file exceeds the limit of $1 (current: $2)"
+    },
+    {
+      "re": "^声明大小 (.+?) 与实际 (.+?) 不一致，以实际为准$",
+      "en": "Declared size $1 differs from the actual size $2; using the actual size."
+    },
+    {
+      "re": "^图片资源不存在或无法读取：(.+)$",
+      "en": "Image asset does not exist or cannot be read: $1"
+    },
+    {
+      "re": "^无法读取 HTML 文件：(.+)$",
+      "en": "Failed to read the HTML file: $1"
+    },
+    {
+      "re": "^页面数 (\\d+) 超过软上限 (\\d+)，仅解析前 (\\d+) 页$",
+      "en": "Page count $1 exceeds the soft limit of $2; only the first $3 pages are parsed."
+    },
+    {
+      "re": "^压缩包内有 (\\d+) 个 HTML 页面，按文件名排序依次解析$",
+      "en": "The archive contains $1 HTML pages; parsing them in file-name order."
+    },
+    {
+      "re": "^页面文件缺失：(.+)$",
+      "en": "Missing page file: $1"
+    },
+    {
+      "re": "^页面「(.+?)」的 HTML 中未找到 \\$axure\\.loadCurrentPage 标记$",
+      "en": "The HTML of page “$1” has no $axure.loadCurrentPage marker."
+    },
+    {
+      "re": "^zip 解包失败：(.+)$",
+      "en": "Failed to unpack the zip: $1"
+    },
+    {
+      "re": "^Axure 版本 (.+?) 不在已实测的 9/10/11 范围内，按 9 处理$",
+      "en": "Axure version $1 is outside the tested 9/10/11 range; treating it as 9."
+    },
+    {
+      "re": "^rp-read 检测到 (\\d+) 处重复项（页面/元件名冲突）$",
+      "en": "rp-read found $1 duplicate item(s) (conflicting page/widget names)."
+    },
+    {
+      "re": "^页面「(.+?)」动态面板「(.+?)」的 (\\d+) 个状态内部元件未展开（rp-read 未输出状态内元件），相关规则仅按面板本身判断$",
+      "en": "On page “$1”, the inner widgets of the dynamic panel “$2” (in $3 states) were not expanded (rp-read did not output them); related rules only judge the panel itself."
+    },
+    {
+      "re": "^页面「(.+?)」包含 (\\d+) 个容器内元件（中继器/动态面板模板），坐标为容器内相对坐标$",
+      "en": "Page “$1” contains $2 in-container widgets (repeater/dynamic-panel templates); their coordinates are relative to the container."
+    },
+    {
+      "re": "^页面「(.+?)」的交互指向不存在的页面「(.+?)」$",
+      "en": "An interaction on page “$1” points to a missing page “$2”."
+    },
+    {
+      "re": "^站点地图中的页面「(.+?)」找不到对应 HTML 文件（(.+?)）$",
+      "en": "The sitemap page “$1” has no matching HTML file ($2)."
+    },
+    {
+      "re": "^站点地图外的 HTML 文件 (\\d+) 个未纳入页面（可能是母版/组件/嵌入页）$",
+      "en": "$1 HTML file(s) outside the sitemap were not included as pages (possibly masters/components/embedded pages)."
+    },
+    {
+      "re": "^页面「(.+?)」截图失败：(.+)$",
+      "en": "Failed to capture page “$1”: $2"
+    },
+    {
+      "re": "^浏览器截图不可用：(.+)$",
+      "en": "Browser screenshots are unavailable: $1"
+    },
+    {
+      "re": "^规范文件不存在或无法访问：(.+)$",
+      "en": "The spec file does not exist or cannot be accessed: $1"
+    },
+    {
+      "re": "^规范路径不是文件：(.+)$",
+      "en": "The spec path is not a file: $1"
+    },
+    {
+      "re": "^规范文件 (.+?)，超过 (.+?) 上限$",
+      "en": "The spec file $1 exceeds the $2 limit."
+    },
+    {
+      "re": "^未能从 PDF 提取到文本（共 (\\d+) 页，可能是扫描件或图片型 PDF），请改用 Word / Markdown / HTML 规范$",
+      "en": "No text could be extracted from the PDF ($1 page(s); it may be a scan or image-only PDF). Use a Word / Markdown / HTML spec instead."
+    },
+    {
+      "re": "^读取规范文件失败：(.+)$",
+      "en": "Failed to read the spec file: $1"
+    },
+    {
+      "re": "^docx 解析失败：(.+)$",
+      "en": ".docx parsing failed: $1"
+    },
+    {
+      "re": "^JSON 规范文件格式不对（第 (\\d+) 行第 (\\d+) 列附近），请检查括号、引号和逗号是否完整、成对$",
+      "en": "Invalid JSON spec format (near line $1, column $2). Check that brackets, quotes and commas are complete and paired."
+    },
+    {
+      "re": "^未能从 PDF 提取到可用的规范条款（共 (\\d+) 页，可能是扫描件或版式无法识别），请改用 Word / Markdown / TXT 规范$",
+      "en": "No usable spec clauses could be extracted from the PDF ($1 page(s); it may be a scan or the layout may be unrecognizable). Use a Word / Markdown / TXT spec instead."
+    },
+    {
+      "re": "^PDF 解析失败：(.+)$",
+      "en": "PDF parsing failed: $1"
+    },
+    {
+      "re": "^PDF 解析脚本输出无法识别：(.+)$",
+      "en": "Unrecognized output from the PDF parsing script: $1"
+    },
+    {
+      "re": "^规范文本按 (.+?) 解码失败$",
+      "en": "Failed to decode the spec text as $1."
+    },
+    {
+      "re": "^docx 内嵌图片中的色值未解析（共 (\\d+) 张图片）；规范中该条款依赖图片内色值，请人工核对或提供文本版（如 hex 值 / 表格）$",
+      "en": "Colors inside embedded images in the .docx were not parsed ($1 image(s)); clauses relying on image color values need manual review or a text version (hex values / tables)."
+    },
+    {
+      "re": "^文档含 (\\d+) 张内嵌图片，图片中的规范内容（色值/图示）未自动解析，需人工核对；规范中该条款依赖图片内色值，请人工核对或提供文本版（如 hex 值 / 表格）$",
+      "en": "The document contains $1 embedded image(s); spec content inside images (color values/diagrams) was not parsed automatically and needs manual review. Clauses relying on image color values need manual review or a text version (hex values / tables)."
+    },
+    {
+      "re": "^中央目录签名错误 @(\\d+)$",
+      "en": "Central directory signature error @$1"
+    },
+    {
+      "re": "^条目 (.+?) 缺少 zip64 扩展字段$",
+      "en": "Entry $1 is missing the zip64 extra field"
+    },
+    {
+      "re": "^中央目录条目数不一致：声明 (\\d+)，实际 (\\d+)$",
+      "en": "Central directory entry count mismatch: declared $1, actual $2"
+    },
+    {
+      "re": "^条目 (.+?) 的 local header 越界$",
+      "en": "Local header of entry $1 is out of bounds"
+    },
+    {
+      "re": "^条目 (.+?) 的 local header 签名错误$",
+      "en": "Local header of entry $1 has a bad signature"
+    },
+    {
+      "re": "^条目 (.+?) 数据区越界$",
+      "en": "Data area of entry $1 is out of bounds"
+    },
+    {
+      "re": "^解压失败：(.+)$",
+      "en": "Decompression failed: $1"
+    },
+    {
+      "re": "^解压尺寸 (\\d+) 与声明 (\\d+) 不一致$",
+      "en": "Uncompressed size $1 differs from the declared $2"
+    },
+    {
+      "re": "^CRC32 校验失败（期望 (\\d+)，实际 (\\d+)）$",
+      "en": "CRC32 check failed (expected $1, actual $2)"
+    },
+    {
+      "re": "^未知的 AI 任务：(.+?)（白名单：(.+?)）$",
+      "en": "Unknown AI task: $1 (whitelist: $2)"
+    },
+    {
+      "re": "^提示词不在白名单内：(.+)$",
+      "en": "Prompt is not in the whitelist: $1"
+    },
+    {
+      "re": "^候选构造失败：(.+)$",
+      "en": "Failed to build candidates: $1"
+    },
+    {
+      "re": "^语义建议：(.+)$",
+      "en": "Semantic suggestion: $1"
+    },
+    {
+      "re": "^源图不存在：(.+)$",
+      "en": "Source image does not exist: $1"
+    },
+    {
+      "re": "^裁剪超时（(\\d+)ms）$",
+      "en": "Crop timed out ($1ms)"
+    },
+    {
+      "re": "^退出码 (\\d+)$",
+      "en": "Exit code $1"
+    },
+    {
+      "re": "^控制口请求超时（(\\d+)ms）$",
+      "en": "Control port request timed out ($1ms)"
+    },
+    {
+      "re": "^checkup.json 不是合法 JSON：(.+)$",
+      "en": "checkup.json is not valid JSON: $1"
+    },
+    {
+      "re": "^截图未内嵌（超过 (\\d+) 张上限）：(.+)$",
+      "en": "Screenshot not embedded (exceeds the $1-image limit): $2"
+    },
+    {
+      "re": "^截图文件缺失（(.+?)）$",
+      "en": "Screenshot file missing ($1)"
+    },
+    {
+      "re": "^writeZip: 非法条目名 (.+)$",
+      "en": "writeZip: invalid entry name $1"
+    },
+    {
+      "re": "^readZip: 不支持的压缩方式 (\\d+)$",
+      "en": "readZip: unsupported compression method $1"
+    },
+    {
+      "re": "^readZip: 大小不一致 (.+)$",
+      "en": "readZip: size mismatch $1"
+    },
+    {
+      "re": "^readZip: CRC 不一致 (.+)$",
+      "en": "readZip: CRC mismatch $1"
+    },
+    {
+      "re": "^schema 必须为 '(.+?)'，实际 (.+)$",
+      "en": "schema must be '$1', got $2"
+    },
+    {
+      "re": "^inputKind 非法：(.+)$",
+      "en": "Invalid inputKind: $1"
+    },
+    {
+      "re": "^页面 id 重复：(.+)$",
+      "en": "Duplicate page id: $1"
+    },
+    {
+      "re": "^节点 id 重复：(.+)$",
+      "en": "Duplicate node id: $1"
+    },
+    {
+      "re": "^type 非法：(.+)$",
+      "en": "Invalid type: $1"
+    },
+    {
+      "re": "^(.+?) 必须是有限数$",
+      "en": "$1 must be a finite number"
+    },
+    {
+      "re": "^颜色格式非法：(.+)$",
+      "en": "Invalid color format: $1"
+    },
+    {
+      "re": "^action type 非法：(.+)$",
+      "en": "Invalid action type: $1"
+    },
+    {
+      "re": "^parentId 不存在的节点：(.+)$",
+      "en": "parentId refers to a missing node: $1"
+    },
+    {
+      "re": "^children 引用了不存在的节点：(.+)$",
+      "en": "children refers to a missing node: $1"
+    },
+    {
+      "re": "^flow.from 指向不存在的页面：(.+)$",
+      "en": "flow.from points to a missing page: $1"
+    },
+    {
+      "re": "^flow.to 指向不存在的页面：(.+)$",
+      "en": "flow.to points to a missing page: $1"
+    },
+    {
+      "re": "^IR 校验失败（(\\d+) 项）：(\\S+) (.+)$",
+      "en": "IR validation failed ($1 issue(s)): $2 $3"
+    },
+    {
+      "re": "^文件名不合法：(.+)$",
+      "en": "Invalid file name: $1"
+    },
+    {
+      "re": "^文件名为空：(.+)$",
+      "en": "File name is empty: $1"
+    },
+    {
+      "re": "^页面没有可提取内容：原型页面没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The prototype page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^页面没有可提取内容：规范来源页面没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The spec source page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^页面没有可提取内容：(?:页面|改版页面|设计稿页面|设计方案页面)没有可提取内容（HTML 可能是空骨架，或没有可见文字/元件）。请换一个页面后重试。$",
+      "en": "The page has no extractable content (the HTML may be an empty shell, or there are no visible text or widgets). Please try another page."
+    },
+    {
+      "re": "^IR 结构校验失败：IR 校验失败（(\\d+) 项）：(\\S+) (.+)$",
+      "en": "IR validation failed ($1 issue(s)): $2 $3"
+    },
+    {
+      "re": "^文件类型不合法：不支持的文件类型：(.+?)（支持 (.+?)）$",
+      "en": "Invalid file type: unsupported file type $1 (supported: $2)"
+    },
+    {
+      "re": "^文件类型不合法：规范文件类型不支持（支持 (.+?)）$",
+      "en": "Invalid file type: unsupported spec file type (supported: $1)"
+    },
+    {
+      "re": "^文件类型不合法：(.+)$",
+      "en": "Invalid file type: $1"
+    },
+    {
+      "re": "^这个文件解析失败：无法读取 HTML 文件：(.+?) 你可以导出 HTML 包再试$",
+      "en": "Could not parse this file: failed to read the HTML file ($1). You can try exporting an HTML bundle instead."
+    },
+    {
+      "re": "^这个文件解析失败：(.+?) 你可以导出 HTML 包再试$",
+      "en": "Could not parse this file: $1. You can try exporting an HTML bundle instead."
+    },
+    {
+      "re": "^（第 (\\d+) 行第 (\\d+) 列附近）$",
+      "en": " (near line $1, column $2)"
     }
   ]
 }

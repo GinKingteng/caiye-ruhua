@@ -122,7 +122,8 @@
     '占位/非法链接': 'Placeholder/invalid link',
     '人工核对': 'Manual review',
     '颜色不在规范色板内': 'Color not in the spec palette',
-    '对比度低于规范阈值': 'Contrast below the spec threshold'
+    '对比度低于规范阈值': 'Contrast below the spec threshold',
+    '语义建议': 'Semantic suggestion'
   };
   var RT_EXACT = {
     // 静态标题
@@ -190,7 +191,11 @@
     '宽度': 'Width', '高度': 'Height', '容器内边距': 'Container padding', '区块间距': 'Section gap', '页面边距': 'Page margin',
     '交互': 'Interaction', '内容': 'Content', '结构/布局': 'Structure/layout', '数据': 'Data',
     // 规范人工核对原因码
-    'missing-data': 'missing data', 'parse-limited': 'source parsing limited', 'subjective-judgment': 'subjective aesthetics / UX judgment', 'conflict': 'conflicting spec clauses'
+    'missing-data': 'missing data', 'parse-limited': 'source parsing limited', 'subjective-judgment': 'subjective aesthetics / UX judgment', 'conflict': 'conflicting spec clauses',
+    // AI 语义检查（模型结论，待人工复核）
+    '人工确认用字（模型结论，待人工复核）': 'Confirm the wording manually (model conclusion, pending manual review)',
+    '统一两处术语（模型结论，待人工复核）': 'Unify both terms (model conclusion, pending manual review)',
+    '为元件补充有业务含义的名称（模型结论，待人工复核）': 'Give the widget a meaningful business name (model conclusion, pending manual review)'
   };
   function rtExact(t) { return Object.prototype.hasOwnProperty.call(RT_EXACT, t) ? RT_EXACT[t] : null; }
   function rtList(s) {
@@ -317,7 +322,17 @@
     [/^「(.+?)」文字色 (.+?) 与背景 (.+?) 对比度 (.+?)，低于规范阈值 (.+?)$/, function (m) { return 'The contrast between text color ' + m[2] + ' and background ' + m[3] + ' of “' + m[1] + '” is ' + m[4] + ', below the spec threshold of ' + m[5] + '.'; }],
     [/^把该颜色改为规范色板中的 (.+)$/, function (m) { return 'Change the color to ' + m[1] + ' from the spec palette'; }],
     [/^调整文字色或背景色，使对比度达到 (.+?) 以上$/, function (m) { return 'Adjust the text or background color so contrast reaches ' + m[1] + ' or more'; }],
-    [/^([\s\S]+)（无法自动判定，原因：([\s\S]+)）$/, function (m) { return m[1] + ' (cannot be determined automatically; reason: ' + rtReason(m[2]) + ')'; }]
+    [/^([\s\S]+)（无法自动判定，原因：([\s\S]+)）$/, function (m) { return m[1] + ' (cannot be determined automatically; reason: ' + rtReason(m[2]) + ')'; }],
+    // ---- AI 语义检查（模型结论，待人工复核）：固定模板英文化，引文/建议/理由等模型数据原样保留 ----
+    [/^语义（待复核）疑似错别字：「([\s\S]+?)」→([\s\S]+)$/, function (m) { return 'Semantic (pending review) possible typo: “' + m[1] + '” → ' + (m[2] === '（未给出建议）' ? '(no suggestion provided)' : m[2]); }],
+    [/^语义（待复核）术语不一致：「([\s\S]+?)」与「([\s\S]+?)」$/, function (m) { return 'Semantic (pending review) inconsistent terminology: “' + m[1] + '” vs “' + m[2] + '”'; }],
+    [/^语义（待复核）命名含义不明确：「([\s\S]+?)」$/, function (m) { return 'Semantic (pending review) ambiguous naming: “' + m[1] + '”'; }],
+    [/^模型判断「([\s\S]+?)」疑似错别字(?:，建议改为「([\s\S]+?)」)?(?:；理由：([\s\S]+?))?。模型结论，待人工复核。$/, function (m) { return 'The model thinks “' + m[1] + '” may be a typo' + (m[2] ? ', suggesting “' + m[2] + '”' : '') + (m[3] ? '; reason: ' + m[3] : '') + '. Model conclusion, pending manual review.'; }],
+    [/^模型判断「([\s\S]+?)」与「([\s\S]+?)」表达同一概念但用词不一致(?:，建议统一为「([\s\S]+?)」)?(?:；理由：([\s\S]+?))?。模型结论，待人工复核。$/, function (m) { return 'The model thinks “' + m[1] + '” and “' + m[2] + '” express the same concept with inconsistent wording' + (m[3] ? ', suggesting unifying them as “' + m[3] + '”' : '') + (m[4] ? '; reason: ' + m[4] : '') + '. Model conclusion, pending manual review.'; }],
+    [/^模型判断元件命名「([\s\S]+?)」缺少业务含义(?:，建议改为「([\s\S]+?)」)?(?:；理由：([\s\S]+?))?。模型结论，待人工复核。$/, function (m) { return 'The model thinks the widget name “' + m[1] + '” lacks business meaning' + (m[2] ? ', suggesting “' + m[2] + '”' : '') + (m[3] ? '; reason: ' + m[3] : '') + '. Model conclusion, pending manual review.'; }],
+    [/^改为「([\s\S]+?)」（模型结论，待人工复核）$/, function (m) { return 'Change to “' + m[1] + '” (model conclusion, pending manual review)'; }],
+    [/^统一术语为「([\s\S]+?)」（模型结论，待人工复核）$/, function (m) { return 'Unify the term as “' + m[1] + '” (model conclusion, pending manual review)'; }],
+    [/^将命名改为「([\s\S]+?)」（模型结论，待人工复核）$/, function (m) { return 'Rename it to “' + m[1] + '” (model conclusion, pending manual review)'; }]
   ];
   function locRuleText(s) {
     if (s == null || !EN()) return s;
@@ -331,7 +346,7 @@
     i = t.indexOf('：');
     if (i > 0) {
       var head = t.slice(0, i), tail = t.slice(i + 1);
-      if (Object.prototype.hasOwnProperty.call(RT_PREFIX, head)) return RT_PREFIX[head] + ': ' + tail;
+      if (Object.prototype.hasOwnProperty.call(RT_PREFIX, head)) return RT_PREFIX[head] + ': ' + (head === '语义建议' ? locRuleText(tail) : tail);
     }
     return t;
   }
@@ -409,26 +424,68 @@
     var clean = msg.replace(/\s+at\s+[\s\S]*$/, '').replace(/^(TypeError|Error|RangeError):\s*/, '').trim();
     return errObj(code || 'E_UNKNOWN', fallback || clean || L('操作失败', 'Operation failed'), L('请重试一次；如果还不行，返回准备步骤重新选择文件。', 'Try again; if it still fails, go back to the prepare step and choose the file again.'));
   }
-  // 运行期错误里的固定中文文案（errors.mjs 标题/提示、run-job.mjs 的空内容提示）；英文界面时翻译，中文原样。
-  function locRuntimeMsg(s) {
-    if (s == null || !EN()) return s;
+  // ---------- 运行期错误/提示英文化（errors.mjs / run-job.mjs / uploads.mjs / http.mjs / spec / zip 等固定文案） ----------
+  // 英文界面时：整句精确 → 词典 patterns（宽松版：捕获段里允许保留中文数据，见下）→ 原样。
+  // 与 i18n.js / i18n-server.mjs 的严格翻译不同：这里专给「错误框/toast」用，模板固定部分翻成英文后，
+  // 用户数据（中文文件名、页面名、中文内部 message 等）原样保留，不再因「结果仍含 CJK」整句回退成中文。
+  var RT_MSG_PATS = null;
+  var RT_MSG_DICT = null;
+  function rtNormPunct(x) {
+    return String(x).replace(/：/g, ': ').replace(/，/g, ', ').replace(/。/g, '. ')
+      .replace(/（/g, ' (').replace(/）/g, ')').replace(/、/g, ', ')
+      .replace(/；/g, '; ').replace(/！/g, '! ').replace(/？/g, '? ')
+      .replace(/「/g, '“').replace(/」/g, '”').replace(/[ \t]{2,}/g, ' ').trim();
+  }
+  function rtMsgPatterns() {
+    var I = window.__I18N__ || null;
+    if (!I || !Array.isArray(I.patterns)) return [];
+    if (RT_MSG_PATS && RT_MSG_DICT === I) return RT_MSG_PATS;
+    RT_MSG_DICT = I;
+    RT_MSG_PATS = [];
+    for (var i = 0; i < I.patterns.length; i++) {
+      try { RT_MSG_PATS.push({ re: new RegExp('^(?:' + I.patterns[i].re + ')$'), en: String(I.patterns[i].en) }); } catch (e) {}
+    }
+    return RT_MSG_PATS;
+  }
+  function locRuntimeMsg(s, depth) {
+    if (s == null || !EN() || (depth || 0) > 4) return s;
     var t = String(s), m;
     if (t === '页面没有可提取内容') return 'No extractable content on the page';
     if (t === '请确认 HTML 里有可见文字或元件，或换一个网页') return 'Make sure the HTML has visible text or widgets, or try another webpage.';
-    m = t.match(/^(原型页面|页面|改版页面|设计稿页面|设计方案页面)没有可提取内容（HTML 可能是空骨架，或没有可见文字\/元件）。请换一个页面后重试。$/);
-    if (m) {
-      var lab = m[1] === '原型页面' ? 'The prototype page' : 'The page';
-      return lab + ' has no extractable content (the HTML may be an empty shell, or there is no visible text or widgets). Please try another page.';
-    }
     m = t.match(/^页面没有可提取内容：([\s\S]+)$/);
-    if (m) return 'No extractable content: ' + locRuntimeMsg(m[1]);
-    return t;
+    if (m) { var inner = locRuntimeMsg(m[1], (depth || 0) + 1); return inner !== m[1] ? inner : 'No extractable content: ' + inner; }
+    var I = window.__I18N__ || null;
+    var S = (I && I.strings) || {};
+    if (Object.prototype.hasOwnProperty.call(S, t)) return S[t];
+    var pats = rtMsgPatterns(), out = null;
+    for (var i = 0; i < pats.length; i++) {
+      var mm = pats[i].re.exec(t);
+      if (!mm) continue;
+      out = pats[i].en.replace(/\$(\d+)/g, function (all, idx) {
+        var g = mm[Number(idx)];
+        if (g == null) return '';
+        // 捕获段本身是一个完整的固定句（B 型 detail.message、fsErrorText 的 action 等）时一并英文化；
+        // 捕获段是「前缀 + 动态数据」的小模板（如 无法读取 HTML 文件：EACCES）时递归翻固定部分；
+        // 否则视为用户数据（中文文件名、页面名等），原样保留。
+        if (Object.prototype.hasOwnProperty.call(S, g)) return S[g];
+        if (/[\u3400-\u9FFF\uF900-\uFAFF]/.test(g)) {
+          var gg = locRuntimeMsg(g, (depth || 0) + 1);
+          if (gg !== g) return gg;
+        }
+        return g;
+      });
+      break;
+    }
+    if (out == null) return t;
+    // 结果全是英文时把残留的全角标点归一；仍含中文说明带了数据，保留数据及原标点。
+    if (!/[\u3400-\u9FFF\uF900-\uFAFF]/.test(out)) out = rtNormPunct(out);
+    return out;
   }
   function errText(e) {
     if (!e) return L('未知错误', 'Unknown error');
-    if (typeof e === 'string') return e;
-    var s = String(e.message || L('操作失败', 'Operation failed')).replace(/^资源不存在：/, '').replace(/^任务不存在或已被清理$/, L('产物文件不存在或已被清理', 'The output file does not exist or was cleaned up'));
-    if (e.hint) s += /[。.!！?？]$/.test(s) ? ' ' + e.hint : L('：', ': ') + e.hint;
+    if (typeof e === 'string') return locRuntimeMsg(e);
+    var s = locRuntimeMsg(String(e.message || L('操作失败', 'Operation failed')).replace(/^资源不存在：/, '').replace(/^任务不存在或已被清理$/, L('产物文件不存在或已被清理', 'The output file does not exist or was cleaned up')));
+    if (e.hint) { var _h = locRuntimeMsg(String(e.hint)); s += /[。.!！?？]$/.test(s) ? ' ' + _h : L('：', ': ') + _h; }
     if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) s += L('（缺少：', ' (missing: ') + e.detail.missing.join(L('、', ', ')) + L('）', ')');
     return s;
   }
@@ -471,11 +528,11 @@
     if (typeof w === 'string') {
       var _en = EN(), _m = /^docx 内嵌图片中的色值未解析（共 (\d+) 张图片）；/.exec(w);
       if (_en && _m) return 'Colors inside images embedded in the .docx were not parsed (' + _m[1] + ' image(s)); clauses relying on image color values need manual review or a text version (hex values / tables).';
-      return T(w);
+      return locRuntimeMsg(T(w));
     }
     if (typeof w === 'object') {
-      if (w.detail) return T(w.code ? w.detail + '（' + w.code + '）' : w.detail);
-      if (w.message) return T(w.message);
+      if (w.detail) return locRuntimeMsg(T(w.code ? w.detail + '（' + w.code + '）' : w.detail));
+      if (w.message) return locRuntimeMsg(T(w.message));
       if (w.code) return w.code;
       try { return JSON.stringify(w); } catch (e) { return String(w); }
     }

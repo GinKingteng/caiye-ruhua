@@ -42,7 +42,8 @@
       try { return { re: new RegExp('^(?:' + p.re + ')$'), en: p.en, r: p.re }; } catch (e) { return null; }
     }).filter(Boolean);
     // 片段词表：长度>=2 的中文键，按长度降序拼成一个正则，用于「模板拼出来的整句」中已知词块的替换
-    var keys = Object.keys(strings).filter(function (k) { return k.length >= 2 && k.length <= 40 && hasCJK(k); })
+    // 上限 200：与 i18n-server.mjs 一致，让较长的固定错误句嵌在模板里也能整体英文化（仍要求结果无中文）
+    var keys = Object.keys(strings).filter(function (k) { return k.length >= 2 && k.length <= 200 && hasCJK(k); })
       .sort(function (a, b) { return b.length - a.length; });
     fragMap = {};
     keys.forEach(function (k) { fragMap[k] = strings[k]; });
