@@ -10,46 +10,47 @@ function httpStatusOf(text) {
 function modelErrText(msg) {
   const raw = String(msg || '').split(/\n\s+at\s/)[0].split(/\r?\n/)[0].trim();
   if (!raw) return '';
-  if (/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i.test(raw)) return '连不上服务地址（检查网络和接口地址是否正确）';
-  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|getaddrinfo|EAI_AGAIN/i.test(raw)) return '连不上服务地址（检查网络和接口地址是否正确）';
-  if (/timeout|Timed out|ETIMEDOUT|aborted|AbortError/i.test(raw)) return '等得太久，服务没响应，稍后再试';
+  if (/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i.test(raw)) return L('连不上服务地址（检查网络和接口地址是否正确）', 'Cannot reach the service address (check your network and API base URL)');
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|getaddrinfo|EAI_AGAIN/i.test(raw)) return L('连不上服务地址（检查网络和接口地址是否正确）', 'Cannot reach the service address (check your network and API base URL)');
+  if (/timeout|Timed out|ETIMEDOUT|aborted|AbortError/i.test(raw)) return L('等得太久，服务没响应，稍后再试', 'Waited too long; the service did not respond. Try again later.');
   const code = httpStatusOf(raw);
-  if (code === 401 || code === 403 || /invalid.*key|incorrect api key|unauthorized|invalid_api_key/i.test(raw)) return '密钥不对或没有权限，去服务商控制台核对 API Key';
-  if (code === 404 || /model.*not.*found|does not exist|no such model|model_not_found/i.test(raw)) return '接口地址或模型名不对，检查服务商、地址和模型名';
-  if (code === 429) return '请求太频繁或账户额度不足，稍后再试或检查服务商账户';
-  if (code === 402 || /insufficient|quota|balance/i.test(raw)) return '账户额度不足，检查服务商余额或换一个服务商';
-  if (code >= 500) return '模型服务暂时出错，稍后再试';
+  if (code === 401 || code === 403 || /invalid.*key|incorrect api key|unauthorized|invalid_api_key/i.test(raw)) return L('密钥不对或没有权限，去服务商控制台核对 API Key', 'The key is invalid or lacks permission; check the API key in your provider console');
+  if (code === 404 || /model.*not.*found|does not exist|no such model|model_not_found/i.test(raw)) return L('接口地址或模型名不对，检查服务商、地址和模型名', 'Wrong API base URL or model name; check the provider, base URL and model name');
+  if (code === 429) return L('请求太频繁或账户额度不足，稍后再试或检查服务商账户', 'Too many requests or insufficient quota; try again later or check your provider account');
+  if (code === 402 || /insufficient|quota|balance/i.test(raw)) return L('账户额度不足，检查服务商余额或换一个服务商', 'Insufficient balance; check your provider balance or switch providers');
+  if (code >= 500) return L('模型服务暂时出错，稍后再试', 'The model service had a temporary error; try again later');
   return '';
 }
 // 把接口原始报错翻成人话：不把英文/JSON 直接甩给用户，原始信息折叠在括号里
 function friendly(msg) {
   // 带调用栈的错误只取第一行，不让堆栈出现在界面里
   const raw = String(msg || '').split(/\n\s+at\s/)[0].split(/\r?\n/)[0].trim();
-  if (!raw) return '出了点问题，重试一次试试';
+  if (!raw) return L('出了点问题，重试一次试试', 'Something went wrong; try again');
   const isModelCtx = /服务商|模型|model|API\s*key|apikey|接口|base/i.test(raw);
-  if (/^(?:TypeError:\s*)?(?:Failed to fetch|Load failed|NetworkError:?.*|network error|fetch failed)$/i.test(raw)) return '连不上本地服务（可能刚断开或正在重启）';
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|Load failed|NetworkError:?.*|network error|fetch failed)$/i.test(raw)) return L('连不上本地服务（可能刚断开或正在重启）', 'Cannot reach the local service (it may have just disconnected or be restarting)');
   const mtext = modelErrText(raw);
   if (mtext) return mtext;
   const pairs = [
-    [/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i, '连不上本地服务（可能刚断开或正在重启）', false],
-    [/EACCES|EPERM|EROFS|E_OUT_READONLY|E_PERM\b|permission denied|read-only file system|只读文件系统|没有写入权限/i, '这个位置没有写入权限，换个可写的目录，或在系统设置里允许访问文件', false],
-    [/ENOSPC|no space left|磁盘空间/i, '磁盘空间不够了，清理一下再试', false],
-    [/timeout|Timed out|ETIMEDOUT/i, '等得太久，没等到结果'],
-    [/ENOTFOUND|getaddrinfo|ECONNREFUSED|ECONNRESET/i, '连不上服务'],
-    [/not found|ENOENT|不存在/i, '文件不在了'],
-    [/rgba|E_NODE_TYPE|property|Invalid JSON/i, '转换时碰到不支持的写法'],
-    [/Unsupported/i, '这个格式暂不支持'],
-    [/spawn|python/i, '转换引擎没启动起来'],
+    [/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i, '连不上本地服务（可能刚断开或正在重启）', 'Cannot reach the local service (it may have just disconnected or be restarting)', false],
+    [/EACCES|EPERM|EROFS|E_OUT_READONLY|E_PERM\b|permission denied|read-only file system|只读文件系统|没有写入权限/i, '这个位置没有写入权限，换个可写的目录，或在系统设置里允许访问文件', 'No write permission here; choose a writable folder or allow file access in System Settings', false],
+    [/ENOSPC|no space left|磁盘空间/i, '磁盘空间不够了，清理一下再试', 'Not enough disk space; free some space and try again', false],
+    [/timeout|Timed out|ETIMEDOUT/i, '等得太久，没等到结果', 'Waited too long; no result came back'],
+    [/ENOTFOUND|getaddrinfo|ECONNREFUSED|ECONNRESET/i, '连不上服务', 'Cannot reach the service'],
+    [/not found|ENOENT|不存在/i, '文件不在了', 'The file is gone'],
+    [/rgba|E_NODE_TYPE|property|Invalid JSON/i, '转换时碰到不支持的写法', 'The page uses a construct the converter does not support'],
+    [/Unsupported/i, '这个格式暂不支持', 'This format is not supported yet'],
+    [/spawn|python/i, '转换引擎没启动起来', 'The conversion engine did not start'],
   ];
-  for (const [re, zh, keepRaw] of pairs) if (re.test(raw)) return zh + (keepRaw === false ? '' : '（' + raw.slice(0, 80) + '）');
-  if (isModelCtx && /^[{[]/.test(raw.trim())) return '模型服务返回了异常，请检查服务商、地址和模型名';
-  if (/^[{[]/.test(raw.trim()) || /^[A-Za-z_]+Error/.test(raw.trim())) return '转换没成功（' + raw.slice(0, 80) + '）';
+  for (const [re, zh, en, keepRaw] of pairs) if (re.test(raw)) return L(zh, en) + (keepRaw === false ? '' : L('（' + raw.slice(0, 80) + '）', ' (' + raw.slice(0, 80) + ')'));
+  if (isModelCtx && /^[{[]/.test(raw.trim())) return L('模型服务返回了异常，请检查服务商、地址和模型名', 'The model service returned an error; check the provider, base URL and model name');
+  if (/^[{[]/.test(raw.trim()) || /^[A-Za-z_]+Error/.test(raw.trim())) return L('转换没成功（' + raw.slice(0, 80) + '）', 'Conversion failed (' + raw.slice(0, 80) + ')');
   return raw.length > 100 ? raw.slice(0, 100) + '…' : raw;
 }
 const $s = sel => $(sel) || document.createElement('div');
 function uiLang() { return (window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN'; }
 function isEnUi() { return uiLang() === 'en-US'; }
 function T(s) { return (window.t && typeof window.t === 'function') ? window.t(s) : s; }
+function L(zh, en) { return isEnUi() ? en : zh; }
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -772,9 +773,9 @@ function selectTask(id) {
         if (String(v) === _curV) return;
         if (!t.htmlName) { toast('这条记录没有源网页，不能重转'); return; }
         const nt0 = $s('#notes');
-        if (nt0) { nt0.className = ''; nt0.hidden = false; nt0.textContent = '正在按 Axure ' + v + ' 重新生成，大约 30 秒…'; }
+        if (nt0) { nt0.className = ''; nt0.hidden = false; nt0.textContent = L('正在按 Axure ' + v + ' 重新生成，大约 30 秒…', 'Regenerating with Axure ' + v + '; about 30 seconds…'); }
         [..._ds0.children].forEach(x => { x.disabled = true; });
-        toast('正在按 Axure ' + v + ' 重新生成…');
+        toast(L('正在按 Axure ' + v + ' 重新生成…', 'Regenerating with Axure ' + v + '…'));
         Promise.resolve(buildNow(t, v)).finally(() => { [..._ds0.children].forEach(x => { x.disabled = false; }); });
       };
     });
@@ -922,7 +923,7 @@ function renderQueued(t) {
   // 前面要等的任务数：正在跑但超出本任务可占槽位的 + 排在前面的排队任务
   const ahead = Math.max(0, running + Math.max(0, queuedBefore) - CONC + 1);
   const q = $('#qHint');
-  if (q) q.textContent = ahead > 0 ? ('前面还有 ' + ahead + ' 个任务，马上开始') : '马上开始';
+  if (q) q.textContent = ahead > 0 ? L('前面还有 ' + ahead + ' 个任务，马上开始', 'Tasks ahead: ' + ahead + '; starting shortly') : L('马上开始', 'Starting shortly');
 }
 
 /* ---------- 进度 ---------- */
@@ -1060,22 +1061,28 @@ function paintSteps(t, step, pipe) {
   });
   const title = $('#runTitle');
   if (!title) return;
-  const base = t.kind === 'prompt' ? '正在生成这个页面' : '正在拆这个页面';
+  const base = t.kind === 'prompt' ? L('正在生成这个页面', 'Generating this page') : L('正在拆这个页面', 'Splitting this page');
+  const baseEn = t.kind === 'prompt' ? 'Generating this page' : 'Splitting this page';
   if (known) {
     // AI 生成阶段后端要等模型把网页写完才报下一个点，中途停在「理解需求」看着像卡死。
     // 这里把真实情况写出来（已用秒数仍由 clock 单独刷新），不假装推进。
     const waiting = t.kind === 'prompt' && step <= 1;
     // AI 五步流水线的真实进度直接并进标题行：独立小块在窄右栏里会被挤掉，用户只看得见标题。
     let pipetxt = '';
+    let pipetxtEn = '';
     if (pipe && pipe.total) {
-      const d = (t && t._prog && t._prog.detail) ? ' · ' + t._prog.detail : '';
+      const _pd = (t && t._prog && t._prog.detail) ? String(t._prog.detail) : '';
+      const d = _pd ? ' · ' + _pd : '';
       pipetxt = '\n流程 第 ' + pipe.step + '/' + pipe.total + ' 步：' + (PIPE_TEXT[pipe.step - 1] || '') + d;
+      pipetxtEn = '\nPipeline step ' + pipe.step + '/' + pipe.total + ': ' + T(PIPE_TEXT[pipe.step - 1] || '') + (_pd ? ' · ' + T(_pd) : '');
     }
-    title.textContent = base + ' · 第 ' + (step + 1) + '/' + names.length + ' 步：' + names[step]
-      + (waiting ? '（模型正在写网页，通常 20–60 秒）' : '') + pipetxt;
+    title.textContent = L(base + ' · 第 ' + (step + 1) + '/' + names.length + ' 步：' + names[step]
+      + (waiting ? '（模型正在写网页，通常 20–60 秒）' : '') + pipetxt,
+      baseEn + ' · Step ' + (step + 1) + '/' + names.length + ': ' + T(names[step] || '')
+      + (waiting ? ' (the model is writing the webpage; usually 20–60 s)' : '') + pipetxtEn);
     title.style.whiteSpace = 'pre-line';
   } else {
-    title.textContent = base + '（可能在这几步之间）';
+    title.textContent = L(base + '（可能在这几步之间）', baseEn + ' (may fall between these steps)');
   }
   paintPipe(t, pipe || null);
 }
@@ -1086,9 +1093,11 @@ function paintPipe(t, pipe) {
   const el = document.getElementById('runPipe');
   if (!el) return;
   if (!pipe || !pipe.total) { el.hidden = true; el.textContent = ''; return; }
-  const detail = (t && t._prog && t._prog.detail) ? ' · ' + t._prog.detail : '';
+  const _pd = (t && t._prog && t._prog.detail) ? String(t._prog.detail) : '';
+  const detail = _pd ? ' · ' + _pd : '';
   el.hidden = false;
-  el.textContent = '生成流程 第 ' + pipe.step + '/' + pipe.total + ' 步：' + (PIPE_TEXT[pipe.step - 1] || '') + detail;
+  el.textContent = L('生成流程 第 ' + pipe.step + '/' + pipe.total + ' 步：' + (PIPE_TEXT[pipe.step - 1] || '') + detail,
+    'Generation step ' + pipe.step + '/' + pipe.total + ': ' + T(PIPE_TEXT[pipe.step - 1] || '') + (_pd ? ' · ' + T(_pd) : ''));
 }
 
 /* 需求覆盖率徽章：100% 绿、有缺口红；缺失逐条在提示区展开 */
@@ -1127,7 +1136,7 @@ function startClock(t) {
   const tick = () => {
     const s = Math.floor((Date.now() - t0) / 1000);
     const el = $('#runClock');
-    if (el) el.textContent = `已用 ${s} 秒`;
+    if (el) el.textContent = L('已用 ' + s + ' 秒', 'Elapsed ' + s + ' s');
     // 模型响应偏慢时给明确出路，别让人对着「理解需求」干等不知道能不能停
     if (t.kind === 'prompt' && s >= 60) {
       let h = document.getElementById('runHint');
@@ -1471,7 +1480,7 @@ function _renderDoneBody(t) {
   const notes = $s('#notes');
   const tips = [];
   if (t.kind === 'prompt') tips.push('这个页面是 AI 生成的，某些文案和数字是编的，落地前替换成真实数据。');
-  if (t.nodes && t.nodes > 800) tips.push(`元件数量偏多（${t.nodes} 个），Axure 里打开会比较慢。`);
+  if (t.nodes && t.nodes > 800) tips.push(L('元件数量偏多（' + t.nodes + ' 个），Axure 里打开会比较慢。', 'Many widgets (' + t.nodes + '); Axure may be slow to open this file.'));
   if (!t.previewData && !t.previewName && !t.preview) tips.push('这条没有预览图，但仍可以用 Axure 打开。');
   if (t.genWarnings && t.genWarnings.length) for (const w of t.genWarnings.slice(0, 4)) tips.push('生成提醒：' + w);
   tips.push('图表、图标、复杂阴影可能被近似处理，细节请在 Axure 里核对。');
@@ -2509,11 +2518,11 @@ function singleLimitReasons(text) {
   if (!(CFG.aiMode === 'single' || CFG.aiChunked === false)) return [];
   const sc = parsePromptScaleLite(text);
   const reasons = [];
-  if (sc.pages > 1) reasons.push('约 ' + sc.pages + ' 页');
-  if (sc.perPage >= 4) reasons.push('每页 ' + sc.perPage + ' 个区块');
-  if (sc.tableRows >= 8) reasons.push('表格 ' + sc.tableRows + ' 行');
-  if (sc.charts >= 2) reasons.push(sc.charts + ' 个图表');
-  if (sc.chars > 500) reasons.push('需求正文 ' + sc.chars + ' 字，输出容易截断');
+  if (sc.pages > 1) reasons.push(L('约 ' + sc.pages + ' 页', 'about ' + sc.pages + ' pages'));
+  if (sc.perPage >= 4) reasons.push(L('每页 ' + sc.perPage + ' 个区块', sc.perPage + ' sections per page'));
+  if (sc.tableRows >= 8) reasons.push(L('表格 ' + sc.tableRows + ' 行', 'a table with ' + sc.tableRows + ' rows'));
+  if (sc.charts >= 2) reasons.push(L(sc.charts + ' 个图表', sc.charts + ' charts'));
+  if (sc.chars > 500) reasons.push(L('需求正文 ' + sc.chars + ' 字，输出容易截断', sc.chars + ' characters of requirements; output may get truncated'));
   return reasons;
 }
 function submitPrompt() {
@@ -2524,8 +2533,10 @@ function submitPrompt() {
   const _limit = singleLimitReasons(v);
   let _forceSpec = false;
   if (_limit.length) {
-    const ok = confirm('当前是「单次生成」，只适合单页、内容少的需求。\n\n你的需求超过单次上限：' + _limit.join('、') +
-      '，继续单次生成可能漏页、缺区块或被截断。\n\n点「确定」改用「规格渲染」提交；点「取消」不提交（可精简需求或到设置里改默认 AI 模式）。');
+    const ok = confirm(L('当前是「单次生成」，只适合单页、内容少的需求。\n\n你的需求超过单次上限：' + _limit.join('、') +
+      '，继续单次生成可能漏页、缺区块或被截断。\n\n点「确定」改用「规格渲染」提交；点「取消」不提交（可精简需求或到设置里改默认 AI 模式）。',
+      '“Single pass” only fits small single-page requests.\n\nYour request exceeds the single-pass limits: ' + _limit.join(', ') +
+      '. Continuing with single pass may drop pages or sections, or get truncated.\n\nClick OK to submit with “Spec render”; click Cancel to stay unsubmitted (simplify the request or change the default AI mode in Settings).'));
     if (!ok) {
       toast('已拦住：单次生成可能漏页，请改用规格模式或精简需求');
       return;
@@ -2797,9 +2808,9 @@ function fillAiModels(pick) {
   sel.disabled = false;
   const cur = pick || (CFG && CFG.activeModelId) || usable[0].id;
   const m0 = !!window.__M0_SHELL__;
-  sel.title = m0 ? (usable.length > 1 ? `生成使用的模型（共 ${usable.length} 个已配置，可在「设置 → 模型」里管理）` : '生成使用的模型（在「设置 → 模型」里添加或切换）') : '用哪套模型生成';
-  if (m0) sel.setAttribute('aria-label', '生成使用的模型');
-  sel.innerHTML = usable.map(m => `<option data-no-i18n value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${m0 ? '模型：' : ''}${esc(m.name || m.model || m.id)}</option>`).join('');
+  sel.title = m0 ? (usable.length > 1 ? L('生成使用的模型（共 ' + usable.length + ' 个已配置，可在「设置 → 模型」里管理）', 'Model for generation (' + usable.length + ' configured; manage in Settings → Model)') : L('生成使用的模型（在「设置 → 模型」里添加或切换）', 'Model for generation (add or switch in Settings → Model)')) : L('用哪套模型生成', 'Model for generation');
+  if (m0) sel.setAttribute('aria-label', L('生成使用的模型', 'Model for generation'));
+  sel.innerHTML = usable.map(m => `<option data-no-i18n value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${m0 ? L('模型：', 'Model: ') : ''}${esc(m.name || m.model || m.id)}</option>`).join('');
   return usable.some(m => m.id === cur) ? cur : usable[0].id;
 }
 
@@ -2807,9 +2818,9 @@ async function testModel(id) {
   const out = $('#modelTestOut');
   const m = MODELS.find(x => x.id === id);
   if (!m) return;
-  if (out) { out.className = 'mtest'; out.textContent = `正在试「${m.name || m.model || id}」…`; }
+  if (out) { out.className = 'mtest'; out.textContent = L('正在试「' + (m.name || m.model || id) + '」…', 'Testing “' + (m.name || m.model || id) + '”…'); }
   if (!m.key) {
-    if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」还没填 API Key —— 展开这张卡，在「API Key」里贴上再测`; }
+    if (out) { out.className = 'mtest bad'; out.textContent = L('「' + (m.name || id) + '」还没填 API Key —— 展开这张卡，在「API Key」里贴上再测', '“' + (m.name || id) + '” has no API Key yet — expand this card, paste it into “API Key”, and test again'); }
     return;
   }
   try {
@@ -2818,12 +2829,12 @@ async function testModel(id) {
     // 后端以 {ok:false, error} 表示失败，不能因为 HTTP 200 就显示“通了”
     if (!r || r.ok === false) {
       const why = (r && (r.error || r.message)) || '没有返回结果';
-      if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」没通：${friendly(why)}`; }
+      if (out) { out.className = 'mtest bad'; out.textContent = L('「' + (m.name || id) + '」没通：' + friendly(why), '“' + (m.name || id) + '” failed: ' + friendly(why)); }
       return;
     }
-    if (out) { out.className = 'mtest ok'; out.textContent = `「${m.name || id}」通了 · ${r.model || m.model} · ${r.ms || 0} ms`; }
+    if (out) { out.className = 'mtest ok'; out.textContent = L('「' + (m.name || id) + '」通了 · ' + (r.model || m.model) + ' · ' + (r.ms || 0) + ' ms', '“' + (m.name || id) + '” OK · ' + (r.model || m.model) + ' · ' + (r.ms || 0) + ' ms'); }
   } catch (e) {
-    if (out) { out.className = 'mtest bad'; out.textContent = `「${m.name || id}」没通：${friendly(e.message)}`; }
+    if (out) { out.className = 'mtest bad'; out.textContent = L('「' + (m.name || id) + '」没通：' + friendly(e.message), '“' + (m.name || id) + '” failed: ' + friendly(e.message)); }
   }
 }
 
@@ -3060,8 +3071,9 @@ async function applyOutDir(dir) {
     const r = await post('/api/outdir', { dir });
     if (hint) {
       hint.style.color = 'var(--muted)';
-      hint.textContent = r.same ? '位置没变' :
-        `已搬 ${r.moved} 项` + (r.skipped ? `，${r.skipped} 项因为重名跳过` : '') + '。';
+      hint.textContent = r.same ? L('位置没变', 'Location unchanged') :
+        L('已搬 ' + r.moved + ' 项' + (r.skipped ? '，' + r.skipped + ' 项因为重名跳过' : '') + '。',
+          'Moved ' + r.moved + (r.moved === 1 ? ' item' : ' items') + (r.skipped ? '; skipped ' + r.skipped + (r.skipped === 1 ? ' item' : ' items') + ' with a name conflict' : '') + '.');
     }
     toast('产物位置已更新');
     refreshLive();
@@ -3267,7 +3279,8 @@ function bind() {
       if (msg) {
         if (r.req && r.req.items && r.req.items.length) {
           msg.className = 'dmsg ok';
-          msg.textContent = '需求 ' + r.req.items.length + ' 条 · ' + r.pages + ' 页 · 页数下限 ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · 改完点「应用这份设定」';
+          msg.textContent = L('需求 ' + r.req.items.length + ' 条 · ' + r.pages + ' 页 · 页数下限 ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · 改完点「应用这份设定」',
+            'Requirements: ' + r.req.items.length + (r.req.items.length === 1 ? ' item' : ' items') + ' · Pages: ' + r.pages + ' · Min pages: ' + ((r.req.pageCount && r.req.pageCount.min) || 1) + ' · Click “Apply these settings” when done');
         } else {
           msg.className = 'dmsg bad';
           msg.textContent = (r.warnings && r.warnings[0]) || '需求整理失败';
@@ -3294,8 +3307,10 @@ function bind() {
       const c = r.coverage;
       if (msg) {
         msg.className = (c && !c.ok) ? 'dmsg bad' : 'dmsg ok';
-        msg.textContent = '已重渲染 ' + r.htmlName + ' · 需求覆盖 ' + (c ? (c.ratio + '%（' + c.covered + '/' + c.total + '）') : '未核验')
-          + ' · 之后点「生成」会带着这份设定';
+        msg.textContent = L('已重渲染 ' + r.htmlName + ' · 需求覆盖 ' + (c ? (c.ratio + '%（' + c.covered + '/' + c.total + '）') : '未核验')
+          + ' · 之后点「生成」会带着这份设定',
+          'Re-rendered ' + r.htmlName + ' · Requirement coverage ' + (c ? (c.ratio + '% (' + c.covered + '/' + c.total + ')') : 'unverified')
+          + ' · Clicking “Generate” next will use these settings');
       }
     } catch (e) {
       if (msg) { msg.className = 'dmsg bad'; msg.textContent = (e && e.message) || '重渲染失败'; }
@@ -3498,10 +3513,10 @@ function bind() {
       const r = await post('/api/test-model', { id: cur.id });
       if (!r || r.ok === false) {
         const why = (r && (r.error || r.message)) || '没有返回结果';
-        if (out) { out.className = 'mtest bad'; out.textContent = `没通：${friendly(why)}`; }
+        if (out) { out.className = 'mtest bad'; out.textContent = L('没通：' + friendly(why), 'Failed: ' + friendly(why)); }
         return;
       }
-      if (out) { out.className = 'mtest ok'; out.textContent = `通了 · ${r.model || cur.model || ''} · ${r.ms || 0} ms`; }
+      if (out) { out.className = 'mtest ok'; out.textContent = L('通了 · ' + (r.model || cur.model || '') + ' · ' + (r.ms || 0) + ' ms', 'OK · ' + (r.model || cur.model || '') + ' · ' + (r.ms || 0) + ' ms'); }
     } catch (e) {
       if (out) { out.className = 'mtest bad'; out.textContent = friendly(e.message); }
     }
@@ -3584,9 +3599,9 @@ function bind() {
       const r = await api('/api/doctor');
       let msg;
       // 后端契约：AI 不可达时 ok:false 且 aiOk:false；原因优先取 error / aiError / out
-      if (!r || r.ok === false) msg = '有问题：' + friendly((r && (r.error || r.aiError || r.out)) || '');
-      else if (r.aiOk === false) msg = '本地引擎正常，但 AI 还没配好：' + friendly(r.aiError || '去「模型」里填 Key 再保存');
-      else msg = '引擎和 AI 都正常';
+      if (!r || r.ok === false) msg = L('有问题：', 'Problems: ') + friendly((r && (r.error || r.aiError || r.out)) || '');
+      else if (r.aiOk === false) msg = L('本地引擎正常，但 AI 还没配好：', 'Local engine is fine, but AI is not configured yet: ') + friendly(r.aiError || L('去「模型」里填 Key 再保存', 'enter a key in “Model” and save'));
+      else msg = L('引擎和 AI 都正常', 'Engine and AI are OK');
       if (out) out.className = (!r || r.ok === false || r.aiOk === false) ? 'mtest bad' : 'mtest ok';
       if (out) out.textContent = msg;
       else toast(msg);

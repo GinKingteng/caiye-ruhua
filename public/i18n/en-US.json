@@ -1550,7 +1550,77 @@
     "恢复适应面板宽度": "Fit to panel width",
     "结果图缩放": "Result image zoom",
     "缩小结果图": "Zoom out result image",
-    "放大结果图": "Zoom in result image"
+    "放大结果图": "Zoom in result image",
+    "上次没跑完": "The last run did not finish",
+    "窗口被关了或者应用重启了，那次转换没有跑完。重新拖一次文件就行。": "The window was closed or the app restarted before the conversion finished. Drag the file in again.",
+    "连不上本地服务": "Cannot reach the local service",
+    "本地引擎刚断开，或者还在重启。稍等几秒再点「再试一次」；如果一直连不上，完全退出 裁页入画 再打开。": "The local engine just disconnected or is restarting. Wait a few seconds and click “Try again”; if it keeps failing, quit the app completely and reopen it.",
+    "这个位置写不进去": "This location is not writable",
+    "产物目录没有写入权限。到设置里换一个可写的目录，或在「系统设置 › 隐私与安全性 › 文件与文件夹」里允许裁页入画访问文件。": "The output folder is not writable. Choose a writable folder in Settings, or allow file access in System Settings › Privacy & Security › Files and Folders.",
+    "当前任务类型": "Current task type",
+    "当前任务类型已固定，点「新建」可以新建其他类型": "The current task type is fixed; click “New” to create another type",
+    "体检功能没加载出来，请重启应用再试": "The checkup module did not load; restart the app and try again",
+    "体检功能没加载出来": "Checkup did not load",
+    "可能是本地服务刚重启，或者安装包缺了文件。点下面重新加载；还不行就退出重开应用。": "The local service may have just restarted, or this build is missing a file. Reload below; if it still fails, quit and reopen the app.",
+    "重新加载体检功能": "Reload checkup",
+    "还是没加载出来，请退出重开应用": "Still unable to load; quit and reopen the app",
+    "规范提炼中": "Extracting specs",
+    "体检运行中": "Checkup running",
+    "任务还在跑，先取消再删除": "The task is still running; cancel it before deleting",
+    "已按 Axure 9 生成": "Generated for Axure 9",
+    "模型响应偏慢。超过 3 分钟还没出网页时，可以点「取消这个任务」再重试，或先用「先看网页版」出网页。": "The model is responding slowly. If no page appears after 3 minutes, click “Cancel this task” and retry, or use “Preview webpage first”.",
+    "左边是生成好的网页，看着没问题就点下面转成 Axure 原件。": "On the left is the generated webpage; when it looks right, click below to convert it into an Axure file.",
+    "大概 5–30 秒，不点不会自动转。": "About 5–30 seconds; it will not convert until you click.",
+    "· 左边是上次生成的网页，网页不用重新生成；点右侧「转成原型」补齐 Axure 原型。": "· On the left is the webpage generated last time; it need not be regenerated. Click “Convert to prototype” on the right to produce the Axure prototype.",
+    "· 这条任务只有记录，文件已经被清理或挪走。": "· Only the task record remains; its files were cleaned up or moved.",
+    "· 点「重转一次」重新开始。": "· Click “Convert again” to start over.",
+    "预览图没找到": "Preview image not found",
+    "原型文件还在，可以点「再转一次」补上预览图，或直接用 Axure 打开。": "The prototype file is still there. Click “Convert again” to regenerate its preview, or open it directly in Axure.",
+    "· 产物文件本身可能没问题，点「重转一次」即可重新生成。": "· The output file itself may be fine; click “Convert again” to regenerate it.",
+    "文件为空，请重新选择": "The file is empty; choose it again",
+    "没有返回结果": "No result returned",
+    "没能自动打开系统设置，请手动打开：系统设置 › 隐私与安全性": "Could not open System Settings automatically; open Settings › Privacy & Security manually",
+    "已打开系统设置": "System Settings opened",
+    "先写清楚页面需求，再点「设计设定」": "Describe the page requirement first, then click “Design setup”",
+    "整理中…": "Organizing…",
+    "模型正在整理需求要拆成哪些页面、用什么风格（约 10–30 秒）…": "The model is organizing the requirement into pages and choosing a style (about 10–30 seconds)…",
+    "· 改完点「应用这份设定」": "· Click “Apply these settings” when done",
+    "需求整理失败": "Failed to organize the requirement",
+    "先点「设计设定」整理需求与风格，再按新设定生成": "Click “Design setup” first to organize the requirement and style, then generate with the new settings",
+    "正在本机按新设定重排（不调用模型）…": "Repacking locally with the new settings (no model call)…",
+    "只在「直接出原型」时生效": "Applies only to “Prototype directly”",
+    "这条记录没有可交互原页": "This record has no interactive original page",
+    "导入的页面": "Imported page",
+    "这条是整页还原，用「换一个网页重转」": "This is a full-page restore; use “Choose another webpage & convert again”",
+    "改完文案，点「生成」就是新的一版": "After editing the copy, click “Generate” to get a new version",
+    "去官网查看": "Open official site",
+    "可稍后再试，或去官网查看最新版本。": " Try again later, or open the official site for the latest version.",
+    "人工判断项不参与自动判定率；这里的标记只记录你的核对结果。": "Manual-judgement items do not count toward the auto pass rate; marks here only record your review result.",
+    "再次点击恢复为待处理": "Click again to reset to open",
+    "当前：": "Current: ",
+    "规则": "Rule",
+    "复制失败，请手动选择文本复制。": "Copy failed; select the text and copy it manually.",
+    "已打开系统设置。": "System Settings opened.",
+    "打不开系统设置": "Cannot open System Settings",
+    "状态：": "Status: ",
+    "向前翻页": "Previous page",
+    "向后翻页": "Next page",
+    "重置中": "Resetting",
+    "· 点击在浏览器打开": "· Click to open in browser",
+    "后端未给出原因": "The backend gave no reason",
+    "获取 AI 建议": "Get AI suggestions",
+    "提交建议审阅": "Submit suggestions for review",
+    "中断": "Interrupted",
+    "用「按页面还原」先出整页版。": "use “Restore by page” to get the full-page version first.",
+    "。也可以继续用「按页面还原」的结果。": " You can also keep using the “Restore by page” result.",
+    "。其余画面已正常生成；可回到「重选画面」取消这些画面后再生成。": ". The other views were generated normally; go back to “Reselect views” to deselect these views and generate again.",
+    " 等": " etc.",
+    " · 组 ": " · Group ",
+    "（已等待 ": " (waited ",
+    " 秒，执行器还没开始）": " s, the executor has not started yet)",
+    "上限 ": "Limit ",
+    "已应用到新产物（旧产物保留，可在产物切换条里对比）。": "Applied to a new output (the old one is kept for comparison in the output switcher).",
+    "已应用到新产物；产物列表已刷新。": "Applied to a new output; the output list has been refreshed."
   },
   "patterns": [
     {
@@ -1572,6 +1642,158 @@
     {
       "re": "共 (\\d+) 条\\n",
       "en": "Total $1\n"
+    },
+    {
+      "re": "^已用 (\\d+) 秒$",
+      "en": "Elapsed $1 s"
+    },
+    {
+      "re": "^已等待 (\\d+) 秒$",
+      "en": "Waited $1 s"
+    },
+    {
+      "re": "^第 (\\d+) / (\\d+) 步$",
+      "en": "Step $1 / $2"
+    },
+    {
+      "re": "^已切换到第 (\\d+) 版$",
+      "en": "Switched to version $1"
+    },
+    {
+      "re": "^没覆盖到的需求（(\\d+) 条）$",
+      "en": "Uncovered requirements ($1)"
+    },
+    {
+      "re": "^连接中断，正在重试（(\\d+)/(\\d+)）$",
+      "en": "Connection lost, retrying ($1/$2)"
+    },
+    {
+      "re": "^已停下（收掉 (\\d+) 个进程）$",
+      "en": "Stopped ($1 process(es) terminated)"
+    },
+    {
+      "re": "^「完整交互版」还在排队，可能耗时较长；可以回到$",
+      "en": "The “full interactive version” is still queued; it may take a while. You can go back to"
+    },
+    {
+      "re": "^「完整交互版」还在生成，可能耗时较长；可以回到$",
+      "en": "The “full interactive version” is still generating; it may take a while. You can go back to"
+    },
+    {
+      "re": "^（结果图与 \\.rp 都按 Axure (\\d+) 生成）$",
+      "en": " (both the result image and .rp were generated for Axure $1)"
+    },
+    {
+      "re": "^有 (\\d+) 份多页原型没有生成成功。 可点右上角「重选画面」少选几个再试。$",
+      "en": "$1 multi-page prototype(s) failed to generate. Click “Reselect views” at the top right to choose fewer views and try again."
+    },
+    {
+      "re": "^有 (\\d+) 份多页原型没有生成成功。 可重新拖入原 HTML 再生成。$",
+      "en": "$1 multi-page prototype(s) failed to generate. Drag the original HTML in again to regenerate."
+    },
+    {
+      "re": "^有 (\\d+) 个画面采集失败，已跳过：$",
+      "en": "$1 views failed to capture and were skipped:"
+    },
+    {
+      "re": "^已切到生成的 Axure (\\d+) 版本（直接复用已有产物，没有重新生成）$",
+      "en": "Switched to the generated Axure $1 output (reused existing output, nothing regenerated)"
+    },
+    {
+      "re": "^已开始用 Axure (\\d+) 重新生成 (\\d+) 份产物，完成后会自动显示新结果$",
+      "en": "Started regenerating with Axure $1 ($2 outputs); the new result appears automatically when done."
+    },
+    {
+      "re": "^已开始用 Axure (\\d+) 重新生成，完成后会自动显示新结果$",
+      "en": "Started regenerating with Axure $1; the new result appears automatically when done."
+    },
+    {
+      "re": "^· 第 (\\d+)/(\\d+) 卷$",
+      "en": "· Volume $1/$2"
+    },
+    {
+      "re": "^每个任务最多记住 (\\d+) 个产物的查看位置，已淘汰最早的 (\\d+) 个$",
+      "en": "Each task remembers up to $1 view positions; the oldest $2 were evicted"
+    },
+    {
+      "re": "^最多保留 3 个任务的源网页预览（源 HTML 总量 ≤ 40 MB），已按最近最少使用淘汰 (\\d+) 个较早的任务；切回时会重新加载$",
+      "en": "Source previews are kept for at most 3 tasks (≤ 40 MB of source HTML); $1 older tasks were evicted least-recently-used and will reload when you switch back"
+    },
+    {
+      "re": "^这个旧任务只保存了整份结果图，没有第 (\\d+) 页的单独截图（共 (\\d+) 页）。$",
+      "en": "This legacy task only saved the full result image; there is no single screenshot for page $1 (of $2)."
+    },
+    {
+      "re": "^页码超出范围（共 (\\d+) 页）。$",
+      "en": "Page number out of range (of $1)."
+    },
+    {
+      "re": "^✓ 转换完成，已生成 (\\d+) 个产物。$",
+      "en": "✓ Conversion complete; $1 output(s) generated."
+    },
+    {
+      "re": "^恢复可选画面失败：(.+)$",
+      "en": "Failed to restore selectable views: $1"
+    },
+    {
+      "re": "^打开检查记录失败：(.+)$",
+      "en": "Failed to open the checkup record: $1"
+    },
+    {
+      "re": "^读取网页失败：(.+)$",
+      "en": "Failed to read the webpage: $1"
+    },
+    {
+      "re": "^切换模型失败：(.+)$",
+      "en": "Failed to switch the model: $1"
+    },
+    {
+      "re": "^切换 Axure 版本失败：(.+)$",
+      "en": "Failed to switch the Axure version: $1"
+    },
+    {
+      "re": "^界面启动失败：(.+)$",
+      "en": "UI failed to start: $1"
+    },
+    {
+      "re": "^运行时产物需要在浏览器中打开：(.+)$",
+      "en": "Runtime outputs must be opened in a browser: $1"
+    },
+    {
+      "re": "^这个产物不满足 AI 增强条件：(.+)$",
+      "en": "This output is not eligible for AI enhancement: $1"
+    },
+    {
+      "re": "^打开任务失败：(.+)$",
+      "en": "Failed to open the task: $1"
+    },
+    {
+      "re": "^转换失败（(.+)）$",
+      "en": "Conversion failed ($1)"
+    },
+    {
+      "re": "^任务创建后没有找到（(.+)）$",
+      "en": "Task not found after creation ($1)"
+    },
+    {
+      "re": "^模型：(.+)$",
+      "en": "Model: $1"
+    },
+    {
+      "re": "^(.+?) · 完成后会自动打开结果工作区。$",
+      "en": "$1 · the result workspace opens automatically when done."
+    },
+    {
+      "re": "^(\\d+) 个产物$",
+      "en": "Outputs: $1"
+    },
+    {
+      "re": "^版本 v(\\d+) · 共 (\\d+) 版$",
+      "en": "Version v$1 · $2 versions in total"
+    },
+    {
+      "re": "^点击筛选「(.+)」$",
+      "en": "Click to filter “$1”"
     }
   ]
 }

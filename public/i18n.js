@@ -144,7 +144,9 @@
 
   function translateElement(el) {
     if (!el || el.nodeType !== 1) return;
-    if (shouldSkipElement(el)) return;
+    // textarea 的正文绝不能机翻（用户输入），但它的 placeholder/title/aria-label 是界面文案，仍可翻译
+    if (el.tagName !== 'TEXTAREA' && shouldSkipElement(el)) return;
+    if (el.closest && el.closest('[data-no-i18n]')) return;
     for (var i = 0; i < ATTRS.length; i++) translateAttr(el, ATTRS[i]);
     if (el.tagName === 'INPUT' && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) translateAttr(el, 'value');
   }
@@ -153,14 +155,17 @@
     if (!enabled || !root) return;
     if (root.nodeType === 3) { translateTextNode(root); return; }
     if (root.nodeType === 1) {
-      if (shouldSkipElement(root)) return;
+      if (shouldSkipElement(root)) {
+        if (root.tagName === 'TEXTAREA') translateElement(root);
+        return;
+      }
       translateElement(root);
     }
     var walker;
     try {
       walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode: function (n) {
-          if (n.nodeType === 1 && shouldSkipElement(n)) return NodeFilter.FILTER_REJECT;
+          if (n.nodeType === 1 && shouldSkipElement(n) && n.tagName !== 'TEXTAREA') return NodeFilter.FILTER_REJECT;
           return NodeFilter.FILTER_ACCEPT;
         }
       });

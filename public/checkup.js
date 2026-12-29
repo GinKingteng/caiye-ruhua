@@ -101,31 +101,31 @@
   function numOr(v, d) { if (v == null || v === '') return d; var n = Number(v); return isFinite(n) ? n : d; }
   function arr(v) { return Array.isArray(v) ? v : []; }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function errObj(code, message, hint, detail) { return { failed: true, code: code || 'E_UNKNOWN', message: message || '操作失败', hint: hint || '', detail: detail || null }; }
+  function errObj(code, message, hint, detail) { return { failed: true, code: code || 'E_UNKNOWN', message: message || L('操作失败', 'Operation failed'), hint: hint || '', detail: detail || null }; }
   // 统一人话兜底：绝不把 EACCES / TypeError / Failed to fetch 原文丢给用户
   function friendlyErr(e, fallback) {
     var msg = String((e && (e.message || e.detail)) || e || '');
     var code = (e && e.code) || '';
     if (/EACCES|EPERM|EROFS|permission denied|read-only file system/i.test(msg + ' ' + code)) {
-      return errObj('E_WRITE', '无法写入输出目录（体检报告和临时文件写不进去）', '请检查输出目录/数据目录的写入权限，或到设置里换一个可写目录后重试。');
+      return errObj('E_WRITE', L('无法写入输出目录（体检报告和临时文件写不进去）', 'Cannot write to the output folder (checkup reports and temp files cannot be written)'), L('请检查输出目录/数据目录的写入权限，或到设置里换一个可写目录后重试。', 'Check write permissions for the output/data folder, or choose a writable folder in Settings and try again.'));
     }
     if (/Failed to fetch|NetworkError|Load failed|fetch failed|ECONNREFUSED|connect ECONNREFUSED/i.test(msg + ' ' + code)) {
-      return errObj('E_NET', '连不上本地服务（可能刚断开或正在重启）', '确认应用主窗口还开着，等两秒后点「重试」。');
+      return errObj('E_NET', L('连不上本地服务（可能刚断开或正在重启）', 'Cannot reach the local service (it may have just disconnected or be restarting)'), L('确认应用主窗口还开着，等两秒后点「重试」。', 'Make sure the main window is still open, wait a moment, then click “Retry”.'));
     }
     if (e && (e.message || e.hint) && !/^(TypeError|Error|node:internal)/.test(msg)) {
-      var out = errObj(code || 'E_UNKNOWN', e.message || fallback || '操作失败', e.hint || '', e.detail || null);
+      var out = errObj(code || 'E_UNKNOWN', e.message || fallback || L('操作失败', 'Operation failed'), e.hint || '', e.detail || null);
       if (e.status) out.status = e.status;
       return out;
     }
     var clean = msg.replace(/\s+at\s+[\s\S]*$/, '').replace(/^(TypeError|Error|RangeError):\s*/, '').trim();
-    return errObj(code || 'E_UNKNOWN', fallback || clean || '操作失败', '请重试一次；如果还不行，返回准备步骤重新选择文件。');
+    return errObj(code || 'E_UNKNOWN', fallback || clean || L('操作失败', 'Operation failed'), L('请重试一次；如果还不行，返回准备步骤重新选择文件。', 'Try again; if it still fails, go back to the prepare step and choose the file again.'));
   }
   function errText(e) {
-    if (!e) return '未知错误';
+    if (!e) return L('未知错误', 'Unknown error');
     if (typeof e === 'string') return e;
-    var s = String(e.message || '操作失败').replace(/^资源不存在：/, '').replace(/^任务不存在或已被清理$/, '产物文件不存在或已被清理');
-    if (e.hint) s += /[。.!！?？]$/.test(s) ? ' ' + e.hint : '：' + e.hint;
-    if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) s += '（缺少：' + e.detail.missing.join('、') + '）';
+    var s = String(e.message || L('操作失败', 'Operation failed')).replace(/^资源不存在：/, '').replace(/^任务不存在或已被清理$/, L('产物文件不存在或已被清理', 'The output file does not exist or was cleaned up'));
+    if (e.hint) s += /[。.!！?？]$/.test(s) ? ' ' + e.hint : L('：', ': ') + e.hint;
+    if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) s += L('（缺少：', ' (missing: ') + e.detail.missing.join(L('、', ', ')) + L('）', ')');
     return s;
   }
   function fmtSize(n) {
@@ -207,16 +207,16 @@
     var init = { method: opt.method || 'GET', headers: authHeaders(), credentials: 'same-origin' };
     if (opt.body !== undefined) { init.body = JSON.stringify(opt.body); init.headers['Content-Type'] = 'application/json'; }
     var res;
-    try { res = await fetch(path, init); } catch (e) { throw errObj('E_NET', '连不上本地服务（可能刚断开或正在重启）', '确认应用主窗口还开着，稍等几秒再点「重试」'); }
+    try { res = await fetch(path, init); } catch (e) { throw errObj('E_NET', L('连不上本地服务（可能刚断开或正在重启）', 'Cannot reach the local service (it may have just disconnected or be restarting)'), L('确认应用主窗口还开着，稍等几秒再点「重试」', 'Make sure the main window is still open; wait a moment and click “Retry”')); }
     var text = '';
     try { text = await res.text(); } catch (e) { text = ''; }
     var data = null;
     if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
     if (!res.ok || (data && data.ok === false)) {
-      var err = errObj((data && data.code) || ('HTTP_' + res.status), (data && data.error) || ('请求失败（HTTP ' + res.status + '）'), data && data.hint, data && data.detail);
+      var err = errObj((data && data.code) || ('HTTP_' + res.status), (data && data.error) || L('请求失败（HTTP ' + res.status + '）', 'Request failed (HTTP ' + res.status + ')'), data && data.hint, data && data.detail);
       err.status = res.status; throw err;
     }
-    if (data === null) throw errObj('E_BAD_JSON', '服务返回了无法解析的内容（HTTP ' + res.status + '）');
+    if (data === null) throw errObj('E_BAD_JSON', L('服务返回了无法解析的内容（HTTP ' + res.status + '）', 'The service returned an unparseable response (HTTP ' + res.status + ')'));
     return data;
   }
   function uploadBytes(blob, kind, name, shape, onProgress, onXhr) {
@@ -228,13 +228,13 @@
       if (window.__CAIYE_TOKEN) xhr.setRequestHeader('X-Caiye-Token', window.__CAIYE_TOKEN);
       xhr.withCredentials = true;
       xhr.upload.onprogress = function (ev) { if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total); };
-      xhr.onerror = function () { reject(errObj('E_NET', '上传失败：无法连接本地服务')); };
-      xhr.onabort = function () { reject(errObj('E_ABORT', '上传已取消')); };
+      xhr.onerror = function () { reject(errObj('E_NET', L('上传失败：无法连接本地服务', 'Upload failed: cannot reach the local service'))); };
+      xhr.onabort = function () { reject(errObj('E_ABORT', L('上传已取消', 'Upload cancelled'))); };
       xhr.onload = function () {
         var data = null;
         try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { data = null; }
         if (xhr.status >= 200 && xhr.status < 300 && data && data.ok !== false) resolve(data);
-        else reject(errObj((data && data.code) || ('HTTP_' + xhr.status), (data && data.error) || ('上传失败（HTTP ' + xhr.status + '）'), data && data.hint, data && data.detail));
+        else reject(errObj((data && data.code) || ('HTTP_' + xhr.status), (data && data.error) || L('上传失败（HTTP ' + xhr.status + '）', 'Upload failed (HTTP ' + xhr.status + ')'), data && data.hint, data && data.detail));
       };
       if (onXhr) onXhr(xhr);
       xhr.send(blob);
@@ -354,9 +354,9 @@
     var e = err || CS.error;
     if (!e) return '';
     var extra = '';
-    if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) extra = '<br>缺少产物：' + esc(e.detail.missing.join('、'));
-    var sysBtn = (e.code === 'E_WRITE' || /EACCES|EPERM|EROFS|permission|只读/.test(String(e.message || ''))) ? ' <button class="ck-btn xs" data-act="open-sysset">打开系统设置</button>' : '';
-    return '<div class="ck-alert err"><div><b>' + esc(e.message || '操作失败') + '</b>' + (e.hint ? '<br>' + esc(e.hint) : '') + extra + sysBtn + '</div></div>';
+    if (e.detail && Array.isArray(e.detail.missing) && e.detail.missing.length) extra = '<br>' + esc(L('缺少产物：', 'Missing outputs: ') + e.detail.missing.join(L('、', ', ')));
+    var sysBtn = (e.code === 'E_WRITE' || /EACCES|EPERM|EROFS|permission|只读/.test(String(e.message || ''))) ? ' <button class="ck-btn xs" data-act="open-sysset">' + esc(L('打开系统设置', 'Open System Settings')) + '</button>' : '';
+    return '<div class="ck-alert err"><div><b>' + esc(e.message || L('操作失败', 'Operation failed')) + '</b>' + (e.hint ? '<br>' + esc(e.hint) : '') + extra + sysBtn + '</div></div>';
   }
 
   // ---------- 准备步骤 ----------
@@ -391,7 +391,7 @@
   function protoSectionHtml() {
     var p = CS.proto, html = '';
     if (!p) {
-      html += dropHtml('proto', L('拖入原型文件或文件夹', 'Drop a prototype file or folder here'), L('Axure .rp · HTML · .zip', 'Axure .rp · HTML · .zip'), '单文件上限：.rp 100MB · .zip 200MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000；文件夹在本机按原目录打包 zip 后上传');
+      html += dropHtml('proto', L('拖入原型文件或文件夹', 'Drop a prototype file or folder here'), L('Axure .rp · HTML · .zip', 'Axure .rp · HTML · .zip'), L('单文件上限：.rp 100MB · .zip 200MB · .html/.htm 50MB；文件夹合计 ≤ 500MB、文件数 ≤ 20000；文件夹在本机按原目录打包 zip 后上传', 'Limits: .rp 100MB · .zip 200MB · .html/.htm 50MB; folder total ≤ 500MB, ≤ 20000 files; folders are zipped locally by original directory before upload'));
       html += '<input type="file" id="ckProtoFile" accept=".rp,.zip,.html,.htm" hidden><input type="file" id="ckProtoDir" webkitdirectory hidden>';
       return html;
     }
@@ -408,7 +408,7 @@
   function specSectionHtml(main) {
     var s = CS.spec, html = '';
     if (!s) {
-      html += dropHtml('spec', L('拖入规范文件', 'Drop a spec document here'), L('HTML / Axure / Word / PDF / 文本', 'HTML / Axure / Word / PDF / text'), main ? '用于提炼颜色、字体、间距、组件、布局约定；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json' : '可选；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于规范符合性比对');
+      html += dropHtml('spec', L('拖入规范文件', 'Drop a spec document here'), L('HTML / Axure / Word / PDF / 文本', 'HTML / Axure / Word / PDF / text'), main ? L('用于提炼颜色、字体、间距、组件、布局约定；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', 'Used to extract color, font, spacing, component and layout conventions; supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json') : L('可选；支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json；用于规范符合性比对', 'Optional; supports .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json; used for spec compliance comparison'));
       html += '<input type="file" id="ckSpecFile" accept=".html,.htm,.rp,.zip,.docx,.pdf,.md,.txt,.json" hidden>';
       return html;
     }
@@ -421,7 +421,7 @@
       + '</div></div>';
     if (s.error) html += '<div class="ck-mt8">' + errorAlertHtml(s.error) + '</div>';
     if (s.parse && s.parse.error) html += '<div class="ck-mt8">' + errorAlertHtml(s.parse.error) + '</div>';
-    if ((s.parsing || (s.parse && s.parse.loading)) && !s.error) html += '<div class="ck-mt8 ck-muted" style="font-size:12px">正在解析规范文件…</div>';
+    if ((s.parsing || (s.parse && s.parse.loading)) && !s.error) html += '<div class="ck-mt8 ck-muted" style="font-size:12px">' + esc(L('正在解析规范文件…', 'Parsing the spec document…')) + '</div>';
     if (s.parsed && typeof s.parsed === 'object' && !(s.parse && s.parse.error) && !s.parsing) {
       var _pw = [];
       var _arr = s.parsed.parseWarnings || s.parsed.limits || [];
@@ -568,16 +568,16 @@
   function pickProtoFile(f) {
     if (!f || CS.busy) return;
     var ext = extOf(f.name);
-    if (['rp', 'zip', 'html', 'htm'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '原型文件仅支持 .rp / .zip / .html / .htm', '当前选择：' + f.name); render(); return; }
+    if (['rp', 'zip', 'html', 'htm'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '原型文件仅支持 .rp / .zip / .html / .htm', L('当前选择：', 'Selected: ') + f.name); render(); return; }
     var limit = ext === 'rp' ? LIMITS.rp : ext === 'zip' ? LIMITS.zip : LIMITS.html;
-    if (f.size > limit) { CS.error = errObj('E_TOO_LARGE', '文件超过大小上限：' + fmtSize(f.size), '上限 ' + fmtSize(limit) + '（.rp 100MB / .zip 200MB / .html 50MB），请压缩或拆分后重试。'); render(); return; }
+    if (f.size > limit) { CS.error = errObj('E_TOO_LARGE', L('文件超过大小上限：' + fmtSize(f.size), 'File exceeds the size limit: ' + fmtSize(f.size)), L('上限 ' + fmtSize(limit) + '（.rp 100MB / .zip 200MB / .html 50MB），请压缩或拆分后重试。', 'Limit ' + fmtSize(limit) + ' (.rp 100MB / .zip 200MB / .html 50MB). Compress or split the file and try again.')); render(); return; }
     CS.error = null; CS.aiNotice = null; CS.preview = null;
     startProtoUpload({ blob: f, name: f.name, shape: 'file', meta: kindLabel(ext === 'rp' ? 'rp' : ext === 'zip' ? 'html-zip' : 'html-single') + ' · ' + fmtSize(f.size) });
   }
   function pickProtoDir(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     if (CS.busy) return;
-    if (!files.length) { CS.error = errObj('E_EMPTY_FOLDER', '这个文件夹是空的，或者只有系统忽略文件（如 .DS_Store）', '请换一个有 .rp / .html / .htm 文件的文件夹重试。'); render(); return; }
+    if (!files.length) { CS.error = errObj('E_EMPTY_FOLDER', L('这个文件夹是空的，或者只有系统忽略文件（如 .DS_Store）', 'This folder is empty or contains only system files (such as .DS_Store)'), L('请换一个有 .rp / .html / .htm 文件的文件夹重试。', 'Choose a folder containing .rp / .html / .htm files and try again.')); render(); return; }
     var folderName = '', entries = [];
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
@@ -588,17 +588,17 @@
       if (!p || isJunkPath(p)) continue;
       entries.push({ path: p, file: f });
     }
-    if (!entries.length) { CS.error = errObj('E_EMPTY_FOLDER', '这个文件夹里没有可用文件（只包含系统忽略文件或空目录）', '请换一个有 .rp / .html / .htm 文件的文件夹重试。'); render(); return; }
+    if (!entries.length) { CS.error = errObj('E_EMPTY_FOLDER', L('这个文件夹里没有可用文件（只包含系统忽略文件或空目录）', 'This folder has no usable files (it contains only system files or empty directories)'), L('请换一个有 .rp / .html / .htm 文件的文件夹重试。', 'Choose a folder containing .rp / .html / .htm files and try again.')); render(); return; }
     if (!folderName) folderName = '原型文件夹';
     startFolderZip(entries, folderName);
   }
   function checkFolderEntries(entries) {
     if (!entries.length) return errObj('E_EMPTY_FOLDER', '文件夹是空的，或只包含被忽略的系统文件（如 .DS_Store）');
-    if (entries.length > LIMITS.maxFiles) return errObj('E_ZIP_TOO_MANY', '文件夹内文件过多（' + entries.length + ' 个，上限 ' + LIMITS.maxFiles + '）', '请排除无关目录后重试');
+    if (entries.length > LIMITS.maxFiles) return errObj('E_ZIP_TOO_MANY', L('文件夹内文件过多（' + entries.length + ' 个，上限 ' + LIMITS.maxFiles + '）', 'Too many files in the folder (' + entries.length + '; limit ' + LIMITS.maxFiles + ')'), '请排除无关目录后重试');
     var total = 0;
     for (var i = 0; i < entries.length; i++) {
       total += (entries[i].file && entries[i].file.size) || 0;
-      if (total > LIMITS.folder) return errObj('E_ZIP_TOO_BIG', '文件夹合计大小超过上限 ' + fmtSize(LIMITS.folder), '请排除无关文件后重试');
+      if (total > LIMITS.folder) return errObj('E_ZIP_TOO_BIG', L('文件夹合计大小超过上限 ' + fmtSize(LIMITS.folder), 'Folder total size exceeds the limit of ' + fmtSize(LIMITS.folder)), '请排除无关文件后重试');
     }
     return null;
   }
@@ -666,16 +666,16 @@
     }).catch(function (e) {
       if (p.seq !== CS.protoSeq || CS.proto !== p) return;
       p.zipping = false; p.uploading = false;
-      p.error = errObj('E_ZIP', '文件夹打包失败：' + ((e && e.message) || e), '');
+      p.error = errObj('E_ZIP', L('文件夹打包失败：' + ((e && e.message) || e), 'Failed to package the folder: ' + ((e && e.message) || e)), '');
       if (CS.step === 'prepare') render();
     });
   }
   function pickSpecFile(f) {
     if (!f || CS.busy) return;
     var ext = extOf(f.name);
-    if (['html','htm','rp','zip','docx','pdf','md','txt','json'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '规范文件仅支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', '当前选择：' + f.name); render(); return; }
+    if (['html','htm','rp','zip','docx','pdf','md','txt','json'].indexOf(ext) < 0) { CS.error = errObj('E_BAD_TYPE', '规范文件仅支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json', L('当前选择：', 'Selected: ') + f.name); render(); return; }
     var sl = specLimitFor(f.name);
-    if (f.size > sl) { CS.error = errObj('E_TOO_LARGE', '规范文件超过大小上限：' + fmtSize(f.size), '该类型上限 ' + fmtSize(sl) + '（.md/.txt/.json 10MB · .docx 50MB · .pdf 100MB · .html/.htm 50MB · .rp 100MB · .zip 200MB）'); render(); return; }
+    if (f.size > sl) { CS.error = errObj('E_TOO_LARGE', L('规范文件超过大小上限：' + fmtSize(f.size), 'Spec file exceeds the size limit: ' + fmtSize(f.size)), L('该类型上限 ' + fmtSize(sl) + '（.md/.txt/.json 10MB · .docx 50MB · .pdf 100MB · .html/.htm 50MB · .rp 100MB · .zip 200MB）', 'Limit for this type: ' + fmtSize(sl) + ' (.md/.txt/.json 10MB · .docx 50MB · .pdf 100MB · .html/.htm 50MB · .rp 100MB · .zip 200MB)')); render(); return; }
     CS.error = null; CS.aiNotice = null; CS.preview = null;
     startSpecUpload(f);
   }
@@ -704,13 +704,13 @@
         s.parsed = pr; s.parsing = false; s.parse = { loading: false, error: null };
       } catch (e2) {
         if (s.seq !== CS.specSeq || CS.spec !== s) return;
-        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, '规范解析失败，可点「重试解析」') };
+        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, L('规范解析失败，可点「重试解析」', 'Failed to parse the spec; click “Retry parsing”')) };
         if (e2.code === 'E_NOT_FOUND' || e2.status === 404) s.uploadId = null;
       }
       if (CS.step === 'prepare') render();
     } catch (e) {
       if (s.seq !== CS.specSeq || CS.spec !== s) return;
-      s.uploading = false; s.xhr = null; s.error = friendlyErr(e, '规范文件上传失败');
+      s.uploading = false; s.xhr = null; s.error = friendlyErr(e, L('规范文件上传失败', 'Spec file upload failed'));
       if (CS.step === 'prepare') render();
     }
   }
@@ -733,7 +733,7 @@
         s.parsed = pr; s.parsing = false; s.parse = { loading: false, error: null };
       } catch (e2) {
         if (CS.spec !== s) return;
-        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, '规范解析失败') };
+        s.parsing = false; s.parse = { loading: false, error: friendlyErr(e2, L('规范解析失败', 'Failed to parse the spec')) };
         if (e2 && (e2.code === 'E_NOT_FOUND' || e2.status === 404)) s.uploadId = null;
       }
       if (CS.step === 'prepare') render();
@@ -805,7 +805,7 @@
       if (entries.length === 1 && entries[0].isFile) { var f = await entryFile(entries[0]); if (f) pickSpecFile(f); return; }
       if (!entries.length && plain.length) { pickSpecFile(plain[0]); return; }
       if (plain.length === 1) { pickSpecFile(plain[0]); return; }
-      CS.error = errObj('E_BAD_TYPE', '规范文件一次只能拖入一个文件', '支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json'); render(); return;
+      CS.error = errObj('E_BAD_TYPE', L('规范文件一次只能拖入一个文件', 'Drop only one spec file at a time'), '支持 .html / .htm / .rp / .zip / .docx / .pdf / .md / .txt / .json'); render(); return;
     }
     if (!entries.length) {
       if (plain.length === 1) { pickProtoFile(plain[0]); return; }
@@ -991,11 +991,11 @@
       if (e.code === 'E_NO_MODEL') {
         CS.aiModels = { semantic: 'no-model', specEnhance: 'no-model' };
         var turned = [];
-        if (CS.opts.aiSemantic) { CS.opts.aiSemantic = false; turned.push('AI 语义检查'); }
-        if (CS.opts.aiSpecEnhance) { CS.opts.aiSpecEnhance = false; turned.push('AI 规范增强'); }
-        e = errObj('E_NO_MODEL', e.message || '未配置模型', (e.hint ? e.hint + '；' : '') + (turned.length ? '已自动关闭 ' + turned.join('、') + '；请返回修改后重新开始。' : '请先配置模型或关闭 AI 选项。'));
+        if (CS.opts.aiSemantic) { CS.opts.aiSemantic = false; turned.push(L('AI 语义检查', 'AI semantic check')); }
+        if (CS.opts.aiSpecEnhance) { CS.opts.aiSpecEnhance = false; turned.push(L('AI 规范增强', 'AI spec enhance')); }
+        e = errObj('E_NO_MODEL', e.message || L('未配置模型', 'No model configured'), (e.hint ? e.hint + L('；', '; ') : '') + (turned.length ? L('已自动关闭 ', 'Turned off automatically: ') + turned.join(L('、', ', ')) + L('；请返回修改后重新开始。', '; go back and adjust, then start again.') : L('请先配置模型或关闭 AI 选项。', 'Configure a model first or turn the AI options off.')));
       }
-      CS.error = friendlyErr(e, '开始检查失败');
+      CS.error = friendlyErr(e, L('开始检查失败', 'Failed to start the checkup'));
       render();
     }
   }
@@ -1125,21 +1125,21 @@
   }
   function failRun(msg) {
     stopPolling();
-    var raw = String(msg || '任务失败');
-    var fe = friendlyErr({ message: raw }, '检查没跑完');
+    var raw = String(msg || L('任务失败', 'Task failed'));
+    var fe = friendlyErr({ message: raw }, L('检查没跑完', 'Checkup did not finish'));
     var out = errText(fe);
-    if (!/请|下一步|重试|重新/.test(out)) out += '。下一步：返回准备步骤，确认文件与输出目录后重新开始。';
+    if (EN() ? !/try|retry|again|next|go back/i.test(out) : !/请|下一步|重试|重新/.test(out)) out += L('。下一步：返回准备步骤，确认文件与输出目录后重新开始。', ' Next: go back to the prepare step, confirm the file and output folder, then start again.');
     if (CS.running) { CS.running.failed = true; CS.running.error = out; CS.running.canceling = false; }
     try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
     render();
-    toast('检查没跑完：' + out + '。调整文件或选项后可点「重新检查」再试一次。', true);
+    toast(L('检查没跑完：' + out + '。调整文件或选项后可点「重新检查」再试一次。', 'Checkup did not finish: ' + out + ' After adjusting the file or options, click “Run check again” to retry.'), true);
   }
   function canceledRun() {
     stopPolling();
     if (CS.running) { CS.running.canceled = true; CS.running.canceling = false; }
     try { if (window.refreshCheckupTasks) window.refreshCheckupTasks(); } catch (e0) {}
     render();
-    toast('已取消这次检查；改好文件或选项后点「开始检查」重试。', false);
+    toast(L('已取消这次检查；改好文件或选项后点「开始检查」重试。', 'The checkup was cancelled; adjust the file or options and click “Start checkup” to retry.'), false);
   }
   async function finishRun() {
     stopPolling();
@@ -1156,8 +1156,8 @@
     if (!r) {
       CS.running = null; CS.jobId = null; CS.preview = null;
       CS.error = lastErr && (lastErr.status === 404 || lastErr.code === 'E_NOT_FOUND')
-        ? errObj('E_NOT_FOUND', '任务产物已不在，可能被清理', '请返回准备步骤重新检查。')
-        : errObj((lastErr && lastErr.code) || 'E_RESULT', '结果读取失败：' + errText(lastErr), '');
+        ? errObj('E_NOT_FOUND', L('任务产物已不在，可能被清理', 'The task outputs are gone (possibly cleaned up)'), L('请返回准备步骤重新检查。', 'Go back to the prepare step and run the checkup again.'))
+        : errObj((lastErr && lastErr.code) || 'E_RESULT', L('结果读取失败：' + errText(lastErr), 'Failed to read the result: ' + errText(lastErr)), '');
       CS.step = 'prepare';
       render(); ensureUploads();
       return;
@@ -1172,7 +1172,7 @@
     try { await capi('/api/checkup/cancel', { method: 'POST', body: { id: CS.jobId } }); }
     catch (e) {
       if (e.status === 404 || e.code === 'E_NOT_FOUND') { canceledRun(); return; }
-      var fe = friendlyErr(e, '取消没成功'); toast('取消没成功：' + errText(fe) + '。稍等两秒再点「取消」，或等它跑完自动出结果。', true);
+      var fe = friendlyErr(e, L('取消没成功', 'Cancelling failed')); toast(L('取消没成功：' + errText(fe) + '。稍等两秒再点「取消」，或等它跑完自动出结果。', 'Cancelling failed: ' + errText(fe) + '. Wait a moment and click “Cancel” again, or let it finish and show the result automatically.'), true);
       if (CS.running) CS.running.canceling = false;
       renderRunningParts();
     }
@@ -1556,7 +1556,7 @@
     var shot = typeof ev.screenshot === 'string' ? ev.screenshot : '';
     var snippet = typeof ev.snippet === 'string' ? ev.snippet : '';
     var html = '<div class="ck-ev">';
-    if (it.evidenceMissing) html += '<div class="ck-ev-missing">未生成截图证据（' + esc(missingReasonLabel(it.evidenceMissing)) + '），坐标与文本证据仍然有效。</div>';
+    if (it.evidenceMissing) html += '<div class="ck-ev-missing">' + esc(L('未生成截图证据（' + missingReasonLabel(it.evidenceMissing) + '），坐标与文本证据仍然有效。', 'No screenshot evidence was generated (' + T(missingReasonLabel(it.evidenceMissing)) + '); coordinate and text evidence are still valid.')) + '</div>';
     if (crop) html += '<div><img class="ck-ev-crop" data-asset="' + esc(crop) + '" alt="问题区域截图"><div class="ck-ev-cap">问题区域截图（裁剪）</div></div>';
     if (shot) html += '<div><div class="ck-ev-shot"><img data-asset="' + esc(shot) + '" data-bbox="' + (bbox ? esc(JSON.stringify(bbox)) : '') + '" data-scale="' + (ev.scale != null ? esc(ev.scale) : '') + '" alt="页面截图"><div class="ck-bbox" hidden></div></div><div class="ck-ev-cap ck-shot-cap">' + (bbox ? '页面截图（红框为问题位置）' : '页面截图') + '</div></div>';
     if (!crop && !shot && !it.evidenceMissing) html += '<div class="ck-ev-missing">没有附带截图。</div>';
@@ -1632,9 +1632,9 @@
     var defs = [['confirmed', '确认', 'on-ok'], ['false-positive', '误报', 'on-fp'], ['ignored', '忽略', 'on-ig']];
     var btns = defs.map(function (d) {
       var next = st === d[0] ? 'open' : d[0];
-      return '<button class="ck-btn xs' + (st === d[0] ? ' ' + d[2] : '') + '" data-act="mark" data-target="' + target + '" data-id="' + esc(id) + '" data-status="' + next + '" title="' + (st === d[0] ? '再次点击恢复为待处理' : '') + '">' + d[1] + '</button>';
+      return '<button class="ck-btn xs' + (st === d[0] ? ' ' + d[2] : '') + '" data-act="mark" data-target="' + target + '" data-id="' + esc(id) + '" data-status="' + next + '" title="' + (st === d[0] ? esc(L('再次点击恢复为待处理', 'Click again to reset to open')) : '') + '">' + d[1] + '</button>';
     }).join('');
-    return '<div class="ck-mark-bar"><span class="ck-mark-label">标注</span>' + btns + '<span class="ck-mark-cur">当前：' + esc(STATUS[st] || st) + '</span></div>';
+    return '<div class="ck-mark-bar"><span class="ck-mark-label">标注</span>' + btns + '<span class="ck-mark-cur">' + esc(L('当前：' + (STATUS[st] || st), 'Current: ' + T(STATUS[st] || st))) + '</span></div>';
   }
   function specRefLocation(ref) {
     var loc = (ref && ref.location) || {}, parts = [];
@@ -1681,7 +1681,7 @@
   }
   function ruleInfoHtml(it) {
     var rm = CS.ruleMap && CS.ruleMap[it.ruleId];
-    if (!rm) return '<div class="ck-muted">规则 ' + esc(it.ruleId || '') + '：' + (CS.rulesLoaded ? '规则库中没有该规则。' : '正在读取规则说明…') + '</div>';
+    if (!rm) return '<div class="ck-muted">' + esc(L('规则 ' + (it.ruleId || '') + '：' + (CS.rulesLoaded ? '规则库中没有该规则。' : '正在读取规则说明…'), 'Rule ' + (it.ruleId || '') + ': ' + (CS.rulesLoaded ? 'This rule is not in the rule library.' : 'Loading the rule description…'))) + '</div>';
     var rows = [['名称', rm.name || it.ruleId]];
     if (rm.mode) rows.push(['检查方式', ruleModeLabel(rm.mode)]);
     if (rm.category) rows.push(['类别', catLabel(rm.category)]);
@@ -2011,8 +2011,8 @@
       var l = document.getElementById('ckList'); if (l) l.innerHTML = listHtml();
       var c = document.getElementById('ckListCount'); if (c) c.textContent = listCountText();
       renderRight();
-      toast('标注已保存：' + (STATUS[status] || status) + '。可随时再点一次取消标注。');
-    } catch (e) { toast('标注失败：' + errText(e) + '。请稍后重试。', true); }
+      toast(L('标注已保存：' + (STATUS[status] || status) + '。可随时再点一次取消标注。', 'Annotation saved: ' + T(STATUS[status] || status) + '. Click again anytime to clear the mark.'));
+    } catch (e) { toast(L('标注失败：' + errText(e) + '。请稍后重试。', 'Failed to annotate: ' + errText(e) + '. Try again later.'), true); }
     CS.busy = false;
   }
   function copyText(text, okMsg) {
@@ -2023,10 +2023,10 @@
         document.body.appendChild(ta); ta.select();
         var ok = document.execCommand('copy');
         document.body.removeChild(ta);
-        toast(ok ? (okMsg || '已复制。') : '复制失败，请手动选择文本复制。', !ok);
-      } catch (e) { toast('复制失败：' + ((e && e.message) || e) + '。请手动选择文本复制。', true); }
+        toast(ok ? (okMsg || L('已复制。', 'Copied.')) : L('复制失败，请手动选择文本复制。', 'Copy failed; select the text and copy it manually.'), !ok);
+      } catch (e) { toast(L('复制失败：' + ((e && e.message) || e) + '。请手动选择文本复制。', 'Copy failed: ' + ((e && e.message) || e) + '. Select the text and copy it manually.'), true); }
     }
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast(okMsg || '已复制。'); }, fallback);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast(okMsg || L('已复制。', 'Copied.')); }, fallback);
     else fallback();
   }
   function copyTokens() {
@@ -2047,22 +2047,22 @@
   }
   async function deleteCurrent() {
     if (!CS.jobId) return;
-    if (!window.confirm('删除当前体检记录及其产物文件？此操作不可恢复。')) return;
+    if (!window.confirm(L('删除当前体检记录及其产物文件？此操作不可恢复。', 'Delete this checkup record and its output files? This cannot be undone.'))) return;
     try {
       await capi('/api/checkup/history/delete', { method: 'POST', body: { id: CS.jobId } });
-      toast('已删除。');
+      toast(L('已删除。', 'Deleted.'));
       CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; CS.dirName = ''; CS.activeIssueId = null;
       try { localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
       CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
       render();
       if (CS.history.open) loadHistory(CS.history.page || 1);
       notifyHistoryChanged();
-    } catch (e) { toast('删除失败：' + errText(e) + '。请稍后重试。', true); }
+    } catch (e) { toast(L('删除失败：' + errText(e) + '。请稍后重试。', 'Delete failed: ' + errText(e) + '. Try again later.'), true); }
   }
   function switchMode(mode) {
     if ((mode !== 'checkup' && mode !== 'spec') || mode === CS.mode || CS.step === 'running') return;
     if (CS.step === 'result' && CS.jobId) {
-      if (!window.confirm('切换模式将返回准备步骤；当前结果仍保存在历史记录中，可从历史打开。')) return;
+      if (!window.confirm(L('切换模式将返回准备步骤；当前结果仍保存在历史记录中，可从历史打开。', 'Switching modes returns to the prepare step; the current result is still saved in History and can be opened from there.'))) return;
     }
     stopPolling();
     try { localStorage.setItem('cyrh.ckmode.v1', mode); localStorage.removeItem('cyrh.ckcur.v1'); } catch (e) {}
@@ -2197,18 +2197,18 @@
       CS.busy = false;
       return true;
     } catch (e) {
-      if (e.status === 404 || e.code === 'E_NOT_FOUND') toast('任务产物已不在，可能被清理。可重新体检一次。', true);
-      else toast('打开失败：' + errText(e) + '。请稍后重试。', true);
+      if (e.status === 404 || e.code === 'E_NOT_FOUND') toast(L('任务产物已不在，可能被清理。可重新体检一次。', 'The task outputs are gone (possibly cleaned up). Run the checkup again.'), true);
+      else toast(L('打开失败：' + errText(e) + '。请稍后重试。', 'Failed to open: ' + errText(e) + '. Try again later.'), true);
       CS.busy = false;
       return false;
     }
   }
   async function deleteHistory(id) {
     if (!id) return;
-    if (!window.confirm('删除这条体检记录及其产物文件？此操作不可恢复。')) return;
+    if (!window.confirm(L('删除这条体检记录及其产物文件？此操作不可恢复。', 'Delete this checkup record and its output files? This cannot be undone.'))) return;
     try {
       await capi('/api/checkup/history/delete', { method: 'POST', body: { id: id } });
-      toast('已删除。');
+      toast(L('已删除。', 'Deleted.'));
       if (CS.jobId === id) {
         CS.jobId = null; CS.result = null; CS.view = null; CS.files = []; CS.dirName = ''; CS.activeIssueId = null;
         CS.step = 'prepare'; CS.preview = null; CS.error = null; CS.aiNotice = null; CS.tokens = null; CS.tokensErr = null; CS.tokensLoading = false;
@@ -2217,7 +2217,7 @@
       }
       loadHistory(CS.history.page || 1);
       notifyHistoryChanged();
-    } catch (e) { toast('删除失败：' + errText(e) + '。请稍后重试。', true); }
+    } catch (e) { toast(L('删除失败：' + errText(e) + '。请稍后重试。', 'Delete failed: ' + errText(e) + '. Try again later.'), true); }
   }
 
   // ---------- 导出弹层 ----------
@@ -2361,7 +2361,7 @@
       case 'do-export': doExport(); break;
       case 'open-external': openExternal(actEl.dataset.target, actEl.dataset.file || null, actEl.dataset.id || null); break;
       case 'tab': setTab(actEl.dataset.tab); break;
-      case 'tab-spec': if (CS.mode === 'checkup' && hasSpecCompare()) setTab('spec'); else if (hasSpecCompare()) { CS.mode = 'checkup'; render(); setTab('spec'); } else toast('本次未上传规范，没有规范比对结果。', false); break;
+      case 'tab-spec': if (CS.mode === 'checkup' && hasSpecCompare()) setTab('spec'); else if (hasSpecCompare()) { CS.mode = 'checkup'; render(); setTab('spec'); } else toast(L('本次未上传规范，没有规范比对结果。', 'No spec was uploaded, so there are no spec comparison results.'), false); break;
       case 'toggle-group': CS.collapsedGroups[actEl.dataset.key] = !CS.collapsedGroups[actEl.dataset.key]; var gl = document.getElementById('ckList'); if (gl) gl.innerHTML = listHtml(); break;
       case 'filter-cat': var cat = actEl.dataset.cat || ''; CS.filters.category = CS.filters.category === cat ? '' : cat; var fc = document.getElementById('ckFilterCat'); if (fc) fc.value = CS.filters.category; refreshListRight(); break;
       case 'clear-filters':
@@ -2376,8 +2376,8 @@
         if (typeof window.openSystemSettings === 'function') { window.openSystemSettings(); break; }
         fetch('/api/open-system-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
           .then(function (r) { return r.json(); })
-          .then(function (j) { toast((j && j.ok === false) ? ((j.error || '打不开系统设置') + '，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」') : '已打开系统设置。', !!(j && j.ok === false)); })
-          .catch(function () { toast('打不开系统设置，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」', true); });
+          .then(function (j) { toast((j && j.ok === false) ? L((j.error || '打不开系统设置') + '，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」', 'Cannot open System Settings; open macOS “System Settings → Privacy & Security → Files and Folders” manually') : L('已打开系统设置。', 'System Settings opened.'), !!(j && j.ok === false)); })
+          .catch(function () { toast(L('打不开系统设置，请手动打开 macOS「系统设置 → 隐私与安全性 → 文件和文件夹」', 'Cannot open System Settings; open macOS “System Settings → Privacy & Security → Files and Folders” manually'), true); });
         break;
       case 'copy-tokens': copyTokens(); break;
     }
