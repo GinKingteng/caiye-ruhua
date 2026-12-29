@@ -1320,3 +1320,11 @@ body.m0-shotzoom-open{overflow:hidden}
 .m0-pane-right #m0ArtBar::-webkit-scrollbar{display:none}
 .m0-pane-right #m0ArtBar .m0-art{height:28px}
 .m0-arttag,.m0-pgtag{flex:none;font-size:11.5px;color:var(--muted);margin-right:2px;white-space:nowrap}
+
+
+/* 任务列表虚拟滚动：所有任务行统一 56px 两行高，副标题单行省略（时间完整），便于窗口化定位 */
+#taskList .m0-task{height:56px;overflow:hidden}
+#taskList .m0-task .sub{flex-wrap:nowrap;overflow:hidden;min-width:0}
+#taskList .m0-task .sub .tm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:0 1 auto}
+#taskList .m0-task .sub .tt-time{flex:none}
+#taskList .m0-vpad{width:100%;pointer-events:none}

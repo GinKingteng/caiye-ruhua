@@ -530,7 +530,7 @@ function renderTaskList() {
     list.innerHTML = `<div class="m0-empty">${S.tasksError ? '任务列表加载失败：' + esc(S.tasksError) : (S.tasks.length ? '没有匹配的任务' : '还没有任务：从右侧新建一个吧')}</div>`;
     return;
   }
-  list.innerHTML = items.map((t) => {
+  const rowHtml = (t) => {
     const on = t.id === curId; const ic = kindIcon(t);
     return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}">
       <span class="ic" aria-hidden="true">${ic}</span>
@@ -538,7 +538,18 @@ function renderTaskList() {
         <span class="sub"><span class="m0-badge k-${esc(primaryOfTask(t))}">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i>${taskSubPartsHtml(t)}</span></span>
       <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
     </div>`;
-  }).join('');
+  };
+
+  // 窗口化渲染：只渲染可见区 + 上下缓冲，任务再多也不卡；每行统一 56px + 2px 间距 = 58px 步长
+  const ROW_H = 58, OVER = 6;
+  const total = items.length;
+  const st0 = list.scrollTop || 0;
+  const vh = list.clientHeight || 600;
+  const start = Math.max(0, Math.floor(st0 / ROW_H) - OVER);
+  const end = Math.min(total, Math.ceil((st0 + vh) / ROW_H) + OVER);
+  const slice = items.slice(start, end);
+  list.innerHTML = `<div class="m0-vpad" style="height:${start * ROW_H}px"></div>` + slice.map(rowHtml).join('') + `<div class="m0-vpad" style="height:${(total - end) * ROW_H}px"></div>`;
+  try { list.scrollTop = st0; } catch (e) {}
   if (_fid) {
     const row = Array.from(list.querySelectorAll('.m0-task')).find((r) => r.dataset.id === _fid);
     if (row) { try { if (_fdel) { const d = row.querySelector('.m0-del'); (d || row).focus({ preventScroll: true }); } else row.focus({ preventScroll: true }); } catch (e) {} }
@@ -2374,6 +2385,8 @@ function bindResultDom() {
   E('m0ZoomOut').addEventListener('click', () => zoomStep(-0.1));
   E('m0ZoomVal').addEventListener('click', () => zoomStep(0));
   const _pgbar = E('m0PageBar'); if (_pgbar) _pgbar.addEventListener('click', (e) => { const b = e.target.closest('.m0-pgsc'); if (!b) return; const sc = E('m0PgScroll'); if (!sc) return; sc.scrollBy({ left: (b.dataset.dir === 'prev' ? -1 : 1) * Math.max(180, Math.round(sc.clientWidth * 0.7)), behavior: 'smooth' }); });
+  // 任务列表滚动时按窗口重绘（rAF 合并）
+  { const _tl = E('taskList'); if (_tl && !_tl.__virtBound) { _tl.__virtBound = 1; let _vraf = 0; _tl.addEventListener('scroll', () => { if (_vraf) return; _vraf = requestAnimationFrame(() => { _vraf = 0; try { renderTaskList(); } catch (e) {} }); }, { passive: true }); } }
   window.addEventListener('resize', () => { try { updatePageBarArrows(); } catch (e) {} });
   const _rzo = E('m0RZoomOut'); if (_rzo) _rzo.addEventListener('click', () => rzoomStep(-0.1));
   const _rzi = E('m0RZoomIn'); if (_rzi) _rzi.addEventListener('click', () => rzoomStep(0.1));
