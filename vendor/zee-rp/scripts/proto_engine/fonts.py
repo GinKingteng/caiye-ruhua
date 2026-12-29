@@ -70,9 +70,22 @@ GLYPH_SUGGESTIONS = {
     "\u2b50": "Use '★' or an icon component",
 }
 
-def load_font(size_px, weight=400):
-    size_px = max(8, int(round(size_px)))
+def load_font(size_px, weight=400, family=None, italic=False):
+    """加载绘制用字体。
+
+    family 为空时保持历史行为（PingFang.ttc 按字重选 face，失败则回退链）；
+    给了 family 时经 fontresolver 解析平台别名/系统字体索引，取不到再走原回退。
+    """
     w_int = int(weight or 400)
+    if family:
+        try:
+            from . import fontresolver
+            f = fontresolver.load_draw_font(size_px, w_int, family, bool(italic))
+            if f is not None:
+                return f
+        except Exception:
+            pass
+    size_px = max(8, int(round(size_px)))
     key = (size_px, w_int)
     if key in _FONT_CACHE:
         return _FONT_CACHE[key]
@@ -200,11 +213,83 @@ def _measure_line_with_fallbacks(ln, font_size, font_weight):
     return total_w, max_h or int(round(font_size)), (min_top if min_top is not None else 0)
 
 
-def measure_text(text_str, font_size=14, font_weight=400):
-    """使用真实 PingFang.ttc (+ 系统 fallback 字体链) 测量单行或多行文本像素宽高，附加防裁切安全余量。"""
+def font_line_height(font_size, font_weight=400, family=None, italic=False):
+    """字体的行盒高度 (ascent + descent)，供 layout 的 _font_line_h 使用。"""
+    try:
+        from . import fontresolver
+        asc, desc = fontresolver.line_metrics(font_size, family, font_weight, italic)
+        return max(1, int(round(asc + desc)))
+    except Exception:
+        try:
+            font = load_font(font_size, font_weight, family, italic)
+            ascent, descent = font.getmetrics()
+            return max(1, int(ascent + descent))
+        except Exception:
+            return max(18, int(round((font_size or 14) * 1.45)))
+
+
+def measure_line_ink(text_str, font_size=14, font_weight=400, font_family=None):
+    """单行墨迹尺寸 (width, height, top)：有 family 时走真字体字宽/字形盒，无 family 时保持旧 PingFang 行为。"""
+    if not font_family:
+        return _measure_line_with_fallbacks(text_str, font_size, font_weight)
+    try:
+        from . import fontresolver
+        m = fontresolver.measure_width(text_str, font_size, font_family, font_weight)
+        font, scale = fontresolver.load_face(font_size, font_weight, font_family)
+        if font is None:
+            return _measure_line_with_fallbacks(text_str, font_size, font_weight)
+        bb = font.getbbox(text_str)
+        return (
+            int(math.ceil(m["width"])),
+            max(1, int(round((bb[3] - bb[1]) / scale))),
+            int(round(bb[1] / scale)),
+        )
+    except Exception:
+        return _measure_line_with_fallbacks(text_str, font_size, font_weight)
+
+
+def measure_text(text_str, font_size=14, font_weight=400, font_family=None, letter_spacing=0.0):
+    """测量单行或多行文本像素宽高，附加防裁切安全余量（+8）。
+
+    无 font_family 时保持历史 PingFang + 系统 fallback 行为不变；
+    有 font_family 时走 fontresolver 的候选链真度量（平台别名/系统字体索引/字重/回退链），
+    letter_spacing 按 CSS 规则计入每个字符（含末字符）。
+    """
     s = str(text_str or "")
+    try:
+        lsp = float(letter_spacing or 0.0)
+    except (TypeError, ValueError):
+        lsp = 0.0
     if not s:
         return (8, max(16, int(round(font_size * 1.4))))
+    if font_family:
+        max_w = 0.0
+        try:
+            from . import fontresolver
+            for ln in s.split("\n"):
+                if not ln:
+                    if lsp:
+                        max_w = max(max_w, 0.0)
+                    continue
+                w = fontresolver.measure_width(ln, font_size, font_family, font_weight, lsp)["width"]
+                if w > max_w:
+                    max_w = w
+        except Exception:
+            max_w = 0.0
+            for ln in s.split("\n"):
+                if not ln:
+                    continue
+                try:
+                    w, _, _ = _measure_line_with_fallbacks(ln, font_size, font_weight)
+                except Exception:
+                    w = int(len(ln) * font_size * 0.85)
+                if lsp:
+                    w += max(0, len(ln)) * lsp
+                if w > max_w:
+                    max_w = w
+        line_h = max(int(round(font_size * 1.42)), int(round(font_size)) + 4)
+        total_h = line_h * max(1, len(s.split("\n")))
+        return (int(math.ceil(max_w)) + 8, int(total_h))
     lines = s.split("\n")
     max_w = 0
     for ln in lines:
@@ -214,6 +299,8 @@ def measure_text(text_str, font_size=14, font_weight=400):
             w, _, _ = _measure_line_with_fallbacks(ln, font_size, font_weight)
         except Exception:
             w = int(len(ln) * font_size * 0.85)
+        if lsp:
+            w = w + len(ln) * lsp
         if w > max_w:
             max_w = w
     line_h = max(int(round(font_size * 1.42)), font_size + 4)
@@ -264,13 +351,14 @@ def describe_unrenderable_glyphs(text_str, allow_fallback=False):
     return details
 
 
-def _tokenize_for_wrap(para):
+def _tokenize_for_wrap(para, word_break=None):
     """将段落切分为『英文/数字原子词 + 空白 + 单字 CJK』，并执行避头尾标点粘连 (Kinsoku Binding)。"""
     raw_tokens = []
     i = 0
     n = len(para)
+    break_all = str(word_break or "").lower() in ("break-all", "break_all")
     while i < n:
-        m = _LATIN_WORD_RE.match(para, i)
+        m = None if break_all else _LATIN_WORD_RE.match(para, i)
         if m:
             raw_tokens.append(m.group(0))
             i = m.end()
@@ -297,26 +385,28 @@ def _tokenize_for_wrap(para):
     return bound_tokens
 
 
-def _split_oversized_tokens(tokens, max_w, font_size=12, font_weight=400):
+def _split_oversized_tokens(tokens, max_w, font_size=12, font_weight=400, font_family=None, letter_spacing=0.0):
     """当单个词法 token 宽度超过整行 max_w 时，执行安全的避头尾字符级切分。"""
     norm = []
+    def _w(t):
+        return measure_text(t, font_size, font_weight, font_family=font_family, letter_spacing=letter_spacing)[0]
     for tok in tokens:
-        if not tok or tok.isspace() or measure_text(tok, font_size, font_weight)[0] <= max_w:
+        if not tok or tok.isspace() or _w(tok) <= max_w:
             norm.append(tok)
             continue
         if (
             len(tok) >= 2
             and tok[-1] in KINSOKU_HEAD
-            and measure_text(tok[:-1], font_size, font_weight)[0] <= max_w
-            and measure_text(tok, font_size, font_weight)[0] <= max_w + 10
+            and _w(tok[:-1]) <= max_w
+            and _w(tok) <= max_w + 10
         ):
             norm.append(tok)
             continue
         cur = tok
-        while cur and measure_text(cur, font_size, font_weight)[0] > max_w and len(cur) > 1:
+        while cur and _w(cur) > max_w and len(cur) > 1:
             split_pos = 1
             for k in range(1, len(cur) + 1):
-                if measure_text(cur[:k], font_size, font_weight)[0] <= max_w:
+                if _w(cur[:k]) <= max_w:
                     split_pos = k
                 else:
                     break
@@ -331,17 +421,19 @@ def _split_oversized_tokens(tokens, max_w, font_size=12, font_weight=400):
     return norm
 
 
-def wrap_text_greedy(text_str, max_w, font_size=12, font_weight=400):
+def wrap_text_greedy(text_str, max_w, font_size=12, font_weight=400, font_family=None, letter_spacing=0.0, word_break=None):
     """基线贪心断行算法（供与 Knuth-Plass 动态规划最优断行做量化对比）。"""
     raw = str(text_str or "")
     if not raw:
         return [""]
     out_lines = []
+    def _w(t):
+        return measure_text(t, font_size, font_weight, font_family=font_family, letter_spacing=letter_spacing)[0]
     for para in raw.split("\n"):
         if not para:
             out_lines.append("")
             continue
-        tokens = _split_oversized_tokens(_tokenize_for_wrap(para), max_w, font_size, font_weight)
+        tokens = _split_oversized_tokens(_tokenize_for_wrap(para, word_break), max_w, font_size, font_weight, font_family, letter_spacing)
         cur = ""
         for tok in tokens:
             if not cur and tok.isspace():
@@ -349,12 +441,12 @@ def wrap_text_greedy(text_str, max_w, font_size=12, font_weight=400):
             trial = cur + tok
             if (
                 not cur
-                or measure_text(trial, font_size, font_weight)[0] <= max_w
+                or _w(trial) <= max_w
                 or (
                     len(tok) >= 2
                     and tok[-1] in KINSOKU_HEAD
-                    and measure_text(trial[:-1], font_size, font_weight)[0] <= max_w
-                    and measure_text(trial, font_size, font_weight)[0] <= max_w + 10
+                    and _w(trial[:-1]) <= max_w
+                    and _w(trial) <= max_w + 10
                 )
             ):
                 cur = trial
@@ -373,29 +465,33 @@ def wrap_text_greedy(text_str, max_w, font_size=12, font_weight=400):
     return out_lines or [""]
 
 
-def wrap_text(text_str, max_w, font_size=12, font_weight=400, mode="knuth-plass"):
+def wrap_text(text_str, max_w, font_size=12, font_weight=400, mode="knuth-plass", font_family=None, letter_spacing=0.0, word_break=None):
     """按真实 PingFang.ttc 字宽执行 Knuth-Plass 动态规划全局最优断行 (O(m^2) 最小平方参差度 + 孤行消除 + CJK 避头尾)。"""
     raw = str(text_str or "")
     if mode == "greedy":
-        return wrap_text_greedy(raw, max_w, font_size=font_size, font_weight=font_weight)
+        return wrap_text_greedy(raw, max_w, font_size=font_size, font_weight=font_weight, font_family=font_family, letter_spacing=letter_spacing, word_break=word_break)
     if not raw:
         return [""]
-    return list(_wrap_shaped_text(raw, max(24, int(round(max_w))), font_size, font_weight))
+    return list(_wrap_shaped_text(raw, max(24, int(round(max_w))), font_size, font_weight, font_family or "", float(letter_spacing or 0.0), word_break or ""))
 
 
 @lru_cache(maxsize=2048)
-def _wrap_shaped_text(raw, max_w, font_size, font_weight):
+def _wrap_shaped_text(raw, max_w, font_size, font_weight, font_family="", letter_spacing=0.0, word_break=""):
     # Measure, layout and visual audit request the same line breaks. Keep one
     # immutable exact result within the compiler, including punctuation rules.
     out_lines = []
+    def _m(t):
+        return measure_text(t, font_size, font_weight, font_family=font_family or None, letter_spacing=letter_spacing)[0]
+    def _tok(tokens, mw, fsz, fwt):
+        return _split_oversized_tokens(tokens, mw, fsz, fwt, font_family or None, letter_spacing)
     for para in raw.split("\n"):
         if not para or not para.strip():
             out_lines.append("")
             continue
-        if measure_text(para.strip(), font_size, font_weight)[0] <= max_w:
+        if _m(para.strip()) <= max_w:
             out_lines.append(para.strip())
             continue
-        tokens = _split_oversized_tokens(_tokenize_for_wrap(para), max_w, font_size, font_weight)
+        tokens = _tok(_tokenize_for_wrap(para, word_break), max_w, font_size, font_weight)
         m = len(tokens)
         if m == 0:
             out_lines.append("")
@@ -412,7 +508,7 @@ def _wrap_shaped_text(raw, max_w, font_size, font_weight):
             # improve the optimum. Prefer one line on a zero-cost tie.
             tail = "".join(tokens[i:]).rstrip()
             if len(tail) > 2:
-                tail_w = measure_text(tail, font_size, font_weight)[0]
+                tail_w = _m(tail)
                 if max_w * 0.16 <= tail_w <= max_w:
                     choice[i] = (m, tail)
                     continue
@@ -424,13 +520,13 @@ def _wrap_shaped_text(raw, max_w, font_size, font_weight):
                 if tokens[j].isspace():
                     continue
                 cand = acc.rstrip()
-                cand_w = measure_text(cand, font_size, font_weight)[0]
+                cand_w = _m(cand)
                 fits_strict = cand_w <= max_w
                 fits_hanging = (
                     not fits_strict
                     and len(tokens[j]) >= 2
                     and tokens[j][-1] in KINSOKU_HEAD
-                    and measure_text(cand[:-1], font_size, font_weight)[0] <= max_w
+                    and _m(cand[:-1]) <= max_w
                     and cand_w <= max_w + 10
                 )
                 if j > i and not fits_strict and not fits_hanging:

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>文本基础能力夹具</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #ffffff; color: #111111; }
+  .page { position: relative; width: 1180px; height: 1740px; padding: 24px; background: #ffffff; }
+  .el { position: absolute; left: 24px; margin: 0; padding: 0; white-space: nowrap; font-size: 14px; }
+  .f-arial { font-family: Arial, sans-serif; }
+  .f-georgia { font-family: Georgia, serif; }
+  .f-courier { font-family: "Courier New", monospace; }
+  .f-menlo { font-family: Menlo, monospace; }
+  .f-times { font-family: "Times New Roman", serif; }
+  .f-apple { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .f-system { font-family: system-ui, sans-serif; }
+  .f-uimono { font-family: ui-monospace, Menlo, monospace; }
+  .f-inter { font-family: Inter, sans-serif; }
+  .f-pingfang { font-family: "PingFang SC", sans-serif; }
+</style>
+</head>
+<body>
+<div class="page" id="tb-page">
+
+  <!-- 1) 字体族（9 个显式声明 + Inter 缺字体回退） -->
+  <div class="el f-arial"    id="tb-arial"    style="top:24px;">Arial 字体示例 Text 0123</div>
+  <div class="el f-georgia"   id="tb-georgia"   style="top:64px;">Georgia 字体示例 Text 0123</div>
+  <div class="el f-courier"  id="tb-courier"  style="top:104px;">Courier New const x = "a|b|c";</div>
+  <div class="el f-menlo"    id="tb-menlo"    style="top:144px;">Menlo const x = "a|b|c";</div>
+  <div class="el f-times"    id="tb-times"    style="top:184px;">Times New Roman 字体示例</div>
+  <div class="el f-apple"    id="tb-apple"    style="top:224px;">-apple-system 字体示例 Text</div>
+  <div class="el f-system"   id="tb-system"   style="top:264px;">system-ui 字体示例 Text</div>
+  <div class="el f-uimono"   id="tb-uimono"   style="top:304px;">ui-monospace const x = 1;</div>
+  <div class="el f-inter"    id="tb-inter"    style="top:344px;">Inter 未安装时回退 Text</div>
+  <div class="el f-pingfang" id="tb-pingfang" style="top:384px;">PingFang SC 苹方字体示例</div>
+
+  <!-- 2) 半像素字号 -->
+  <div class="el f-arial" id="tb-half-11" style="font-size:11.5px; top: 430px;">半像素字号 11.5px Text</div>
+  <div class="el f-arial" id="tb-half-12" style="font-size:12.5px; top: 470px;">半像素字号 12.5px Text</div>
+  <div class="el f-arial" id="tb-half-13" style="font-size:13.5px; top: 510px;">半像素字号 13.5px Text</div>
+
+  <!-- 3) 字重 -->
+  <div class="el f-arial" id="tb-weight-300" style="font-weight:300; top: 560px; font-size:16px;">细体 Light 300 Text</div>
+  <div class="el f-arial" id="tb-weight-500" style="font-weight:500; top: 600px; font-size:16px;">中等 Medium 500 Text</div>
+  <div class="el f-arial" id="tb-weight-600" style="font-weight:600; top: 640px; font-size:16px;">半粗 Semibold 600 Text</div>
+  <div class="el f-arial" id="tb-weight-700" style="font-weight:700; top: 680px; font-size:16px;">加粗 Bold 700 Text</div>
+
+  <!-- 4) 字距 -->
+  <div class="el f-arial"   id="tb-ls"     style="top: 730px; letter-spacing: 1.5px; font-size: 14px;">Spaced Text 字距 1.5px</div>
+  <div class="el f-courier" id="tb-ls-neg" style="top: 770px; letter-spacing: -0.5px; font-size: 14px;">Negative tracking -0.5px</div>
+
+  <!-- 5) 行高（多行段落：CSS line-height 22.4px = 14 × 1.6） -->
+  <div class="el f-arial" id="tb-lh" style="top: 810px; width: 240px; font-size: 14px; line-height: 22.4px; white-space: normal;">行高二十二点四像素的多行文本用于验证行距写入，包含足够多的中文字符使其自然换行。</div>
+
+  <!-- 6) 下划线 / 删除线 / 斜体 -->
+  <div class="el f-arial"  id="tb-underline" style="top: 910px; font-size:14px; text-decoration: underline;">Underlined 带下划线文本</div>
+  <div class="el f-arial"  id="tb-strike"    style="top: 950px; font-size:14px; text-decoration: line-through;">Strikethrough 带删除线文本</div>
+  <div class="el f-georgia" id="tb-italic"   style="top: 990px; font-size:14px; font-style: italic;">Italic 斜体文本</div>
+  <div class="el f-georgia" id="tb-italic-underline" style="top: 1030px; font-size:14px; font-style: italic; text-decoration: underline line-through;">Italic Underline Strike 三合一</div>
+
+  <!-- 7) white-space / text-overflow / line-clamp / word-break / text-transform / text-shadow -->
+  <div class="el f-arial" id="tb-nowrap" style="top: 1080px; width: 170px; font-size:14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">This is a very long nowrap text that should be clipped by ellipsis</div>
+  <div class="el f-arial" id="tb-clamp" style="top: 1120px; width: 200px; font-size:14px; line-height: 20px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal;">这是一段限制显示两行的文本，用来验证行数限制属性会被采集并透传，超过两行的内容应当被截断并显示省略号，这一段文字肯定超过两行。</div>
+  <div class="el f-courier" id="tb-prewrap" style="top: 1200px; font-size:13px; line-height:18px; white-space: pre-wrap;">pre-wrap 行一
+    pre-wrap   行二（保留空格）</div>
+  <div class="el f-arial" id="tb-breakall" style="top: 1260px; width: 120px; font-size:14px; word-break: break-all; white-space: normal;">ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789</div>
+  <div class="el f-arial" id="tb-upper" style="top: 1340px; font-size:14px; text-transform: uppercase;">hello text transform 小写转大写</div>
+  <div class="el f-arial" id="tb-shadow" style="top: 1380px; font-size:14px; text-shadow: 1px 2px 3px rgba(0,0,0,0.35);">Text Shadow 文字阴影</div>
+
+  <!-- 8) 垂直对齐 / 水平对齐 -->
+  <div class="el f-arial" id="tb-valign" style="top: 1420px; height: 40px; line-height: 40px; vertical-align: middle; font-size:14px; border: 1px dashed #cccccc; width: 220px;">vertical-align middle</div>
+  <div class="el f-arial" id="tb-center" style="top: 1480px; width: 240px; text-align: center; font-size:14px;">居中文字 Center</div>
+  <div class="el f-arial" id="tb-right" style="top: 1520px; width: 240px; text-align: right; font-size:14px;">右对齐 Right</div>
+
+  <!-- 9) 带内边距的盒子文字（验证 textPadding DOA 11-14） -->
+  <div class="el f-arial" id="tb-padding" style="top: 1560px; width: 300px; height: 48px; padding: 10px 14px 8px 16px; border: 1px solid #999999; background: #f5f5f5; font-size:14px; line-height:20px; white-space: normal;">TextBox Padding 内边距</div>
+  <div class="el f-arial" id="tb-padding-center" style="top: 1640px; width: 300px; height: 48px; padding: 10px 14px 8px 16px; border: 1px solid #999999; background: #f5f5f5; font-size:14px; line-height:20px; white-space: normal; text-align:center;">Centered Padding 内边距</div>
+
+</div>
+</body>
+</html>

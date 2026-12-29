@@ -565,7 +565,11 @@ GEOMETRY = {"x", "y", "w", "h", "flex", "colSpan", "rowSpan", "right", "bottom",
             "after", "afterGap", "alignX", "pin", "pinGap"}
 STYLE_EXTRAS = {"rotation", "opacity", "strokeWidth", "borderSides", "borderTop", "borderBottom", "borderLeft", "borderRight",
                 "backdropBlur", "shadow", "gradient", "aurora", "noise", "innerGlow"}
-TEXT = {"text", "fontFamily", "fontSize", "size", "fontWeight", "weight", "color", "align", "letterSpacing", "italic", "underline", "strikethrough", "spans"}
+TEXT = {"text", "fontFamily", "fontSize", "size", "fontWeight", "weight", "color", "align", "letterSpacing", "italic", "underline", "strikethrough", "spans",
+        # 文字样式升级（P0-2）：垂直对齐、空白处理、省略号、强制断词、大小写变换、文字阴影、
+        # 以及逐边文本内边距。均为可选字段，缺省行为与旧版一致。
+        "verticalAlign", "whiteSpace", "textOverflow", "wordBreak", "textTransform", "textShadow",
+        "textPaddingLeft", "textPaddingRight", "textPaddingTop", "textPaddingBottom"}
 BOX = {"layout", "padding", "gap", "align", "justify", "wrap", "equalHeight", "columns",
        "columnGap", "rowGap", "children", "fill", "stroke", "radius", "paths"} | STYLE_EXTRAS
 NODE_PROPS = {

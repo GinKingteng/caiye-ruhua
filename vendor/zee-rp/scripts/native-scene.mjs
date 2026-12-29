@@ -115,7 +115,18 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
       put(8, paint(strokeColor));
       put(15, f64(item.strokes?.length ? item.strokeThickness : 0));
       put(10, int(item.textAlignment ?? 0));
-      for (const key of [11, 12, 13, 14]) put(key, f64(0));
+      // DOA 11..14 = 文本内边距 left/top/right/bottom（默认样式里是 2；Axure 打开后的编辑态也读这组键）。
+      // item.textPadding 接受 [l,t,r,b] 或 {left,top,right,bottom}；缺省仍写 0（与旧行为一致）。
+      const tp = item.textPadding;
+      const padVal = (k, i) => {
+        if (Array.isArray(tp)) return Number(tp[i]) || 0;
+        if (tp && typeof tp === 'object') return Number(tp[k]) || 0;
+        return 0;
+      };
+      put(11, f64(padVal('left', 0)));
+      put(12, f64(padVal('top', 1)));
+      put(13, f64(padVal('right', 2)));
+      put(14, f64(padVal('bottom', 3)));
       if (item.strokes?.length) put(80, int(item.borderSides ?? 15));
       const paras = item.text?.paragraphs ?? [], p = paras[0], inlines = paras.flatMap(pr => pr.inlines ?? []), run = inlines[0];
       if (run) {
@@ -171,15 +182,19 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
         if (runs.at(-1)?.key === key) runs.at(-1).text += text;
         else runs.push({ key, text, attrs });
       }
-      return map({ HorizontalAlignment: int(p.horizontalAlignment), LineSpacing: f64(p.lineSpacing ?? 0),
+      const paragraph = { HorizontalAlignment: int(p.horizontalAlignment), LineSpacing: f64(p.lineSpacing ?? 0),
         ListInfo: map({ IndentLevel: int(0), ListType: int(0) }),
         Inlines: list(runs.map(({ text, attrs: r }) => map({
           Type: str('Axure:AttributedString:AxRun'), Text: str(text), Family: str(r.family), Size: f64(r.size * 0.75),
           Weight: int(r.weight), Style: int(r.style ?? 0), Stretch: int(r.stretch ?? 5),
           Underline: bool(r.underline ?? false), Color: int(color(r.textColor)), Baseline: int(0),
           CharacterSpacing: f64(r.characterSpacing ?? 0), Strikethrough: bool(r.strikethrough ?? false),
-        }))),
-      });
+        }))) };
+      // AxWordWrapping：0 Wrap / 1 NoWrap（white-space:nowrap|pre）；AxStringTrimming：3 EllipsisCharacter
+      // （text-overflow:ellipsis）。不请求时不写，保持旧版缺省（Wrap / None）。
+      if (p.wrapping !== undefined && p.wrapping !== null) paragraph.Wrapping = int(p.wrapping);
+      if (p.trimming !== undefined && p.trimming !== null) paragraph.Trimming = int(p.trimming);
+      return map(paragraph);
     });
     return map({ '*type': str('rich-text-block'),
       'attributed-string': map({ Version: map({ Major: int(9), Minor: int(0), Build: int(1), Revision: int(0) }), Paragraphs: list(paragraphs) }),
@@ -242,7 +257,7 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
       if (item.type !== 0 || (item.corners ?? []).some(n => n !== item.corners[0])) fail('only rectangular shapes with uniform radius are supported');
       const allowGradient = Boolean(item.gradient);
       if (item.backgroundFills?.length > 1 || item.strokes?.length > 1 || (item.backgroundFills ?? []).some(p => (!allowGradient && ![1, 3].includes(p.type)) || p.enabled === false)) fail('unsupported fill');
-      if ((item.strokes ?? []).some(s => s.fill?.type !== 1) || item.textPadding?.length) fail('unsupported stroke or padding');
+      if ((item.strokes ?? []).some(s => s.fill?.type !== 1)) fail('unsupported stroke or padding');
     }
     const kind = group ? 'Layer' : item.backgroundFills?.[0]?.type === 3 ? 'ImageBox' : 'VectorShape';
     const id = newId(), styleId = newId();
