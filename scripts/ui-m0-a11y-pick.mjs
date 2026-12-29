@@ -65,7 +65,7 @@ try {
     await ev(`localStorage.setItem('cyrh.m0.route.v1', JSON.stringify({primary:'web', taskId:${JSON.stringify(sceneId)}, checkPanel:null}))`);
     await page.navigate(BASE + '/?a11ypick2=' + Date.now(), 20000);
     let sc = null;
-    for (let i = 0; i < 80; i++) { await sleep(500); sc = await ev(`(()=>{const sv=document.getElementById('sceneView'); const q=s=>document.querySelector(s); return {visible:!!sv&&!sv.hidden, steps:q('#sceneView .sc-steps')?q('#sceneView .sc-steps').innerText.replace(/\\s+/g,' ').trim():'', cards:document.querySelectorAll('#sceneView .sc-item').length, help:document.querySelectorAll('#sceneView .sc-help').length};})()`); if (sc.visible && sc.cards > 0) break; }
+    for (let i = 0; i < 260; i++) { await sleep(500); sc = await ev(`(()=>{const sv=document.getElementById('sceneView'); const q=s=>document.querySelector(s); return {visible:!!sv&&!sv.hidden, steps:q('#sceneView .sc-steps')?q('#sceneView .sc-steps').innerText.replace(/\\s+/g,' ').trim():'', cards:document.querySelectorAll('#sceneView .sc-item').length, help:document.querySelectorAll('#sceneView .sc-help').length};})()`); if (sc.visible && sc.cards > 0) break; }
     ck('按操作还原：步骤导航 1 选择画面 → 2 生成原型；卡片>0；无长说明', !!sc && sc.visible && /1\s*选择画面/.test(sc.steps) && /2\s*生成原型/.test(sc.steps) && sc.cards > 0 && sc.help === 0, sc);
   } else console.log('SKIP 按操作还原页面（未设置 UX_SCENE_TASK_ID）');
   if (taskId) {

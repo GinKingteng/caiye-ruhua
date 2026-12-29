@@ -63,7 +63,8 @@ test('api/import-html 成功后上报 run_tool + save_result', { timeout: 90000 
   } finally {
     child.kill('SIGTERM');
     await new Promise((r) => { srv.close(r); });
-    fs.rmSync(iso, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 150));
+    fs.rmSync(iso, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
