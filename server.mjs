@@ -5204,7 +5204,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, killed: 0, deferred: true });
     }
     if (req.method === 'POST' && path === '/api/import-html') {
-      const body = await readBody(req);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (e) {
+        if (e && (e instanceof SyntaxError || e.name === 'SyntaxError')) {
+          return send(res, 400, { ok: false, code: 'E_BAD_JSON', error: '请求体不是合法 JSON', hint: '请检查 Content-Type 与 JSON 语法。' });
+        }
+        if (e && e.status === 413) {
+          return send(res, 413, { ok: false, code: 'E_PAYLOAD_TOO_LARGE', error: '请求体过大（上限 8 MB）', hint: '请把网页内容控制在 8 MB 以内。' });
+        }
+        throw e;
+      }
       const internalTask = body.internalTask === true;
       const pushHistoryMaybe = (rec) => { if (!internalTask) pushHistory(rec); };
       let html = '';

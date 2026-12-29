@@ -440,7 +440,7 @@ function buildResultDom() {
   const host = E('wsResult');
   host.innerHTML = `<div id="m0Res" class="m0-res" data-view="cmp">
     <div class="m0-res-head">
-      <div class="m0-res-title"><h1 id="m0ResName">—</h1><span class="m0-badge brand" id="m0ResKind">HTML 转原型</span><span class="m0-badge warn" id="m0ResLegacy" hidden>旧版任务 · 只读兼容</span><span class="m0-badge" id="m0ResVer" hidden></span></div>
+      <div class="m0-res-title"><h1 id="m0ResName" data-no-i18n>—</h1><span class="m0-badge brand" id="m0ResKind">HTML 转原型</span><span class="m0-badge warn" id="m0ResLegacy" hidden>旧版任务 · 只读兼容</span><span class="m0-badge" id="m0ResVer" hidden></span></div>
       <div class="m0-vt" id="m0Vt" role="tablist" aria-label="结果视图">
         <button type="button" data-v="cmp" role="tab" class="on" aria-selected="true">对照</button>
         <button type="button" data-v="web" role="tab" aria-selected="false">网页</button>
@@ -515,9 +515,9 @@ function renderTaskList() {
   }
   list.innerHTML = items.map((t) => {
     const on = t.id === curId; const ic = kindIcon(t);
-    return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}" title="${esc(t.name || '')}">
+    return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}">
       <span class="ic" aria-hidden="true">${ic}</span>
-      <span class="tt"><span class="nm">${esc(t.name || '未命名任务')}</span>
+      <span class="tt"><span class="nm" data-no-i18n title="${esc(t.name || '')}">${esc(t.name || '未命名任务')}</span>
         <span class="sub"><span class="m0-badge">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i><span>${esc(taskSubText(t))}</span></span></span>
       <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
     </div>`;
