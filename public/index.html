@@ -891,10 +891,6 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
       <!-- 完成 -->
       <div id="aiPanel" class="wsp" hidden>
   <div class="ai-box">
-    <div class="ai-hd">
-      <h2>说清楚要什么页面，AI 帮你画出来</h2>
-      <p>写清页面叫什么、有哪些区块；可先出网页，也可一步出原型。</p>
-    </div>
     <textarea id="ta" placeholder="例如：做一个项目列表页，顶部标题栏带「新建项目」按钮，下面三个筛选标签，再下面一张表格，八行数据"></textarea>
     <div id="designRow" class="drow" hidden>
       <b>设计设定</b>
@@ -920,8 +916,6 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
       <button id="btnDesign" class="ghost" title="先整理需求要拆成哪些页面、用什么风格，你确认后再生成">设计设定</button>
       <button id="btnAiGo" class="prim">生成</button>
     </div>
-    <div class="p-hint">「先看网页版」满意后再转 Axure；「直接出原型」一步完成，网页可回看。</div>
-    <div class="p-hint" id="aiLimit">复杂页面会自动分页、分块生成。<span id="aiLimitNum">长表格按数据带入，不占模型输出。</span></div>
     <div id="aiNote" hidden></div>
   </div>
 </div>

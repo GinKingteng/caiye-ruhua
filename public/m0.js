@@ -387,11 +387,13 @@ function buildFileDom() {
       <div class="m0-dz-note" id="m0ModeNote"></div>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
-    <div id="m0Opts" class="m0-opts"></div>
-    <div class="m0-goRow" id="m0GoRow">
-      <button type="button" class="m0-btn pri" id="m0Go">开始转换</button>
-      <button type="button" class="m0-btn ghost" id="m0GoCancel" hidden>取消</button>
-      <span class="m0-goHint" id="m0GoHint"></span>
+    <div class="m0-actionbar">
+      <div id="m0Opts" class="m0-opts"></div>
+      <div class="m0-goRow" id="m0GoRow">
+        <button type="button" class="m0-btn pri" id="m0Go">开始转换</button>
+        <button type="button" class="m0-btn ghost" id="m0GoCancel" hidden>取消</button>
+        <span class="m0-goHint" id="m0GoHint"></span>
+      </div>
     </div>
     <div id="m0Run" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0SceneWrap" class="m0-scene" hidden>
@@ -422,12 +424,14 @@ function buildAiDom() {
 }
 function buildCheckDom() {
   const host = E('wsCheck');
-  host.innerHTML = `<div class="m0-check-bar">
-      <div class="m0-seg2" id="m0CheckSeg" role="tablist" aria-label="设计检查">
-        <button type="button" data-panel="checkup" role="tab" class="on" aria-selected="true">原型体检</button>
-        <button type="button" data-panel="spec" role="tab" aria-selected="false">提炼设计规范</button>
+  host.innerHTML = `<div class="m0-check-top">
+      <div class="m0-page-hd"><h1>设计检查</h1><p>检查原型的还原度与可改性问题，或从规范文档提炼可复用规范。</p></div>
+      <div class="m0-check-bar">
+        <div class="m0-seg2" id="m0CheckSeg" role="tablist" aria-label="设计检查">
+          <button type="button" data-panel="checkup" role="tab" class="on" aria-selected="true">原型体检</button>
+          <button type="button" data-panel="spec" role="tab" aria-selected="false">提炼设计规范</button>
+        </div>
       </div>
-      <span class="m0-sp"></span><span class="m0-note">检查原型的还原度与可改性问题，或从规范文档提炼可复用规范。</span>
     </div>
     <div id="m0CheckSlot" class="m0-check-slot"></div>`;
   E('m0CheckSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-panel]'); if (b) switchCheckPanel(b.dataset.panel); });
@@ -1098,7 +1102,7 @@ async function enterAiFresh() {
 }
 function renderAiHint() {
   const go = E('btnAiGo'); if (go) { go.disabled = false; go.title = configuredModels().length ? '' : '还没有配置模型：点击会引导去设置'; }
-  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有配置可用的模型：生成前需要先在「设置 → 模型」里添加并启用一个模型（也可以先用「按页面还原」，它不需要模型）。'; }
+  const note = E('aiNote'); if (note && !configuredModels().length) { note.hidden = false; note.innerHTML = '还没有可用模型：先在「设置 → 模型」里添加一个，或改用不需要模型的「按页面还原」。'; }
 }
 function renderAiRun(state, msg) {
   const el = E('m0AiRun'); if (!el) return;
