@@ -10,17 +10,20 @@
     const o = Object.assign({ method: 'GET' }, opt || {});
     o.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Caiye-Token': TOKEN }, o.headers || {});
     let res;
-    try { res = await fetch(path, o); } catch (e) { return { ok: false, error: '连不上本地服务，请确认应用还在运行。' }; }
+    try { res = await fetch(path, o); } catch (e) { return { ok: false, error: L('连不上本地服务，请确认应用还在运行。', 'Cannot reach the local service; make sure the app is still running.') }; }
     let j = null;
     try { j = await res.json(); } catch (e) { j = null; }
-    if (!j || typeof j !== 'object') return { ok: false, error: '本地服务返回异常（HTTP ' + res.status + '）' };
-    if (!res.ok && !j.error) j.error = '请求失败（HTTP ' + res.status + '）';
+    if (!j || typeof j !== 'object') return { ok: false, error: L('本地服务返回异常（HTTP ' + res.status + '）', 'The local service returned an unexpected response (HTTP ' + res.status + ')') };
+    if (!res.ok && !j.error) j.error = L('请求失败（HTTP ' + res.status + '）', 'Request failed (HTTP ' + res.status + ')');
     return j;
   }
   const post = (path, data) => api(path, { method: 'POST', body: JSON.stringify(data || {}) });
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const isEnUi = () => ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US';
+  const L = (zh, en) => isEnUi() ? en : zh;
+  const locLabel = (s) => { const v = String(s == null ? '' : s); if (!isEnUi()) return v; return v.replace(/^悬停 · /, 'Hover · ').replace(/^聚焦 · /, 'Focus · ').replace(/^输入后 · /, 'After input · '); };
   const fmtSize = n => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-  const fmtSec = sec => sec < 60 ? Math.round(sec) + ' 秒' : Math.floor(sec / 60) + ' 分 ' + Math.round(sec % 60) + ' 秒';
+  const fmtSec = sec => isEnUi() ? (sec < 60 ? Math.round(sec) + ' s' : Math.floor(sec / 60) + ' m ' + Math.round(sec % 60) + ' s') : (sec < 60 ? Math.round(sec) + ' 秒' : Math.floor(sec / 60) + ' 分 ' + Math.round(sec % 60) + ' 秒');
   const fileToBase64 = file => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => { const s = String(fr.result || ''); const i = s.indexOf(','); res(i >= 0 ? s.slice(i + 1) : ''); }; fr.onerror = () => rej(new Error('读取文件失败')); fr.readAsDataURL(file); });
   const hashStr = s => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
   const M0 = () => window.__M0__ || null;
@@ -275,20 +278,20 @@
       st.lightboxId = id; st.lightboxPrevFocus = document.activeElement; st.lbView = 'after'; st.renaming = false;
       const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
       const t = r('lbTitle'), inp = r('lbName');
-      t.textContent = displayLabelOf(s, id); t.hidden = false;
+      t.textContent = locLabel(displayLabelOf(s, id)); t.hidden = false;
       if (inp) { inp.hidden = true; inp.value = ''; }
       const ren = r('lbRename'); if (ren) ren.hidden = !(id !== '__initial__' && id !== '__base__');
       let lbSubText;
       if (s.kind === 'hover') {
-        lbSubText = '悬停「' + (steps[0] || '') + '」后出现的画面';
+        lbSubText = L('悬停「' + (steps[0] || '') + '」后出现的画面', 'View shown after hovering “' + (steps[0] || '') + '”');
       } else if (s.kind === 'input') {
         lbSubText = s.trigger === 'focus'
-          ? '聚焦「' + (steps[0] || '') + '」后出现的画面'
-          : '在「' + (steps[0] || '') + '」输入' + (s.exampleText ? '「' + s.exampleText + '」' : '') + '后出现的画面';
+          ? L('聚焦「' + (steps[0] || '') + '」后出现的画面', 'View shown after focusing “' + (steps[0] || '') + '”')
+          : L('在「' + (steps[0] || '') + '」输入' + (s.exampleText ? '「' + s.exampleText + '」' : '') + '后出现的画面', 'View shown after typing' + (s.exampleText ? ' “' + s.exampleText + '”' : '') + ' into “' + (steps[0] || '') + '”');
       } else {
         lbSubText = steps.length > 1
-          ? '前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1]
-          : (steps.length === 1 ? '点击「' + steps[0] + '」后的画面' : '当前初始画面');
+          ? L('前置操作：先点 ' + steps.slice(0, -1).join(' → ') + '，再点 ' + steps[steps.length - 1], 'Prerequisite actions: click ' + steps.slice(0, -1).join(' → ') + ', then click ' + steps[steps.length - 1])
+          : (steps.length === 1 ? L('点击「' + steps[0] + '」后的画面', 'View shown after clicking “' + steps[0] + '”') : L('当前初始画面', 'Current initial view'));
       }
       r('lbSub').textContent = lbSubText;
       r('lightbox').hidden = false;
@@ -336,7 +339,7 @@
         if (name !== orig) st.customLabels.set(id, name); else st.customLabels.delete(id);
       }
       if (inp) { inp.hidden = true; inp.value = ''; }
-      if (t) { t.hidden = false; if (id && s) t.textContent = displayLabelOf(s, id); }
+      if (t) { t.hidden = false; if (id && s) t.textContent = locLabel(displayLabelOf(s, id)); }
       if (ren) ren.hidden = !(id && id !== '__initial__' && id !== '__base__');
       saveScenePrefs();
       if (st.info) renderGroups();
@@ -417,8 +420,8 @@
           const path = steps.length > 1 ? steps.slice(0, -1).join(' → ') : '页面顶层';
           if (!map.has(path)) map.set(path, {
             groupId: 'path-' + map.size, kind: 'path',
-            label: path === '页面顶层' ? '直接点（页面顶层）' : '先点「' + path + '」',
-            desc: path === '页面顶层' ? '不需要前置操作、直接在页面上点的画面' : '进入这条路径后能选的后续画面',
+            label: path === '页面顶层' ? L('直接点（页面顶层）', 'Direct clicks (page top level)') : L('先点「' + path + '」', 'After clicking “' + path + '” first'),
+            desc: path === '页面顶层' ? L('不需要前置操作、直接在页面上点的画面', 'Views shown by direct clicks with no prerequisite action') : L('进入这条路径后能选的后续画面', 'Follow-up views available after entering this path'),
             states: [],
           });
           map.get(path).states.push(s);
@@ -465,20 +468,20 @@
         const kind = esc(String(g.kind || ''));
         const collapseAllowed = !st.search.trim() && !st.onlySelected;
         const collapsed = collapseAllowed && st.collapsed.has(gidRaw);
-        h += `<div class="sc-group" data-kind="${kind}" data-gid="${gid}"><span class="sc-gtitle"${g.desc ? ` title="${esc(g.desc)}"` : ''}><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span></span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="全选 ${esc(g.label || g.kind)}">全选</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="不选 ${esc(g.label || g.kind)}">不选</button>${collapseAllowed ? `<button type="button" class="sc-gfold" data-gfold="${gid}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开这一类' : '收起这一类'}">${collapsed ? '展开' : '收起'}</button>` : ''}<span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
+        h += `<div class="sc-group" data-kind="${kind}" data-gid="${gid}"><span class="sc-gtitle"${g.desc ? ` title="${esc(g.desc)}"` : ''}><span class="sc-badge ${g.kind === 'tab' ? 'tab' : 'act'}">${esc(g.label || g.kind)}</span></span><span class="sc-gtools"><button type="button" class="sc-gbulk" data-gact="all" data-gid="${gid}" aria-label="${esc(L('全选 ' + (g.label || g.kind), 'Select all in ' + (g.label || g.kind)))}">${esc(L('全选', 'All'))}</button><button type="button" class="sc-gbulk" data-gact="none" data-gid="${gid}" aria-label="${esc(L('不选 ' + (g.label || g.kind), 'Deselect all in ' + (g.label || g.kind)))}">${esc(L('不选', 'None'))}</button>${collapseAllowed ? `<button type="button" class="sc-gfold" data-gfold="${gid}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? esc(L('展开这一类', 'Expand this group')) : esc(L('收起这一类', 'Collapse this group'))}">${collapsed ? esc(L('展开', 'Expand')) : esc(L('收起', 'Collapse'))}</button>` : ''}<span class="sc-gcnt" data-gcnt="${gid}">${sel}/${total}</span></span></div>`;
         if (collapsed) continue;
         h += '<div class="sc-cards">';
         for (const s of (g.states || [])) {
           const on = st.selected.has(s.stateId);
           const steps = (s.steps || []).map(x => x && x.label).filter(Boolean);
           const parts = [];
-          if (s.kind === 'hover') parts.push('悬停后出现的画面');
-          else if (s.kind === 'input') parts.push(s.trigger === 'focus' ? '聚焦后出现的画面' : ('示例输入：' + (s.exampleText || 'test')));
-          if (steps.length > 1) parts.push('先 ' + steps.slice(0, -1).join(' → '));
-          const shownLabel = displayLabelOf(s, s.stateId);
+          if (s.kind === 'hover') parts.push(L('悬停后出现的画面', 'View shown after hover'));
+          else if (s.kind === 'input') parts.push(s.trigger === 'focus' ? L('聚焦后出现的画面', 'View shown after focus') : L('示例输入：' + (s.exampleText || 'test'), 'Example input: ' + (s.exampleText || 'test')));
+          if (steps.length > 1) parts.push(L('先 ' + steps.slice(0, -1).join(' → '), 'First ' + steps.slice(0, -1).join(' → ')));
+          const shownLabel = locLabel(displayLabelOf(s, s.stateId));
           if (s.context && !shownLabel.includes(s.context)) parts.push(s.context);
           const subTxt = parts.join(' · ');
-          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''} aria-label="选择 ${esc(shownLabel)}"><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span><span class="sc-itxt"><span class="sc-ilabel">${esc(shownLabel)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${subTxt ? `<span class="sc-why"${s.steps && s.steps.length > 1 ? ` title="${esc(steps.join(' → '))}"` : ''}>${esc(subTxt)}</span>` : ''}</span></label>`;
+          h += `<label class="sc-item"><input type="checkbox" data-sid="${esc(s.stateId)}" ${on ? 'checked' : ''} aria-label="${esc(L('选择 ' + shownLabel, 'Select ' + shownLabel))}"><span class="sc-thumb" data-thumb="${esc(s.stateId)}" role="button" tabindex="0" title="点击放大查看操作后的画面" aria-label="放大查看画面预览"><span class="sc-thumb-msg">预览生成中</span></span><span class="sc-itxt"><span class="sc-ilabel">${esc(shownLabel)}${s.defaultSelected ? ' <span class="sc-badge tab">推荐</span>' : ''}</span>${subTxt ? `<span class="sc-why"${s.steps && s.steps.length > 1 ? ` title="${esc(steps.join(' → '))}"` : ''}>${esc(subTxt)}</span>` : ''}</span></label>`;
         }
         h += '</div>';
       }
@@ -498,7 +501,7 @@
         const el = host.querySelector('[data-gcnt="' + cssId(g.groupId) + '"]');
         if (el) el.textContent = (g.states || []).filter(s => st.selected.has(s.stateId)).length + '/' + (g.states || []).length;
       }
-      r('selCount').textContent = '已选 ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' 个画面';
+      r('selCount').textContent = L('已选 ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' 个画面', 'Selected ' + st.selected.size + ' / ' + (info.candidateCount || 0) + ' views');
       renderStep3();
     }
     function renderStep3() {
@@ -517,27 +520,30 @@
       let ptxt = '生成 Axure 原型', pinfo = '还没有勾选画面', pdesc = '先在上面勾选至少 1 个想保留的画面；也可以点「按类别选代表（推荐）」。';
       if (initialFallback) {
         ptxt = n > 0 ? '生成初始画面 Axure 原型' : '生成 Axure 原型';
-        pinfo = n > 0 ? '仅保留初始画面 → 1 页原型' : '还没有勾选初始画面';
+        pinfo = n > 0 ? L('仅保留初始画面 → 1 页原型', 'Initial view only → 1-page prototype') : '还没有勾选初始画面';
         pdesc = n > 0 ? '这个网页没有发现可点选的内部画面；将直接把当前初始画面生成一份可编辑的 Axure 原型，不需要选择多页跳转或平铺方式。' : '请勾选上面的「初始页面（当前画面）」，即可生成初始画面原型。';
       } else if (n > 0 && cols.length === 0) {
         ptxt = '至少选择一种生成方式'; pinfo = '还没有勾选生成方式';
         pdesc = '在上面勾选「多页跳转」或「平铺一页」，也可以两个都选，一次生成两份可切换的 Axure 原型。';
       } else if (n > 0 && wantColl && wantFlat) {
         ptxt = '生成 2 份 Axure 原型';
-        pinfo = `已选 ${n} 个画面 → 多页跳转（${volCount > 1 ? '分 ' + volCount + ' 份 .rp，' : ''}共 ${collPages} 页） + 平铺一页（1 页，含初始页面共 ${n + 1} 个画面）`;
+        pinfo = L(`已选 ${n} 个画面 → 多页跳转（${volCount > 1 ? '分 ' + volCount + ' 份 .rp，' : ''}共 ${collPages} 页） + 平铺一页（1 页，含初始页面共 ${n + 1} 个画面）`,
+          `Selected ${n} views → Multi-page navigation (${volCount > 1 ? volCount + ' .rp files, ' : ''}${collPages} pages total) + Single flat page (1 page, ${n + 1} views incl. initial page)`);
         pdesc = '两份都会生成：多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页。生成后在结果里切换预览，用 Axure 打开跟随当前选中的那份。';
       } else if (n > 0 && wantColl) {
         ptxt = '生成多页跳转 Axure 原型';
-        pinfo = `已选 ${n} 个画面 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${collPages} 页）`;
-        pdesc = volCount > 1 ? `每个画面一页，每 ${max} 个画面自动分一卷，每卷都有第一页，可单独打开。` : '每个勾选的画面变成 Axure 里的一页，页内的按钮和链接可跳到对应画面页；点「生成 Axure 原型」后只在本机生成。';
+        pinfo = L(`已选 ${n} 个画面 → ${volCount > 1 ? '分 ' + volCount + ' 份 .rp' : '1 份 .rp'}（共 ${collPages} 页）`,
+          `Selected ${n} views → ${volCount > 1 ? volCount + ' .rp files' : '1 .rp file'} (${collPages} pages total)`);
+        pdesc = volCount > 1 ? L(`每个画面一页，每 ${max} 个画面自动分一卷，每卷都有第一页，可单独打开。`, `One page per view; every ${max} views form a volume, each with its own first page and openable separately.`) : '每个勾选的画面变成 Axure 里的一页，页内的按钮和链接可跳到对应画面页；点「生成 Axure 原型」后只在本机生成。';
       } else if (n > 0 && wantFlat) {
         ptxt = '生成平铺一页 Axure 原型';
-        pinfo = `已选 ${n} 个画面 → 1 页平铺（含初始页面共 ${n + 1} 个画面）`;
+        pinfo = L(`已选 ${n} 个画面 → 1 页平铺（含初始页面共 ${n + 1} 个画面）`, `Selected ${n} views → 1 flat page (${n + 1} views incl. initial page)`);
         pdesc = '把初始页面和所选的每个画面按网格平铺在同一个 Axure 页面里，不分卷；适合一次看全所有状态。';
       }
       if (n > 0 && !initialFallback) {
         const estSec = Math.max(8, Math.round(n * 2.4 + (wantColl ? volCount * 8 : 0) + (wantFlat ? 8 : 0)));
-        pdesc += ' 预计约 ' + (estSec < 60 ? estSec + ' 秒' : Math.ceil(estSec / 60) + ' 分钟') + '（粗略估计，仅供参考）。';
+        pdesc += L(' 预计约 ' + (estSec < 60 ? estSec + ' 秒' : Math.ceil(estSec / 60) + ' 分钟') + '（粗略估计，仅供参考）。',
+          ' Estimated about ' + (estSec < 60 ? estSec + ' s' : Math.ceil(estSec / 60) + ' min') + ' (rough estimate only).');
       }
       if (pt) pt.textContent = ptxt;
       r('planInfo').textContent = pinfo;
@@ -575,10 +581,10 @@
           if (cur.status === 'running') frac = Math.min(0.985, (done.length + cp * 0.92) / Math.max(1, g.partCount));
         }
         r('bar').style.width = Math.max(2, Math.round(frac * 100)) + '%';
-        r('elapsed').textContent = '已用 ' + fmtSec((Date.now() - g.t0) / 1000);
+        r('elapsed').textContent = L('已用 ' + fmtSec((Date.now() - g.t0) / 1000), 'Elapsed ' + fmtSec((Date.now() - g.t0) / 1000));
         const curPart = cur && cur.snapshot && cur.snapshot.part ? cur.snapshot.part : (done.length + (runAny ? 1 : 0) || 1);
         if (runAny) {
-          r('state').textContent = cur && cur.status === 'running' ? `正在生成第 ${curPart}/${g.partCount} 份` : `排队中（第 ${curPart}/${g.partCount} 份）`;
+          r('state').textContent = cur && cur.status === 'running' ? L(`正在生成第 ${curPart}/${g.partCount} 份`, `Generating ${curPart}/${g.partCount}`) : L(`排队中（第 ${curPart}/${g.partCount} 份）`, `Queued (${curPart}/${g.partCount})`);
           r('detail').textContent = cur && cur.progress && cur.progress.label ? (cur.progress.label + (cur.progress.detail ? ' · ' + cur.progress.detail : '')) : '后台正在准备';
         } else if (arts.length >= g.partCount && arts.every(a => ['done', 'failed', 'canceled', 'interrupted'].includes(a.status))) {
           // 终端状态在 finish 里统一渲染
@@ -596,9 +602,10 @@
       const gen = st.gen;
       st.gen = null; st.busy = ''; refreshM0(); st.lastArts = arts;
       r('bar').style.width = '100%';
-      r('elapsed').textContent = gen ? '已用 ' + fmtSec((Date.now() - gen.t0) / 1000) : '';
+      r('elapsed').textContent = gen ? L('已用 ' + fmtSec((Date.now() - gen.t0) / 1000), 'Elapsed ' + fmtSec((Date.now() - gen.t0) / 1000)) : '';
       r('state').textContent = bad.length ? (done.length ? '部分完成' : '生成失败') : '完成';
-      r('detail').textContent = `已生成 ${done.length}/${arts.length} 份原型（共 ${done.reduce((n, a) => n + (Number(a.pageCount) || 0), 0)} 页）`;
+      const _pages = done.reduce((n, a) => n + (Number(a.pageCount) || 0), 0);
+      r('detail').textContent = L('已生成 ' + done.length + '/' + arts.length + ' 份原型（共 ' + _pages + ' 页）', 'Generated ' + done.length + '/' + arts.length + ' outputs (' + _pages + ' pages total)');
       renderOutputs(done, arts, bad);
       renderStep3();
       try { if (M0() && M0().refreshTasks) M0().refreshTasks(); } catch (e) {}
@@ -617,22 +624,22 @@
         const idx = pg >= 1 ? `<img data-prev="${esc(a.id)}" src="/api/artifacts/${encodeURIComponent(a.id)}/preview?page=1" alt="第 1 页预览" loading="lazy">` : '';
         const pageOpts = [];
         for (let pi = 1; pi <= pg; pi++) {
-          const plabel = pi === 1 ? '初始页面' : (labels[pi - 2] || ('画面 ' + (pi - 1)));
-          pageOpts.push(`<option value="${pi}">第 ${pi} 页 · ${esc(plabel)}</option>`);
+          const plabel = pi === 1 ? L('初始页面', 'Initial page') : (labels[pi - 2] || L('画面 ' + (pi - 1), 'View ' + (pi - 1)));
+          pageOpts.push(`<option value="${pi}">${esc(L('第 ' + pi + ' 页 · ' + plabel, 'Page ' + pi + ' · ' + plabel))}</option>`);
         }
         const pager = pg > 1 ? `<select class="sc-pagesel" data-pagefor="${esc(a.id)}" aria-label="选择要预览的页">${pageOpts.join('')}</select>` : '';
         const fails = (a.snapshot && Array.isArray(a.snapshot.failedStates)) ? a.snapshot.failedStates : [];
-        const failTxt = fails.length ? `<div class="sc-ofail">有 ${fails.length} 个画面未能采集，已跳过：${esc(fails.map((f) => '「' + (f.label || f.stateId) + '」' + (f.error ? '（' + f.error + '）' : '')).join('；'))}</div>` : '';
-        const partTxt = (a.snapshot && a.snapshot.parts > 1) ? ` · 第 ${a.snapshot.part}/${a.snapshot.parts} 卷` : '';
+        const failTxt = fails.length ? `<div class="sc-ofail">${esc(L('有 ' + fails.length + ' 个画面未能采集，已跳过：' + fails.map((f) => '「' + (f.label || f.stateId) + '」' + (f.error ? '（' + f.error + '）' : '')).join('；'), 'Failed to capture ' + fails.length + ' views; skipped: ' + fails.map((f) => '“' + (f.label || f.stateId) + '”' + (f.error ? ' (' + f.error + ')' : '')).join('; ')))}</div>` : '';
+        const partTxt = (a.snapshot && a.snapshot.parts > 1) ? L(' · 第 ' + a.snapshot.part + '/' + a.snapshot.parts + ' 卷', ' · Volume ' + a.snapshot.part + '/' + a.snapshot.parts) : '';
         const metaTxt = isFlat
-          ? `平铺 1 页 · 含 ${1 + (Number(a.snapshot.stateCount) || labels.length)} 个画面 · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x`
-          : `${pg} 页${partTxt} · ${fmtSize(a.bytes || 0)} · Axure ${a.rpVersionUsed || 11}.x`;
-        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">含画面：初始页面、${esc(labels.join('、'))}</div>` : ''}${pager}${failTxt}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
+          ? L('平铺 1 页 · 含 ' + (1 + (Number(a.snapshot.stateCount) || labels.length)) + ' 个画面 · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x', '1 flat page · ' + (1 + (Number(a.snapshot.stateCount) || labels.length)) + ' views · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x')
+          : L(pg + ' 页' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x', pg + ' pages' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x');
+        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">${esc(L('含画面：初始页面、' + labels.join('、'), 'Views included: initial page, ' + labels.join(', ')))}</div>` : ''}${pager}${failTxt}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
       }
       box.innerHTML = h;
       sec.hidden = !(done.length || bad.length);
       const totalPages = done.reduce((n, a) => n + (Number(a.pageCount) || 0), 0);
-      r('resMeta').textContent = done.length ? `${done.length} 份 · 共 ${totalPages} 页` : '';
+      r('resMeta').textContent = done.length ? L(done.length + ' 份 · 共 ' + totalPages + ' 页', done.length + (done.length === 1 ? ' output' : ' outputs') + ' · ' + totalPages + (totalPages === 1 ? ' page' : ' pages') + ' total') : '';
     }
 
     async function scanFile(file) {
@@ -670,7 +677,7 @@
           if (kept.length) { st.selected = new Set(kept); st.restored = true; }
         }
         for (const [id, name] of Object.entries(prefs.labels)) if (validIds.has(id)) st.customLabels.set(id, name);
-        r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有可切换的画面' : `${g.candidateCount || 0} 个画面 · ${(g.groups || []).length} 类`;
+        r('scanline').hidden = true; r('fmeta').textContent = g.initialOnlyFallback ? '没有可切换的画面' : L((g.candidateCount || 0) + ' 个画面 · ' + ((g.groups || []).length) + ' 类', (g.candidateCount || 0) + ' views · ' + ((g.groups || []).length) + ' groups');
         st.busy = ''; refreshM0();
         showSection('step2', true); showSection('step3', true); showSection('foot', true);
         renderGroups();
@@ -678,7 +685,7 @@
       } catch (e) {
         if (seq !== st.seq) return;
         st.busy = ''; refreshM0(); r('scanline').hidden = true; r('fmeta').textContent = '读取失败';
-        setBanner('读取网页失败：' + ((e && e.message) || String(e)) + '。请确认文件是完整的本地 .html（单个不超过 8 MB）。', 'bad');
+        setBanner(L('读取网页失败：' + ((e && e.message) || String(e)) + '。请确认文件是完整的本地 .html（单个不超过 8 MB）。', 'Failed to read the webpage: ' + ((e && e.message) || String(e)) + '. Make sure the file is a complete local .html (single file ≤ 8 MB).'), 'bad');
       }
     }
 
@@ -721,7 +728,7 @@
         st.busy = ''; refreshM0();
         if (sl) sl.hidden = true;
         if (fm) fm.textContent = '恢复失败';
-        setBanner('恢复这条任务的画面失败：' + ((e && e.message) || String(e)) + '。可以重新拖入原 HTML 再读取一次。', 'bad');
+        setBanner(L('恢复这条任务的画面失败：' + ((e && e.message) || String(e)) + '。可以重新拖入原 HTML 再读取一次。', 'Failed to restore the views for this task: ' + ((e && e.message) || String(e)) + '. Drag the original HTML in again to re-read it.'), 'bad');
       }
     }
 
@@ -748,14 +755,15 @@
       st.busy = 'generating'; refreshM0(); stopPoll();
       st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: layouts.length, totalPages: 0, t0: Date.now() };
       showSection('result', false); r('outputs').innerHTML = ''; showSection('step4', true);
-      r('bar').style.width = '10%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = `已选 ${ids.length} 个画面 · 生成方式：${layouts.map(x => x === 'flat' ? '平铺一页' : '多页跳转').join(' + ')}`;
+      r('bar').style.width = '10%'; r('elapsed').textContent = '已用 0 秒'; r('state').textContent = '正在提交生成任务…'; r('detail').textContent = L(`已选 ${ids.length} 个画面 · 生成方式：${layouts.map(x => x === 'flat' ? '平铺一页' : '多页跳转').join(' + ')}`,
+        `Selected ${ids.length} views · Methods: ${layouts.map(x => x === 'flat' ? 'Single flat page' : 'Multi-page navigation').join(' + ')}`);
       renderStep3();
       try {
         const arts = []; let firstErr = '';
         for (let i = 0; i < layouts.length; i++) {
           const layout = layouts[i];
           r('bar').style.width = (10 + Math.round((i / layouts.length) * 30)) + '%';
-          r('detail').textContent = `已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`;
+          r('detail').textContent = L(`已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`, `Selected ${ids.length} views · Submitting ${layout === 'flat' ? 'single flat page' : 'multi-page navigation'}…`);
           const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout, ...(Object.keys(labelOverrides).length ? { stateLabels: labelOverrides } : {}) } });
           if (!st.gen) return;
           if (!res.ok) { firstErr = (res.error && (res.error.message || res.error)) || '提交生成失败'; continue; }
@@ -770,16 +778,16 @@
           const tid = st.taskId;
           st.lastArts = arts.slice(); st.gen = null; st.busy = '';
           showSection('step4', false); renderStep3(); refreshM0();
-          if (firstErr) { try { if (typeof M0().toast === 'function') M0().toast('部分生成方式提交失败：' + firstErr, 5000); } catch (e) {} }
+          if (firstErr) { try { if (typeof M0().toast === 'function') M0().toast(L('部分生成方式提交失败：' + firstErr, 'Some generation methods failed to submit: ' + firstErr), 5000); } catch (e) {} }
           try { await M0().sceneHandoff(tid, arts); }
-          catch (e) { setBanner('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次「生成 Axure 原型」。', 'bad'); }
+          catch (e) { setBanner(L('打开生成结果失败：' + ((e && e.message) || String(e)) + '，可再点一次「生成 Axure 原型」。', 'Failed to open the generated result: ' + ((e && e.message) || String(e)) + '. Click “Generate Axure prototype” again.'), 'bad'); }
           return;
         }
         await pollOnce();
         if (st.gen) startPoll();
       } catch (e) {
         if (!st.gen) return;
-        st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '生成失败'; r('detail').textContent = (e && e.message) || String(e); setBanner('生成失败：' + ((e && e.message) || String(e)) + '，可以再点一次「生成 Axure 原型」重试。', 'bad'); renderStep3();
+        st.gen = null; st.busy = ''; refreshM0(); r('state').textContent = '生成失败'; r('detail').textContent = (e && e.message) || String(e); setBanner(L('生成失败：' + ((e && e.message) || String(e)) + '，可以再点一次「生成 Axure 原型」重试。', 'Generation failed: ' + ((e && e.message) || String(e)) + '. Click “Generate Axure prototype” again to retry.'), 'bad'); renderStep3();
       }
     }
 
@@ -865,7 +873,7 @@
       try {
         const res = await post('/api/artifacts/' + encodeURIComponent(id) + (isOpen ? '/open-axure' : '/reveal'), {});
         if (!res.ok) setBanner((res.error && (res.error.message || res.error)) || (isOpen ? '没能用 Axure 打开' : '没能在文件夹中显示'), 'bad'); else setBanner('');
-      } catch (err) { setBanner('操作失败：' + ((err && err.message) || String(err)), 'bad'); }
+      } catch (err) { setBanner(L('操作失败：' + ((err && err.message) || String(err)), 'Operation failed: ' + ((err && err.message) || String(err))), 'bad'); }
       finally { b.disabled = false; }
     });
     r('outputs').addEventListener('change', (e) => {
@@ -875,7 +883,7 @@
       const img = id ? r('outputs').querySelector('img[data-prev="' + cssId(id) + '"]') : null;
       if (img) {
         img.src = '/api/artifacts/' + encodeURIComponent(id) + '/preview?page=' + encodeURIComponent(sel.value || '1');
-        img.alt = '第 ' + (sel.value || '1') + ' 页预览';
+        img.alt = L('第 ' + (sel.value || '1') + ' 页预览', 'Page ' + (sel.value || '1') + ' preview');
       }
     });
 

@@ -40,6 +40,8 @@ try {
     const out = [];
     const vis = (el) => { if (!el) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const klass = (el) => {
+      if (el.closest('.sc-ilabel,.sc-why,.sc-oscenes,.sc-fileinfo')) return 'content'; // 卡片标签/副行/文件名：含来源页面名（内容）
+      if (el.closest('#sceneView [data-sid],#sceneView .sc-gbulk,#sceneView .sc-thumb')) return 'content'; // 复选框/缩略图 aria 里带来源画面名（内容）
       if (el.closest('#sceneView')) return 'scene';
       if (el.closest('[data-no-i18n]')) return 'content';
       if (el.closest('.ck-issue-title,.ck-issue-meta,.ck-detail,.ck-d-desc,.ck-quote,.ck-suggest,.ck-kv2,.ck-ev,.ck-detail .v,.m0-pg,#m0ResName,.m0-art,.m0-pg,[id="m0PageBar"]')) return 'content';
@@ -93,6 +95,13 @@ try {
   const taskName = await ev(`(()=>{const el=document.querySelector('#taskList .task[data-id] .t-t span[data-no-i18n]')||document.querySelector('#taskList .nm'); return el?el.textContent.trim():''; })()`);
   report.userContentKept = /中文任务样本/.test(taskName);
   console.log('# 用户内容保留（中文任务名）:', report.userContentKept ? 'PASS' : 'FAIL', JSON.stringify(taskName));
+  // 悬停/聚焦/输入候选（D 线）：用 focus-input.html 重扫，覆盖分组说明、默认不勾选说明条、卡片副行与标签
+  const fi2 = path.join(DIR, 'tests/fixtures/focus-input.html');
+  if (fs.existsSync(fi2)) {
+    await ev(`(()=>{ const html=${JSON.stringify(fs.readFileSync(fi2, 'utf8'))}; const inp=document.getElementById('m0FileIn'); if(!inp) return; const dt=new DataTransfer(); dt.items.add(new File([html],'focus-input.html',{type:'text/html'})); inp.files=dt.files; inp.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    for (let i = 0; i < 300; i++) { if (await ev(`document.querySelectorAll('#sceneView .sc-item').length > 0 && /focus-input/.test((document.querySelector('#sceneView [data-r="fname"]')||{}).textContent||'')`)) break; await sleep(400); }
+    await sleep(400); await snap('scene-hover-input');
+  }
   // 设计检查：准备（含 drop 提示）→ 选文件 → 预览 → 结果
   await ev(`document.querySelector('#m0Nav button[data-primary="check"]').click()`); await sleep(1000); await snap('checkup-prepare');
   const pageHtml = fs.readFileSync(path.join(DIR, 'checkup/tests/fixtures/checkup/page.html'), 'utf8');
@@ -112,7 +121,7 @@ try {
   for (let i = 0; i < 400; i++) { if (await ev(`(()=>{const a=Array.from(document.querySelectorAll('#m0ArtBar .m0-art')); return a.length>0 && a.every(b=>b.querySelector('.m0-st.done')||b.querySelector('.m0-st.failed'));})()`)) break; await sleep(700); }
   await snap('result-default');
   // 动态句词典校验（toast/confirm/进度 的运行时拼接）
-  const samples = ['连接中断，正在重试（1/2）','已等待 12 秒','正在按 Axure 9 重新生成，大约 30 秒…','元件数量偏多（900 个），Axure 里打开会比较慢。','没覆盖到的需求（3 条）','已停下（收掉 2 个进程）','前面还有 2 个任务，马上开始','已切换到第 2 版','已搬运 3 项','模型：默认','第 1 / 4 步','01 初始页面'];
+  const samples = ['连接中断，正在重试（1/2）','已等待 12 秒','没覆盖到的需求（3 条）','已停下（收掉 2 个进程）','已切换到第 2 版','有 2 份多页原型没有生成成功。 可点右上角「重选画面」少选几个再试。','每个任务最多记住 6 个产物的查看位置，已淘汰最早的 1 个','模型：默认','第 1 / 4 步','01 初始页面','文件数量超过上限（最多 500 个）','文件夹总大小超过 40 MB 上限'];
   const tRes = await ev(`(()=>{const arr=${JSON.stringify(samples)}; return arr.map(s=>[s, window.t(s)]);})()`);
   report.dynamic = tRes.map(([zh, en]) => ({ zh, en, pureEn: !HAS.test(en) && /[A-Za-z]/.test(en) || en === zh }));
   console.log('# 动态句：', report.dynamic.filter(x => x.zh !== x.en && x.pureEn && !HAS.test(x.en)).length + '/' + report.dynamic.length, '已英文化（未被词典覆盖的见 json）');

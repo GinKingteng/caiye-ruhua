@@ -28,6 +28,9 @@ const {
 } = await loadLib('reset-policy');
 
 const TOKEN = (typeof window.__CAIYE_TOKEN === 'string' && window.__CAIYE_TOKEN) || '';
+const isEnUi = () => ((window.__i18n && window.__i18n.lang) || document.documentElement.getAttribute('lang') || 'zh-CN') === 'en-US';
+const L = (zh, en) => isEnUi() ? en : zh;
+const T = (x) => (window.t && typeof window.t === 'function') ? window.t(x) : x;
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 // 文件夹整包上传的默认上限（与后端 lib/folder-site.mjs 的 FOLDER_LIMITS_DEFAULTS 一致；后端可以用环境变量覆盖）
 const FOLDER_LIMITS = { maxFiles: 500, maxFileBytes: 8 * 1024 * 1024, maxTotalBytes: 40 * 1024 * 1024, maxDepth: 12 };
@@ -98,7 +101,10 @@ function pickFolderEntry(htmls) {
 }
 function folderSkipText(skipped) {
   const map = { hidden: '隐藏/系统文件', unsupported: '不支持的文件类型', empty: '空文件', tooDeep: '目录层级过深的文件', badPath: '路径不安全的文件' };
-  return Object.keys(map).filter((k) => skipped && skipped[k]).map((k) => `${map[k]} ${skipped[k]} 个`).join('、');
+  const enmap = { hidden: 'Hidden/system files', unsupported: 'Unsupported file types', empty: 'Empty files', tooDeep: 'Files nested too deeply', badPath: 'Unsafe file paths' };
+  const keys = Object.keys(map).filter((k) => skipped && skipped[k]);
+  if (isEnUi()) return keys.map((k) => `${enmap[k]}: ${skipped[k]}`).join(', ');
+  return keys.map((k) => `${map[k]} ${skipped[k]} 个`).join('、');
 }
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -275,7 +281,7 @@ function taskSubText(t) {
   const st = t.status || ''; const map = { running: '进行中', queued: '排队中', failed: '失败', canceled: '已取消', interrupted: '已中断', draft: '草稿', pending: '等待中' };
   const parts = [];
   if (st && st !== 'done' && map[st]) parts.push(map[st]);
-  const n = taskArtCount(t); if (n) parts.push(n + ' 个产物');
+  const n = taskArtCount(t); if (n) parts.push(L(n + ' 个产物', n + (n === 1 ? ' output' : ' outputs')));
   if (t.legacy) parts.push('旧版只读');
   const d = t.updatedAt || t.createdAt || t.time; if (d) { const s = fmtTime(d); if (s) parts.push(s); }
   return parts.join(' · ') || '已完成';
@@ -633,8 +639,8 @@ async function deleteTask(id) {
   const t = S.tasks.find((x) => x.id === id);
   const isLegacy = !!(t && t.legacy && t.legacy.isLegacy);
   const ask = isLegacy
-    ? `删除旧版任务「${(t && t.name) || id}」？\n只删除这条历史记录，磁盘上的原文件与产物不受影响。`
-    : `删除任务「${(t && t.name) || id}」？\n只删除任务记录与产物，本机原网页文件不受影响。`;
+    ? L(`删除旧版任务「${(t && t.name) || id}」？\n只删除这条历史记录，磁盘上的原文件与产物不受影响。`, `Delete legacy task “${(t && t.name) || id}”?\nOnly this history record is removed; the original files and outputs on disk are unaffected.`)
+    : L(`删除任务「${(t && t.name) || id}」？\n只删除任务记录与产物，本机原网页文件不受影响。`, `Delete task “${(t && t.name) || id}”?\nOnly the task record and outputs are removed; the local source webpage files are unaffected.`);
   if (!window.confirm(ask)) return;
   try {
     if (isLegacy) {
@@ -928,7 +934,7 @@ function renderFileChip() {
   }
   c.hidden = false;
   if (S.file.folder) {
-    c.innerHTML = `<span aria-hidden="true">▤</span><span class="nm" title="${esc(S.file.name)}">${esc(S.file.name)}</span><span class="sz">${S.file.fileCount} 个文件 · ${fmtBytes(S.file.size)}</span><span class="m0-sp"></span><button type="button" class="x" id="m0FileX" title="移除文件夹" aria-label="移除文件夹">✕</button>`;
+    c.innerHTML = `<span aria-hidden="true">▤</span><span class="nm" title="${esc(S.file.name)}">${esc(S.file.name)}</span><span class="sz">${esc(L(S.file.fileCount + ' 个文件 · ' + fmtBytes(S.file.size), S.file.fileCount + (S.file.fileCount === 1 ? ' file' : ' files') + ' · ' + fmtBytes(S.file.size)))}</span><span class="m0-sp"></span><button type="button" class="x" id="m0FileX" title="移除文件夹" aria-label="移除文件夹">✕</button>`;
     E('m0FileX').onclick = () => { if (S.running) { toast('转换进行中，不能移除文件夹'); return; } S.file = null; renderFilePage(); };
     renderFolderEntry();
     return;
@@ -972,11 +978,11 @@ function renderRunHint() {
   if (S.running) t = S.running.method === 'ai' ? 'AI 增强中：先生成本地基线，再分析、改写、转换并校验；右侧工作区会同步显示进度。' : '正在还原页面，完成后会自动打开结果。';
   else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
   else if (S.file && S.file.folder) {
-    const nm = S.file.name; const meta = `${S.file.fileCount} 个文件，${fmtBytes(S.file.size)}`;
-    if (m === 'ai' && !configuredModels().length) t = `已选好文件夹「${nm}」，但还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再开始 AI 增强。`;
-    else if (m === 'ai') t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始 AI 增强」，会先在本机生成基线。`;
-    else if (m === 'snapshot') t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按操作还原」，会先上传再扫描可保留的画面。`;
-    else t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按页面还原」。文件只上传到本机任务目录，不会改动原文件夹。`;
+    const nm = S.file.name; const meta = L(`${S.file.fileCount} 个文件，${fmtBytes(S.file.size)}`, `${S.file.fileCount} ${S.file.fileCount === 1 ? 'file' : 'files'}, ${fmtBytes(S.file.size)}`);
+    if (m === 'ai' && !configuredModels().length) t = L(`已选好文件夹「${nm}」，但还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再开始 AI 增强。`, `Folder “${nm}” is selected, but no model is configured yet: add and enable one in “Settings → Model”, then start AI enhancement.`);
+    else if (m === 'ai') t = L(`已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始 AI 增强」，会先在本机生成基线。`, `Folder “${nm}” (${meta}) is selected: confirm the entry page and click “Start AI enhancement”; a local baseline is generated first.`);
+    else if (m === 'snapshot') t = L(`已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按操作还原」，会先上传再扫描可保留的画面。`, `Folder “${nm}” (${meta}) is selected: confirm the entry page and click “Start Interaction restore”; it uploads first, then scans the views you can keep.`);
+    else t = L(`已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按页面还原」。文件只上传到本机任务目录，不会改动原文件夹。`, `Folder “${nm}” (${meta}) is selected: confirm the entry page and click “Start Page restore”. Files are uploaded only to the local task folder; the original folder is not modified.`);
   }
   else if (m === 'ai' && !configuredModels().length) t = '还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再选 HTML 文件开始 AI 增强。';
   else if (m === 'ai') t = S.file ? '右边显示的是 AI 增强进度与结果；可随时切换 Axure 版本重转，AI 候选不通过门禁会自动回退基线。' : '先选一个 HTML 文件；选好后自动进入左右对照：左边看原网页，右边看 AI 增强过程与结果。';
@@ -1000,9 +1006,9 @@ function renderRunPanel() {
     h = `<div class="m0-note ok">✓ 转换完成，已生成 ${run.doneCount || 1} 个产物。</div>`;
   } else if (run.phase === 'uploading' && run.upload) {
     const u = run.upload;
-    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>正在上传文件夹「${esc(run.name || '')}」</b><span class="m0-run-t" id="m0RunClock">${u.done || 0} / ${u.total || 0}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button></div>
+    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>${esc(L('正在上传文件夹「' + (run.name || '') + '」', 'Uploading folder “' + (run.name || '') + '”'))}</b><span class="m0-run-t" id="m0RunClock">${u.done || 0} / ${u.total || 0}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button></div>
       <div class="m0-bar ind"><i></i></div>
-      <div class="m0-note">${esc(u.label || '正在准备上传…')} · 只上传到本机任务目录，不会改动原文件夹；可随时取消。</div>`;
+      <div class="m0-note">${esc(L((u.label || '正在准备上传…') + ' · 只上传到本机任务目录，不会改动原文件夹；可随时取消。', (T(u.label) || 'Preparing upload…') + ' · Uploads go only to the local task folder; the original folder is not modified; you can cancel at any time.'))}</div>`;
   } else {
     const arts = run.detail ? (run.detail.artifacts || []).filter((a) => !run.artifactIds || !run.artifactIds.length || run.artifactIds.includes(a.id)) : [];
     const a = arts[0]; const stg = a ? (a.status || '') : '';
@@ -1047,7 +1053,7 @@ function bindDrop() {
       entriesFromDropped(entries).then((r) => {
         if (!r.entries.length) { toast('文件夹是空的或没有可读取的文件', 3200); return; }
         acceptFolder(r.entries, r.folderName, { hidden: r.preHidden || 0 });
-      }).catch((err) => { toast('读取文件夹失败：' + friendly(err), 4200); });
+      }).catch((err) => { toast(L('读取文件夹失败：' + friendly(err), 'Failed to read the folder: ' + friendly(err)), 4200); });
       return;
     }
     const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) pickFile(f);
@@ -1070,7 +1076,7 @@ function onFolderInputFiles(list) {
     }
   }
   if (!entries.length) { toast('这个文件夹是空的（没有可读取的文件）', 3200); return; }
-  acceptFolder(entries, folderName || '文件夹');
+  acceptFolder(entries, folderName || L('文件夹', 'Folder'));
 }
 function readDirChildren(dirEntry) {
   return new Promise((resolve, reject) => {
@@ -1115,10 +1121,10 @@ async function entriesFromDropped(topEntries) {
     // 拖入一个文件夹 = 以它为根（与「选择文件夹」一致）；多顶层项则各自保留名字作为子目录。
     const children = await readDirChildren(tops[0]);
     for (const ch of children) await walkDropEntry(ch, ch.name, out);
-    return { entries: out, folderName: tops[0].name || '文件夹', preHidden: out.hidden || 0 };
+    return { entries: out, folderName: tops[0].name || L('文件夹', 'Folder'), preHidden: out.hidden || 0 };
   }
   for (const en of tops) await walkDropEntry(en, en.name, out);
-  return { entries: out, folderName: (dirs.length === 1 && dirs[0].name) || '拖入的文件夹', preHidden: out.hidden || 0 };
+  return { entries: out, folderName: (dirs.length === 1 && dirs[0].name) || L('拖入的文件夹', 'Dropped folder'), preHidden: out.hidden || 0 };
 }
 /**
  * 选好文件夹：本地先按与后端一致的口径校验（隐藏/不支持/空/过深 → 跳过并提示；重名/超限/无 HTML → 明确报错）。
@@ -1143,9 +1149,9 @@ function acceptFolder(entries, folderName, preSkip) {
     const size = Number(it.file.size) || 0;
     if (size === 0) { skip('empty'); continue; }
     const key = path.toLowerCase();
-    if (seen.has(key)) { toast('文件夹里有重名文件（不区分大小写）：' + path + '，请整理后重选', 4200); return; }
+    if (seen.has(key)) { toast(L('文件夹里有重名文件（不区分大小写）：' + path + '，请整理后重选', 'Duplicate file names in the folder (case-insensitive): ' + path + '. Clean it up and choose again.'), 4200); return; }
     seen.add(key);
-    if (size > FOLDER_LIMITS.maxFileBytes) { toast('单个文件超过 8 MB 上限：' + path + '，请把它移出文件夹后重选', 4200); return; }
+    if (size > FOLDER_LIMITS.maxFileBytes) { toast(L('单个文件超过 8 MB 上限：' + path + '，请把它移出文件夹后重选', 'A file exceeds the 8 MB limit: ' + path + '. Move it out of the folder and choose again.'), 4200); return; }
     total += size;
     if (total > FOLDER_LIMITS.maxTotalBytes) { toast('文件夹总大小超过 40 MB 上限，请移除大文件后重选', 4200); return; }
     if (accepted.length >= FOLDER_LIMITS.maxFiles) { toast('文件夹文件数超过 500 个上限，请移除无关文件后重选', 4200); return; }
@@ -1166,7 +1172,7 @@ function acceptFolder(entries, folderName, preSkip) {
   S.lastRun = null;
   renderFilePage();
   const sk = folderSkipText(skipped);
-  if (sk) toast('已选好文件夹：已跳过 ' + sk + '（不会上传）', 4200);
+  if (sk) toast(L('已选好文件夹：已跳过 ' + sk + '（不会上传）', 'Folder selected; skipped ' + sk + ' (not uploaded)'), 4200);
 }
 
 function pickFile(file) {
@@ -1311,7 +1317,7 @@ async function uploadFolderForRun(run, f) {
   run.folderId = ses.folderId;
   const accepted = Array.isArray(ses.files) ? ses.files : [];
   run.upload.total = accepted.length;
-  run.upload.label = '已登记 ' + accepted.length + ' 个文件，开始上传…';
+  run.upload.label = L('已登记 ' + accepted.length + ' 个文件，开始上传…', accepted.length + (accepted.length === 1 ? ' file registered; starting upload…' : ' files registered; starting upload…'));
   renderRunPanel();
   let next = 0; let done = 0; let failed = null;
   const worker = async () => {
@@ -1320,20 +1326,20 @@ async function uploadFolderForRun(run, f) {
       const idx = next++;
       if (idx >= accepted.length) return;
       const item = accepted[idx]; const src = byPath.get(item.path);
-      if (!src) { failed = mkErr({ error: '上传清单与本地文件不一致：' + item.path + '，请重新选择文件夹', code: 'E_FOLDER_MISMATCH' }, 400); return; }
+      if (!src) { failed = mkErr({ error: L('上传清单与本地文件不一致：' + item.path + '，请重新选择文件夹', 'The upload manifest does not match the local files: ' + item.path + '. Choose the folder again.'), code: 'E_FOLDER_MISMATCH' }, 400); return; }
       try {
         const base64 = await fileToBase64(src.file);
         if (failed) return;
         await api('/api/folders/' + encodeURIComponent(ses.folderId) + '/files', { method: 'POST', body: { path: item.path, base64 } });
         done += 1;
-        if (run.upload) { run.upload.done = done; run.upload.label = '已上传 ' + done + ' / ' + accepted.length + ' 个文件'; }
+        if (run.upload) { run.upload.done = done; run.upload.label = L('已上传 ' + done + ' / ' + accepted.length + ' 个文件', 'Uploaded ' + done + ' / ' + accepted.length + ' files'); }
         renderRunPanel();
       } catch (e) { failed = e; return; }
     }
   };
   await Promise.all([worker(), worker(), worker()]);
   if (failed) throw failed;
-  if (run.canceled || S.running !== run) throw mkErr({ error: '已取消上传', code: 'E_CANCELED' }, 499);
+  if (run.canceled || S.running !== run) throw mkErr({ error: L('已取消上传', 'Upload cancelled'), code: 'E_CANCELED' }, 499);
   run.upload.label = '文件已全部上传，正在创建任务…';
   renderRunPanel();
   return ses;
@@ -1387,7 +1393,7 @@ async function startFolderScene(f) {
       S.running = null; clearPending();
       if (e && e.code === 'E_CANCELED') { run.error = null; run.phase = 'idle'; renderFilePage(); return; }
       run.error = e; run.phase = 'failed'; renderGo(); renderRunPanel();
-      toast('读取文件夹失败：' + friendly(e), 4200);
+      toast(L('读取文件夹失败：' + friendly(e), 'Failed to read the folder: ' + friendly(e)), 4200);
     }
   }
 }
@@ -1903,7 +1909,7 @@ function restoreShotScroll(el) {
 }
 function setShotImg(el, url, art, page) {
   el.innerHTML = '';
-  const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.draggable = false;
+  const img = new Image(); img.alt = L(artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图', T(artLabel(art)) + ' · page ' + page + ' · Axure result image'); img.draggable = false;
   img.addEventListener('load', () => { try { applyZoom(); } catch (e) {} restoreShotScroll(el); });
   img.src = url;
   // 结果图可点击/回车放大查看（短图也能看清），Esc 或点击关闭
@@ -1963,8 +1969,8 @@ function renderShots() {
   const hintEl = E('m0RhdHint'); if (hintEl) hintEl.textContent = (!v.ab && swA) ? (swBusy ? '正在用 Axure ' + S.rever.to + ' 重新生成…' : (swA.status && swA.status !== 'done' ? artStatusText(swA) : (swA.rpVersionUsed ? (swA.bytes ? fmtBytes(swA.bytes) : '') : ''))) : '';
   if (v.ab) {
     const a = curArtifact(), b = bArtifactOf();
-    E('m0HdA').textContent = a ? artLabel(a) + ' · 第 ' + (v.page || 1) + ' 页' : 'A 未选择';
-    E('m0HdB').textContent = b ? artLabel(b) + ' · 第 ' + (v.bPage || 1) + ' 页' : 'B 未选择';
+    E('m0HdA').textContent = a ? L(artLabel(a) + ' · 第 ' + (v.page || 1) + ' 页', T(artLabel(a)) + ' · page ' + (v.page || 1)) : 'A 未选择';
+    E('m0HdB').textContent = b ? L(artLabel(b) + ' · 第 ' + (v.bPage || 1) + ' 页', T(artLabel(b)) + ' · page ' + (v.bPage || 1)) : 'B 未选择';
     E('m0HdAHint').textContent = a ? (pageTitleOf(a, v.page || 1) || (artType(a).text)) : '';
     E('m0HdBHint').textContent = b ? (pageTitleOf(b, v.bPage || 1) || (artType(b).text)) : '';
     if (a) renderShotInto(E('m0ShotA'), a, v.page || 1); else E('m0ShotA').innerHTML = emptyRightHtml();
@@ -1975,7 +1981,7 @@ function renderShots() {
   }
   const art = curArtifact(); const el = E('m0ShotSingle');
   if (!art) { E('m0RhdName').textContent = ''; const h0 = E('m0RhdHint'); if (h0) h0.textContent = S.running ? '转换中…' : ''; el.innerHTML = emptyRightHtml(); renderAxureSwitch(); return; }
-  E('m0RhdName').textContent = isLegacyArt(art) ? artLabel(art) + ' · 整份结果图（旧版）' : artLabel(art) + ' · 第 ' + (v.page || 1) + ' 页 / 共 ' + Math.max(1, pageCountOf(art)) + ' 页';
+  E('m0RhdName').textContent = isLegacyArt(art) ? L(artLabel(art) + ' · 整份结果图（旧版）', T(artLabel(art)) + ' · full result image (legacy)') : L(artLabel(art) + ' · 第 ' + (v.page || 1) + ' 页 / 共 ' + Math.max(1, pageCountOf(art)) + ' 页', T(artLabel(art)) + ' · page ' + (v.page || 1) + ' of ' + Math.max(1, pageCountOf(art)));
   renderShotInto(el, art, v.page || 1);
   renderAxureSwitch();
 }
@@ -2127,8 +2133,8 @@ function pageBtnHtml(p, cur, side) {
   const nm = p.title || p.name || '';
   // 页名本身已带序号（如 Axure 的「01 初始页面」「第 1 页」）时不再重复加页序，只保留一个序号
   const hasOwnNo = /^\s*(?:第\s*)?\d/.test(nm);
-  const txt = nm ? (hasOwnNo ? nm : (p.index + ' ' + nm)) : ('第 ' + p.index + ' 页');
-  return `<button type="button" class="m0-pg${p.index === cur ? ' on' : ''}" data-side="${side}" data-page="${p.index}" aria-pressed="${p.index === cur}" title="${esc((p.name ? 'name: ' + p.name + ' · ' : '') + (p.title ? 'title: ' + p.title : '第 ' + p.index + ' 页'))}">${esc(txt)}</button>`;
+  const txt = nm ? (hasOwnNo ? nm : (p.index + ' ' + nm)) : L('第 ' + p.index + ' 页', 'Page ' + p.index);
+  return `<button type="button" class="m0-pg${p.index === cur ? ' on' : ''}" data-side="${side}" data-page="${p.index}" aria-pressed="${p.index === cur}" title="${esc((p.name ? 'name: ' + p.name + ' · ' : '') + (p.title ? 'title: ' + p.title : L('第 ' + p.index + ' 页', 'Page ' + p.index)))}">${esc(txt)}</button>`;
 }
 function renderHeadAB() {
   const v = curView(); const btn = E('m0AB'), sw = E('m0SwapAB'); if (!btn || !sw) return;
@@ -2245,7 +2251,7 @@ function artChipHtml(a, active, showType = true) {
   const pgTxt = isLegacyArt(a) ? '整份结果图' : (n + ' 页');
   const view = curView(); const abMode = !!(view && view.ab);
   const isA = abMode && view.artifactId === a.id; const isB = abMode && view.bArtifactId === a.id;
-  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
+  return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc(L('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st, 'Click to view this generated output (reused as is, no regeneration)' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + T(st)))}">
     ${showType ? `<span class="m0-tb ${type.cls}">${esc(type.text)}</span>` : ''}
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
     <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span><span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? '<span class="m0-ai-tag">✦ AI 增强</span>' : ''}${dg ? '<span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
@@ -2616,8 +2622,8 @@ function enhFail(e, err, what) {
   const unsupported = st === 404 || st === 501 || code === 'E_NOT_IMPLEMENTED';
   e.stage = unsupported ? 'unsupported' : 'error';
   e.message = unsupported
-    ? `后端接口尚未接入 AI 增强（${what} → HTTP ${st || '?'}${code ? ' ' + code : ''}）。已经还原出的原型不受影响；等后端接入后再试。`
-    : `${what}失败：${friendly(err)}`;
+    ? L(`后端接口尚未接入 AI 增强（${what} → HTTP ${st || '?'}${code ? ' ' + code : ''}）。已经还原出的原型不受影响；等后端接入后再试。`, `The backend has not implemented AI enhancement yet (${T(what)} → HTTP ${st || '?'}${code ? ' ' + code : ''}). The restored prototype is unaffected; try again once the backend supports it.`)
+    : L(`${what}失败：${friendly(err)}`, `${T(what)} failed: ${friendly(err)}`);
   setEnhNote(unsupported ? 'warn' : 'bad', e.message);
   renderEnh();
 }
@@ -2651,7 +2657,7 @@ async function startEnhance() {
     const elig = (el && (el.eligibility || el.result)) || el || {};
     if (elig.eligible === false) {
       e.stage = 'noteligible';
-      e.message = '这个产物不满足 AI 增强条件：' + (elig.reason || elig.message || '后端未给出原因');
+      e.message = L('这个产物不满足 AI 增强条件：' + (elig.reason || elig.message || '后端未给出原因'), 'This output is not eligible for AI enhancement: ' + (T(elig.reason || elig.message || '') || 'the backend gave no reason'));
       setEnhNote('warn', e.message); renderEnh(); return;
     }
     e.stage = 'previewing'; renderEnh();
@@ -2741,7 +2747,7 @@ function renderEnh() {
       h += `<div class="m0-row"><button type="button" class="m0-btn pri" id="m0EnhApply"${accepted.length ? '' : ' disabled'}>应用已同意的建议，生成新产物</button><button type="button" class="m0-btn ghost sm" id="m0EnhRedo">重新生成建议</button></div>`;
     }
   } else if (st === 'applying') h += '<div class="m0-run-hd"><span class="m0-spin"></span><b>正在应用建议并生成新产物…</b></div><div class="m0-bar ind"><i></i></div>';
-  else if (st === 'applied') h += `<div class="m0-note ok">已应用到新产物${e.appliedArtifactId ? '（旧产物保留，可在产物切换条里对比）' : '；产物列表已刷新'}。</div>`;
+  else if (st === 'applied') h += `<div class="m0-note ok">${esc(L('已应用到新产物' + (e.appliedArtifactId ? '（旧产物保留，可在产物切换条里对比）' : '；产物列表已刷新') + '。', 'Applied to a new output' + (e.appliedArtifactId ? ' (the old output is kept for comparison in the output switcher)' : '; the output list has been refreshed') + '.'))}</div>`;
   else if (st === 'unsupported' || st === 'error' || st === 'noteligible') {
     h += `<div class="m0-note ${st === 'unsupported' ? 'warn' : st === 'error' ? 'bad' : ''}">${esc(e.message)}</div>`;
     if (st !== 'noteligible' && models.length) h += '<div><button type="button" class="m0-btn sm" id="m0EnhRun">再试一次</button></div>';
