@@ -103,6 +103,11 @@ body.m0 #empty,body.m0 #queued,body.m0 #running,body.m0 #failed,body.m0 #done{di
 .m0-filechip .nm{font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .m0-filechip .sz{flex:none;color:var(--ink2);font-variant-numeric:tabular-nums}
 .m0-filechip .x{flex:none;width:22px;height:22px;border-radius:var(--r-xs);display:grid;place-items:center;color:var(--ink2)}
+
+/* ---------- 文件夹整包上传（次级入口 + 上限说明 + 入口页选择；样式来自 iter/folder-upload 的内联迁移，用归一键） ---------- */
+.m0-folder-hint{font-size:11.5px;color:var(--muted);line-height:1.5}
+#m0FolderRow{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;padding:0 22px 14px;margin-top:-8px}
+#m0FolderEntry{align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--card);font-size:12px;color:var(--ink2)}
 .m0-filechip .x:hover{background:var(--card);color:var(--danger)}
 .m0-bar{height:6px;border-radius:var(--r-pill);background:var(--sunken);overflow:hidden}
 .m0-bar i{display:block;height:100%;width:0;border-radius:var(--r-pill);background:var(--brand);transition:width .3s}

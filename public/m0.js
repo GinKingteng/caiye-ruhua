@@ -452,15 +452,15 @@ function buildFileDom() {
         <small>.html / .htm 文件，单个文件不超过 8 MB</small>
         <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
       </div>
-      <div id="m0FolderRow" style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;padding:0 22px 14px;margin-top:-8px">
+      <div id="m0FolderRow">
         <button type="button" class="m0-btn sm ghost" id="m0FolderBtn">选择文件夹…</button>
-        <span class="m0-folder-hint" style="font-size:11.5px;color:var(--muted);line-height:1.5">整包上传网页和它引用的资源：最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录</span>
+        <span class="m0-folder-hint">整包上传网页和它引用的资源：最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录</span>
         <input type="file" id="m0FolderIn" webkitdirectory directory multiple hidden>
       </div>
       <div class="m0-dz-note" id="m0ModeNote"></div>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
-    <div id="m0FolderEntry" hidden style="align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--card);font-size:12px;color:var(--ink2)"></div>
+    <div id="m0FolderEntry" hidden></div>
     <div class="m0-actionbar">
       <div id="m0Opts" class="m0-opts"></div>
       <div class="m0-goRow" id="m0GoRow">
