@@ -13,7 +13,20 @@ import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
 export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
-const SNAPSHOT_SCAN_VERSION = 4; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
+const SNAPSHOT_SCAN_VERSION = 5; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
+
+// ---- 悬停 / 输入画面捕获：限流与时间预算（每页每类上限，可用环境变量调参） ----
+function envPositiveInt(name, fallback) {
+  const n = Number(process.env && process.env[name]);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+export const SNAPSHOT_HOVER_MAX = Math.min(30, envPositiveInt('PROTO_SNAPSHOT_HOVER_MAX', 8));   // 每页悬停画面上限（可配置，≤30）
+export const SNAPSHOT_INPUT_MAX = Math.min(30, envPositiveInt('PROTO_SNAPSHOT_INPUT_MAX', 6));   // 每页聚焦/输入画面上限（可配置，≤30）
+const SNAPSHOT_HOVER_POOL = Math.max(SNAPSHOT_HOVER_MAX, envPositiveInt('PROTO_SNAPSHOT_HOVER_POOL', 18));      // 每页悬停探测元素池上限
+const SNAPSHOT_INPUT_POOL = Math.max(SNAPSHOT_INPUT_MAX, envPositiveInt('PROTO_SNAPSHOT_INPUT_POOL', 14));      // 每页输入/聚焦探测元素池上限
+const SNAPSHOT_HOVER_BUDGET_MS = envPositiveInt('PROTO_SNAPSHOT_HOVER_BUDGET_MS', 9000);    // 悬停探测时间预算
+const SNAPSHOT_INPUT_BUDGET_MS = envPositiveInt('PROTO_SNAPSHOT_INPUT_BUDGET_MS', 14000);  // 输入探测时间预算
+const SNAPSHOT_STEP_TIMEOUT_MS = 7000; // 单步页面脚本求值超时（失败只影响该候选）
 // 「按操作还原」二级发现：只点开大概率只是展开界面、不会写数据/触发下载的入口。
 const NESTED_SAFE_RE = /(设置|配置|筛选|高级|更多|帮助|说明|关于|历史|详情|查看|展开|收起|新建|新增|添加|编辑|用户|账户|工作台|菜单|我的|通知|消息|预览|选择)/;
 const NESTED_SKIP_RE = /(删除|清空|重置|退出|注销|关闭|取消|返回|提交|保存|确定|确认|执行|重启|卸载|下载|上传|导入|导出|购买|支付|发布|应用|开始|停止|登录|注册|发送|分享)/;
@@ -214,6 +227,817 @@ function inPageClick(sel, label) {
   return { ok: true, tag: el.tagName.toLowerCase(), text: norm(el.innerText || el.value || '').slice(0, 40) };
 }
 
+// 注入页面执行（document 创建时）：记录页面自己绑定的 hover / 输入相关监听元素。
+// 悬停菜单、输入建议很多是 JS 监听 mouseover / mouseenter / pointerover / input / keyup 渲染的，
+// 只靠 CSS :hover 规则会漏；这里只做记录，不改页面行为。
+function inPageProbeHook() {
+  try {
+    if (window.__ziProbeHook) return;
+    window.__ziProbeHook = true;
+    const P = window.__ziProbe = window.__ziProbe || { hover: [], input: [], delegatedHover: false, delegatedInput: false };
+    const HOVER_EV = /^(mouseover|mouseenter|pointerover|pointerenter|mousemove|mouseout|mouseleave|pointerout|pointerleave)$/;
+    const INPUT_EV = /^(focus|focusin|input|beforeinput|keyup|keydown|change)$/;
+    const record = (kind, target, type) => {
+      try {
+        if (!target || typeof target.addEventListener !== 'function') return;
+        const isDoc = target === window || target === document || target === document.documentElement || target === document.body;
+        if (isDoc) { if (kind === 'hover') P.delegatedHover = true; else P.delegatedInput = true; return; }
+        if (target.nodeType !== 1) return;
+        const list = P[kind];
+        if (!Array.isArray(list) || list.length >= 160) return;
+        for (const rec of list) {
+          if (rec && rec.el === target) { if (rec.events.indexOf(type) < 0) rec.events.push(type); return; }
+        }
+        list.push({ el: target, events: [type] });
+      } catch (e) {}
+    };
+    const orig = EventTarget.prototype.addEventListener;
+    if (typeof orig === 'function') {
+      EventTarget.prototype.addEventListener = function (type, fn, opt) {
+        try {
+          if (typeof type === 'string') {
+            if (HOVER_EV.test(type)) record('hover', this, type);
+            else if (INPUT_EV.test(type)) record('input', this, type);
+          }
+        } catch (e) {}
+        return orig.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+}
+
+// 注入页面执行：画面状态签名（用于判断触发前后是否有画面变化、相同状态去重）。
+// 只看「可见元素 + 直接文本 + 可编辑标记」，不看属性/颜色变化；可输入元素自身的当前输入值不算画面变化，
+// 这样仅输入文字（没有建议列表/提示出现）不会被当成新画面，而建议项、校验提示等新增/变化可见元素会被识别。
+function inPageStateSig(styleSel) {
+  try {
+    const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    const cssPath = el => {
+      if (!el || el.nodeType !== 1) return '';
+      const parts = [];
+      let n = el;
+      while (n && n.nodeType === 1 && n !== document.documentElement) {
+        let i = 1, p = n.previousElementSibling;
+        while (p) { if (p.tagName === n.tagName) i++; p = p.previousElementSibling; }
+        parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')');
+        n = n.parentElement;
+      }
+      return parts.join(' > ');
+    };
+    const visible = el => {
+      if (!el || el.nodeType !== 1) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
+      if (el.closest('[hidden]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return false;
+      if (r.bottom <= -10000 || r.right <= -10000 || r.top > 100000) return false;
+      return true;
+    };
+    const editableOf = el => {
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (el.isContentEditable) return true;
+      try { if (el.closest('[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]')) return true; } catch (e) {}
+      return false;
+    };
+    const keys = [];
+    const all = document.body ? document.body.querySelectorAll('*') : [];
+    for (const el of all) {
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') continue;
+      if (el.hasAttribute && (el.hasAttribute('data-qtf-snap') || el.hasAttribute('data-qtf-backdrop'))) continue;
+      const ed = editableOf(el);
+      let direct = '';
+      if (!ed) {
+        for (const n of el.childNodes) if (n.nodeType === 3) { direct += n.textContent; if (direct.length > 80) break; }
+      }
+      const hasKids = el.children && el.children.length > 0;
+      if (hasKids && !direct && !el.hasAttribute('role')) continue;
+      if (!visible(el)) continue;
+      keys.push(cssPath(el) + '|' + (ed ? '#' : '') + '|' + norm(direct).slice(0, 80));
+    }
+    keys.sort();
+    // 可选：把「触发元素（如输入框）的关键计算样式」纳入签名，
+    // 这样 :focus 只改边框/outline 高亮也能被识别为聚焦画面；hover 不传 styleSel，只看新画面结构。
+    let styleKey = '';
+    if (styleSel) {
+      try {
+        const sEl = document.querySelector(styleSel);
+        if (sEl) {
+          const cs = getComputedStyle(sEl);
+          styleKey = [cs.color, cs.backgroundColor, cs.borderTopColor, cs.borderTopWidth, cs.borderBottomColor, cs.outlineStyle, cs.outlineColor, cs.outlineWidth, cs.boxShadow, cs.textDecorationLine, cs.fontWeight, cs.opacity, cs.backgroundImage].join('~');
+        }
+      } catch (e) {}
+    }
+    const s = keys.join('\n') + '\n#style#' + styleKey;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return keys.length + ':' + s.length + ':' + h.toString(36);
+  } catch (e) {
+    return '';
+  }
+}
+
+// 注入页面执行：收集「可悬停」的触发元素（CSS :hover 规则、JS 监听、语义属性、隐藏菜单的邻近容器）。
+// 只收集、不触发；真正的悬停由 Node 端用真实鼠标坐标移动完成。
+function inPageHoverTargets(limit) {
+  const maxN = Math.max(1, Number(limit) || 16);
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const cssPath = el => {
+    if (!el || el.nodeType !== 1) return '';
+    const parts = [];
+    let n = el;
+    while (n && n.nodeType === 1 && n !== document.documentElement) {
+      let i = 1, p = n.previousElementSibling;
+      while (p) { if (p.tagName === n.tagName) i++; p = p.previousElementSibling; }
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')');
+      n = n.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const visible = el => {
+    if (!el || el.nodeType !== 1) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
+    if (el.closest('[hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) return false;
+    if (r.right <= 0 || r.bottom <= 0) return false;
+    return true;
+  };
+  const textOf = el => norm(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '');
+  const editableEl = el => {
+    if (!el) return true;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (el.isContentEditable) return true;
+    try { if (el.closest('[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]')) return true; } catch (e) {}
+    return false;
+  };
+  const labelOf = el => {
+    let t = textOf(el);
+    if (!t) t = norm(el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-tip') || el.id || '');
+    if (!t) t = el.tagName.toLowerCase();
+    return t.slice(0, 24);
+  };
+  const out = [];
+  const seen = new Set();
+  const push = (el, reason) => {
+    if (out.length >= maxN) return false;
+    if (!el || el.nodeType !== 1 || seen.has(el)) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    const tag = el.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'TEMPLATE' || tag === 'HTML') return false;
+    if (editableEl(el)) return false;
+    if (!visible(el)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width > 640 || r.height > 420) return false;
+    if (textOf(el).length > 36) return false;
+    seen.add(el);
+    out.push({ path: cssPath(el), label: labelOf(el), tag: tag.toLowerCase(), reason: reason || '' });
+    return true;
+  };
+  // 1) 样式表里带 :hover 的规则 → 取出 :hover 之前的触发元素选择器
+  try {
+    const walk = (rules) => {
+      if (!rules) return;
+      for (const rule of Array.from(rules)) {
+        if (out.length >= maxN) return;
+        try {
+          if (rule.selectorText && /:hover/i.test(rule.selectorText)) {
+            if (/:not\([^)]*:hover/i.test(rule.selectorText)) continue;
+            for (const one of String(rule.selectorText).split(',')) {
+              if (out.length >= maxN) break;
+              const raw = one.trim();
+              if (!raw || !/:hover/i.test(raw) || raw.indexOf('*') >= 0) continue;
+              const idx = raw.search(/:hover/i);
+              if (idx < 0) continue;
+              let pre = raw.slice(0, idx).trim().replace(/[\s>+~]+$/, '').trim();
+              if (!pre) continue;
+              let els = [];
+              try { els = Array.from(document.querySelectorAll(pre)).slice(0, 6); } catch (e) {}
+              for (const el of els) { if (out.length >= maxN) break; push(el, 'css'); }
+            }
+          } else if (rule.cssRules && rule.cssRules.length) {
+            walk(rule.cssRules);
+          }
+        } catch (e) {}
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets || [])) {
+      try { walk(sheet.cssRules); } catch (e) {}
+      if (out.length >= maxN) break;
+    }
+  } catch (e) {}
+  // 2) JS 监听元素（页面自己 addEventListener 绑定的 hover 事件）
+  try {
+    const P = window.__ziProbe;
+    if (P && Array.isArray(P.hover)) {
+      for (const rec of P.hover) {
+        if (out.length >= maxN) break;
+        if (!rec || !rec.el || !rec.el.isConnected) continue;
+        push(rec.el, 'js');
+      }
+      if (P.delegatedHover) {
+        const delSels = ['[aria-haspopup]', '[data-tooltip]', '[data-tip]', '[data-dropdown]', '[data-menu]', '.dropdown', '[class*="dropdown"]', '[class*="tooltip"]', '[class*="popover"]'];
+        for (const sel of delSels) {
+          if (out.length >= maxN) break;
+          try { for (const el of Array.from(document.querySelectorAll(sel)).slice(0, 5)) { if (out.length >= maxN) break; push(el, 'js-delegated'); } } catch (e) {}
+        }
+      }
+    }
+  } catch (e) {}
+  // 3) 语义属性
+  const semSels = ['[aria-haspopup]', '[data-tooltip]', '[data-tip]', '[data-dropdown]', '[data-menu]', '.dropdown', '[class*="dropdown-toggle"]', '[class*="has-submenu"]'];
+  for (const sel of semSels) {
+    if (out.length >= maxN) break;
+    try { for (const el of Array.from(document.querySelectorAll(sel)).slice(0, 6)) { if (out.length >= maxN) break; push(el, 'semantic'); } } catch (e) {}
+  }
+  // 4) 隐藏的下拉/提示浮层 → 它附近的可见容器就是可能触发它的元素
+  if (out.length < maxN) {
+    try {
+      const hs = document.querySelectorAll('[hidden], [aria-hidden="true"], [class*="menu"], [class*="dropdown"], [class*="tooltip"], [class*="popover"], [class*="submenu"], [class*="suggest"], [class*="autocomplete"], [class*="popup"], [role="menu"], [role="listbox"], [role="tooltip"]');
+      for (const h of Array.from(hs)) {
+        if (out.length >= maxN) break;
+        if (!h || h.nodeType !== 1) continue;
+        if (visible(h)) continue;
+        const idc = String(h.id || '') + ' ' + String(h.className || '') + ' ' + String(h.getAttribute('role') || '');
+        if (!/(menu|dropdown|submenu|popover|flyout|tooltip|suggest|autocomplete|option|popup|listbox)/i.test(idc)) continue;
+        let n = h.parentElement;
+        for (let d = 0; n && d < 3; d++, n = n.parentElement) {
+          if (n === document.body || n === document.documentElement) break;
+          if (visible(n)) { if (push(n, 'hidden-near')) break; }
+        }
+      }
+    } catch (e) {}
+  }
+  return out.slice(0, maxN);
+}
+
+// 注入页面执行：收集可输入/可聚焦元素（input / textarea / contenteditable / combobox 等）。
+function inPageInputTargets(limit) {
+  const maxN = Math.max(1, Number(limit) || 12);
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const cssPath = el => {
+    if (!el || el.nodeType !== 1) return '';
+    const parts = [];
+    let n = el;
+    while (n && n.nodeType === 1 && n !== document.documentElement) {
+      let i = 1, p = n.previousElementSibling;
+      while (p) { if (p.tagName === n.tagName) i++; p = p.previousElementSibling; }
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')');
+      n = n.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const visible = el => {
+    if (!el || el.nodeType !== 1) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
+    if (el.closest('[hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) return false;
+    if (r.right <= 0 || r.bottom <= 0) return false;
+    return true;
+  };
+  // 密码框不做任何自动输入（快照/探测都不碰密码），其余非文本控件也不碰
+  const BAD = /^(hidden|file|password|checkbox|radio|button|submit|reset|image|range|color|date|time|datetime-local|month|week)$/i;
+  const probe = window.__ziProbe || {};
+  const watched = new Set();
+  try { for (const rec of (probe.input || [])) if (rec && rec.el) watched.add(rec.el); } catch (e) {}
+  const delegated = !!probe.delegatedInput;
+  const SEL = 'input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="combobox"], [role="textbox"], [role="searchbox"]';
+  const out = [];
+  const seen = new Set();
+  for (const el of Array.from(document.querySelectorAll(SEL))) {
+    if (out.length >= maxN * 3) break;
+    if (!el || seen.has(el)) continue;
+    if (el.tagName === 'INPUT' && BAD.test(String(el.type || 'text'))) continue;
+    if (el.disabled || el.readOnly === true || el.getAttribute('aria-disabled') === 'true') continue;
+    // 敏感输入（密码/验证码/卡号等，按标签或 autocomplete 判断）不出候选、不采集值
+    try {
+      const meta = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.id, el.getAttribute('name'), el.getAttribute('autocomplete')].join(' ');
+      if (/(password|passcode|密码|验证码|one-time-code|otp|银行卡|卡号|身份证|idcard|secret|token|cc-number|cc-csc|cc-exp)/i.test(meta)) continue;
+    } catch (e) {}
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 12 || r.height < 10) continue;
+    let label = norm(el.getAttribute('aria-label') || '');
+    if (!label) { try { const lb = el.labels && el.labels[0]; if (lb) label = norm(lb.innerText || lb.textContent || ''); } catch (e) {} }
+    if (!label) { try { const lb = el.closest('label'); if (lb) label = norm(lb.innerText || ''); } catch (e) {} }
+    if (!label) label = norm(el.getAttribute('placeholder') || '');
+    if (!label) label = norm(el.getAttribute('name') || el.id || '');
+    if (!label) {
+      try {
+        const prev = el.previousElementSibling;
+        if (prev && /^(label|span|div|p|b|strong)$/i.test(prev.tagName) && norm(prev.innerText || '').length <= 16) label = norm(prev.innerText || '');
+      } catch (e) {}
+    }
+    if (!label) label = '输入框';
+    const role = String(el.getAttribute('role') || '');
+    const score = ((watched.has(el) || delegated) ? 12 : 0) + (/combobox|searchbox|textbox/i.test(role) ? 4 : 0) + (el.getAttribute('placeholder') || el.getAttribute('aria-label') ? 2 : 0) + (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 1 : 0);
+    let type = 'text';
+    if (el.tagName === 'INPUT') type = String(el.type || 'text').toLowerCase();
+    else if (el.tagName === 'TEXTAREA') type = 'textarea';
+    else if (el.isContentEditable) type = 'contenteditable';
+    seen.add(el);
+    out.push({
+      path: cssPath(el), label: label.slice(0, 24), tag: el.tagName.toLowerCase(), type,
+      placeholder: norm(el.getAttribute('placeholder') || ''), pattern: String(el.getAttribute('pattern') || ''),
+      inputmode: String(el.getAttribute('inputmode') || ''), maxlength: String(el.getAttribute('maxlength') || ''),
+      score,
+    });
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out.slice(0, maxN);
+}
+
+// 注入页面执行：收集「可聚焦」元素（非输入框也收：如带 tabindex 的提示图标 hover-tooltip.html 的 .qmark）。
+// 来源：样式表 :focus/:focus-visible/:focus-within 规则前缀、tabindex 元素、页面自己绑定的 focus 监听元素。
+function inPageFocusTargets(limit) {
+  const maxN = Math.max(1, Number(limit) || 12);
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const cssPath = el => {
+    if (!el || el.nodeType !== 1) return '';
+    const parts = [];
+    let n = el;
+    while (n && n.nodeType === 1 && n !== document.documentElement) {
+      let i = 1, p = n.previousElementSibling;
+      while (p) { if (p.tagName === n.tagName) i++; p = p.previousElementSibling; }
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')');
+      n = n.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const visible = el => {
+    if (!el || el.nodeType !== 1) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
+    if (el.closest('[hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) return false;
+    if (r.right <= 0 || r.bottom <= 0) return false;
+    return true;
+  };
+  const isInputLike = el => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  // 密码/验证码/卡号等敏感输入：即便页面给它们写了 :focus 样式，也不纳入聚焦/输入候选
+  const sensitiveEl = el => {
+    try {
+      if (el.tagName === 'INPUT' && /^(hidden|file|password|checkbox|radio|image|submit|button|reset|range|color|date|time|datetime-local|month|week)$/i.test(String(el.type || 'text'))) return true;
+      const meta = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.id, el.getAttribute('name'), el.getAttribute('autocomplete'), el.getAttribute('data-sensitive')].join(' ');
+      return /(password|passcode|密码|验证码|one-time-code|otp|银行卡|卡号|身份证|idcard|secret|token|cc-number|cc-csc|cc-exp)/i.test(meta);
+    } catch (e) { return false; }
+  };
+  const focusable = el => {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return !el.disabled;
+    try { if (el.isContentEditable) return true; } catch (e) {}
+    const ti = el.getAttribute('tabindex');
+    return ti != null && Number(ti) >= 0;
+  };
+  const labelOf = el => {
+    let t = norm(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.textContent || '');
+    if (!t) t = norm(el.id || el.getAttribute('role') || '');
+    if (!t) t = el.tagName.toLowerCase();
+    return t.slice(0, 24);
+  };
+  const out = [];
+  const seen = new Set();
+  const push = (el, reason, allowAny) => {
+    if (out.length >= maxN) return;
+    if (!el || el.nodeType !== 1 || seen.has(el)) return;
+    if (el === document.body || el === document.documentElement) return;
+    const tag = el.tagName;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'TEMPLATE') return;
+    if (sensitiveEl(el)) return;
+    if (!visible(el)) return;
+    if (!allowAny && !focusable(el)) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 640 || r.height > 420) return;
+    seen.add(el);
+    out.push({ path: cssPath(el), label: labelOf(el), tag: tag.toLowerCase(), reason: reason || '', inputLike: isInputLike(el) });
+  };
+  // 1) 样式表里 :focus / :focus-visible / :focus-within 规则的触发前缀
+  try {
+    const walk = (rules) => {
+      if (!rules) return;
+      for (const rule of Array.from(rules)) {
+        if (out.length >= maxN) return;
+        try {
+          if (rule.selectorText && /:(focus|focus-visible|focus-within)/i.test(rule.selectorText)) {
+            if (/:not\([^)]*:focus/i.test(rule.selectorText)) continue;
+            for (const one of String(rule.selectorText).split(',')) {
+              if (out.length >= maxN) break;
+              const raw = one.trim();
+              if (!raw || raw.indexOf('*') >= 0) continue;
+              const m = raw.match(/:(focus-within|focus-visible|focus)\b/i);
+              if (!m) continue;
+              let pre = raw.slice(0, m.index).trim().replace(/[\s>+~]+$/, '').trim();
+              if (!pre) continue;
+              let els = [];
+              try { els = Array.from(document.querySelectorAll(pre)).slice(0, 5); } catch (e) {}
+              for (const el of els) {
+                if (out.length >= maxN) break;
+                if (focusable(el)) { push(el, 'css-focus'); continue; }
+                // :focus-within 规则常挂在容器上：改收容器里第一个可聚焦后代
+                let inner = null;
+                try { inner = el.querySelector('input:not([type="password"]):not([type="hidden"]):not([type="file"]), textarea, select, button, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'); } catch (e) {}
+                if (inner) push(inner, 'css-focus-within');
+              }
+            }
+          } else if (rule.cssRules && rule.cssRules.length) {
+            walk(rule.cssRules);
+          }
+        } catch (e) {}
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets || [])) {
+      try { walk(sheet.cssRules); } catch (e) {}
+      if (out.length >= maxN) break;
+    }
+  } catch (e) {}
+  // 2) tabindex 元素（语义上能被聚焦的）
+  try {
+    for (const el of Array.from(document.querySelectorAll('[tabindex]')).slice(0, 40)) {
+      if (out.length >= maxN) break;
+      const ti = el.getAttribute('tabindex');
+      if (ti == null || Number(ti) < 0) continue;
+      if (isInputLike(el)) { push(el, 'tabindex'); continue; }
+      if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SUMMARY') continue; // 按钮/链接不自动聚焦（可能触发点击语义）
+      push(el, 'tabindex');
+    }
+  } catch (e) {}
+  // 3) 页面自己绑定了 focus / focusin 监听的元素
+  try {
+    const P = window.__ziProbe;
+    if (P && Array.isArray(P.input)) {
+      for (const rec of P.input) {
+        if (out.length >= maxN) break;
+        if (!rec || !rec.el || !rec.el.isConnected) continue;
+        if (!(rec.events || []).some((t) => t === 'focus' || t === 'focusin')) continue;
+        if (!isInputLike(rec.el) && !focusable(rec.el)) continue;
+        push(rec.el, 'js-focus');
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+
+// 注入页面执行：定位并滚动到元素，算出真实鼠标坐标（中心优先，被遮挡时试几个内缩点）。
+function inPagePointOf(sel, label) {
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    if (!el || el.nodeType !== 1) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0) return false;
+    if (el.closest('[hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 3 && r.height >= 3;
+  };
+  let el = null;
+  try { el = sel ? document.querySelector(sel) : null; } catch (e) {}
+  if (!el || !visible(el)) {
+    let cands = [];
+    try { cands = Array.from(document.querySelectorAll('button, a, li, div, span, label, [role], [aria-haspopup], input, textarea')).filter(visible); } catch (e) {}
+    el = cands.find(x => norm(x.innerText || x.getAttribute('aria-label') || x.getAttribute('title') || '') === label) || null;
+  }
+  if (!el) return { ok: false, error: '找不到控件：' + (label || sel || '') };
+  try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+  const r = el.getBoundingClientRect();
+  if (r.width < 3 || r.height < 3) return { ok: false, error: '控件不可见：' + (label || '') };
+  const pts = [
+    [r.left + r.width / 2, r.top + r.height / 2],
+    [r.left + r.width * 0.35, r.top + r.height / 2],
+    [r.left + r.width * 0.65, r.top + r.height / 2],
+    [r.left + r.width / 2, r.top + r.height * 0.35],
+    [r.left + r.width / 2, r.top + r.height * 0.65],
+  ];
+  let best = null;
+  for (const p of pts) {
+    const x = p[0], y = p[1];
+    if (x < 0 || y < 0 || x > (window.innerWidth || 1440) - 1 || y > (window.innerHeight || 900) - 1) continue;
+    let top = null;
+    try { top = document.elementFromPoint(x, y); } catch (e) {}
+    if (top && (top === el || el.contains(top))) { best = { x, y }; break; }
+    if (!best && top) best = { x, y };
+  }
+  if (!best) best = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return { ok: true, x: Math.round(best.x), y: Math.round(best.y), w: Math.round(r.width), h: Math.round(r.height), tag: el.tagName.toLowerCase() };
+}
+
+// 注入页面执行：确保输入元素已聚焦（CDP 真实点击后兜底）。
+function inPageEnsureFocus(sel) {
+  let el = null;
+  try { el = document.querySelector(sel); } catch (e) {}
+  if (!el) return { ok: false, error: '找不到输入框' };
+  const focused = () => {
+    const ae = document.activeElement;
+    return !!(ae && (ae === el || el.contains(ae) || (ae.closest && ae.closest('[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]') === el)));
+  };
+  if (!focused()) {
+    try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+  }
+  return { ok: focused(), tag: el.tagName.toLowerCase() };
+}
+
+// 注入页面执行：选中输入框/可编辑区域里的当前内容，让随后的真实键入替换它。
+function inPagePrepareTyping(sel) {
+  let el = null;
+  try { el = document.querySelector(sel); } catch (e) {}
+  if (!el) return { ok: false, error: '找不到输入框' };
+  try { el.focus({ preventScroll: true }); } catch (e) {}
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    try { el.select(); } catch (e) {}
+    return { ok: true, kind: 'value' };
+  }
+  let host = el;
+  if (!host.isContentEditable) {
+    try { host = el.querySelector('[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]') || el; } catch (e) {}
+  }
+  if (host && host.isContentEditable) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(host);
+      const selObj = window.getSelection();
+      if (selObj) { selObj.removeAllRanges(); selObj.addRange(range); }
+    } catch (e) {}
+    return { ok: true, kind: 'contenteditable' };
+  }
+  return { ok: true, kind: 'other' };
+}
+
+// 注入页面执行：真实键入不可用时的兜底（原生 setter 写值 + input/keyup 事件）。
+function inPageFallbackType(sel, text) {
+  const val = String(text == null ? '' : text);
+  let el = null;
+  try { el = document.querySelector(sel); } catch (e) {}
+  if (!el) return { ok: false, error: '找不到输入框' };
+  try { el.focus({ preventScroll: true }); } catch (e) {}
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    try {
+      const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const d = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (d && d.set) d.set.call(el, val); else el.value = val;
+    } catch (e) { try { el.value = val; } catch (e2) {} }
+    try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) || 'a' })); } catch (e) {}
+    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+    return { ok: true, via: 'fallback' };
+  }
+  let host = el;
+  if (!host.isContentEditable) {
+    try { host = el.querySelector('[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]') || el; } catch (e) {}
+  }
+  try { host.textContent = val; } catch (e) {}
+  try { host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val })); } catch (e) { try { host.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+  try { host.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) || 'a' })); } catch (e) {}
+  return { ok: true, via: 'fallback' };
+}
+
+// 注入页面执行：真实鼠标移动没有命中时，在元素上派发一套 hover 事件兜底。
+function inPageSyntheticHover(sel) {
+  let el = null;
+  try { el = document.querySelector(sel); } catch (e) {}
+  if (!el) return { ok: false };
+  const fire = (t, bubbles) => {
+    try {
+      const Ev = /^pointer/.test(t) ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new Ev(t, { bubbles: bubbles !== false, cancelable: true, view: window, relatedTarget: null }));
+    } catch (e) {}
+  };
+  fire('pointerover', true); fire('pointerenter', false); fire('mouseover', true); fire('mouseenter', false);
+  fire('mousemove', true); fire('pointermove', true);
+  return { ok: true };
+}
+
+// 注入页面执行：CSS :hover 伪类在静态快照里不会自己生效（没有鼠标），
+// 所以捕获时把样式表里含 :hover 的规则克隆成 .zi-force-hover 版本，给触发元素加类，
+// 并把克隆规则写进 <style> 文本，随 outerHTML 一起进入快照，画面得以保留。
+function inPageFreezeHover(sel) {
+  try {
+    let el = null;
+    try { el = sel ? document.querySelector(sel) : null; } catch (e) {}
+    if (!el) return { ok: false, error: '找不到触发元素' };
+    try { el.classList.add('zi-force-hover'); } catch (e) {}
+    const cloneRuleText = (rule) => {
+      try {
+        if (rule.selectorText && /:hover/i.test(rule.selectorText)) {
+          if (/:not\([^)]*:hover/i.test(rule.selectorText)) return '';
+          const newSel = rule.selectorText.replace(/:hover\b/gi, '.zi-force-hover');
+          return newSel + '{' + rule.style.cssText + '}';
+        }
+        if (rule.cssRules && rule.cssRules.length) {
+          let inner = '';
+          for (const r of Array.from(rule.cssRules)) { const t = cloneRuleText(r); if (t) inner += t; }
+          if (!inner) return '';
+          const txt = String(rule.cssText || '');
+          const idx = txt.indexOf('{');
+          if (idx < 0) return '';
+          return txt.slice(0, idx + 1) + inner + '}';
+        }
+      } catch (e) {}
+      return '';
+    };
+    let added = 0;
+    for (const st of Array.from(document.querySelectorAll('style'))) {
+      try {
+        const sheet = st.sheet;
+        if (!sheet) continue;
+        let rules = '';
+        for (const rule of Array.from(sheet.cssRules || [])) {
+          if (rule.selectorText && /zi-force-hover/.test(rule.selectorText)) continue;
+          const t = cloneRuleText(rule);
+          if (t) rules += '\n' + t;
+        }
+        if (rules) {
+          if (String(st.textContent || '').indexOf('/* zi-force-hover */') < 0) st.textContent = String(st.textContent || '') + '\n/* zi-force-hover */' + rules;
+          added++;
+        }
+      } catch (e) {}
+    }
+    let linkRules = '';
+    for (const sheet of Array.from(document.styleSheets || [])) {
+      try {
+        if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+        for (const rule of Array.from(sheet.cssRules || [])) {
+          if (rule.selectorText && /zi-force-hover/.test(rule.selectorText)) continue;
+          const t = cloneRuleText(rule);
+          if (t) linkRules += '\n' + t;
+        }
+      } catch (e) {}
+    }
+    if (linkRules) {
+      const st = document.createElement('style');
+      st.setAttribute('data-zi-force-hover', '1');
+      st.textContent = linkRules;
+      (document.head || document.documentElement).appendChild(st);
+      added++;
+    }
+    return { ok: true, added };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+// 注入页面执行：把 :focus/:focus-visible/:focus-within 的视觉固化进静态快照。
+// 静态快照会移除脚本，且重新打开时没有焦点，:focus 规则不会命中；
+// 这里把含 focus 伪类的规则克隆成 .zi-force-focus / .zi-force-focus-within 普通类，
+// 给聚焦元素（及其祖先）加上对应类，再写进 <style> 文本随 outerHTML 带出。
+function inPageFreezeFocus(sel) {
+  try {
+    let el = null;
+    try { el = sel ? document.querySelector(sel) : null; } catch (e) {}
+    if (!el) return { ok: false, error: '找不到聚焦元素' };
+    try { el.classList.add('zi-force-focus'); } catch (e) {}
+    try {
+      let n = el;
+      while (n && n.nodeType === 1) { n.classList.add('zi-force-focus-within'); n = n.parentElement; }
+    } catch (e) {}
+    const cloneRuleText = (rule) => {
+      try {
+        if (rule.selectorText && /:(focus|focus-visible|focus-within)\b/i.test(rule.selectorText)) {
+          if (/:not\([^)]*:focus/i.test(rule.selectorText)) return '';
+          let s = String(rule.selectorText);
+          s = s.replace(/:focus-within\b/gi, '.zi-force-focus-within');
+          s = s.replace(/:focus-visible\b/gi, '.zi-force-focus');
+          s = s.replace(/:focus\b/gi, '.zi-force-focus');
+          return s + '{' + rule.style.cssText + '}';
+        }
+        if (rule.cssRules && rule.cssRules.length) {
+          let inner = '';
+          for (const r of Array.from(rule.cssRules)) { const t = cloneRuleText(r); if (t) inner += t; }
+          if (!inner) return '';
+          const txt = String(rule.cssText || '');
+          const idx = txt.indexOf('{');
+          if (idx < 0) return '';
+          return txt.slice(0, idx + 1) + inner + '}';
+        }
+      } catch (e) {}
+      return '';
+    };
+    let added = 0;
+    for (const st of Array.from(document.querySelectorAll('style'))) {
+      try {
+        const sheet = st.sheet;
+        if (!sheet) continue;
+        let rules = '';
+        for (const rule of Array.from(sheet.cssRules || [])) {
+          if (rule.selectorText && /zi-force-focus/.test(rule.selectorText)) continue;
+          const t = cloneRuleText(rule);
+          if (t) rules += '\n' + t;
+        }
+        if (rules) {
+          if (String(st.textContent || '').indexOf('/* zi-force-focus */') < 0) st.textContent = String(st.textContent || '') + '\n/* zi-force-focus */' + rules;
+          added++;
+        }
+      } catch (e) {}
+    }
+    let linkRules = '';
+    for (const sheet of Array.from(document.styleSheets || [])) {
+      try {
+        if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+        for (const rule of Array.from(sheet.cssRules || [])) {
+          if (rule.selectorText && /zi-force-focus/.test(rule.selectorText)) continue;
+          const t = cloneRuleText(rule);
+          if (t) linkRules += '\n' + t;
+        }
+      } catch (e) {}
+    }
+    if (linkRules) {
+      const st = document.createElement('style');
+      st.setAttribute('data-zi-force-focus', '1');
+      st.textContent = linkRules;
+      (document.head || document.documentElement).appendChild(st);
+      added++;
+    }
+    return { ok: true, added };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+// 注入页面执行：恢复现场（派发 mouseout/mouseleave、失焦、恢复输入框原值并派发 input、Escape 关浮层、滚回原位）。
+// orig = { value, html, scrollY }：探测前记录的原值/原内容/原滚动位置（只在本次本地内存里，不落盘）。
+function inPageResetProbe(sel, kind, orig) {
+  const out = { ok: true };
+  const o = orig && typeof orig === 'object' ? orig : {};
+  try {
+    let el = null;
+    try { el = sel ? document.querySelector(sel) : null; } catch (e) {}
+    if (el) {
+      for (const t of ['pointerout', 'pointerleave', 'mouseout', 'mouseleave']) {
+        try {
+          const bubbles = t === 'mouseout' || t === 'pointerout';
+          const Ev = /^pointer/.test(t) ? PointerEvent : MouseEvent;
+          el.dispatchEvent(new Ev(t, { bubbles, cancelable: true, view: window, relatedTarget: document.body }));
+        } catch (e) {}
+      }
+    }
+    try {
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && typeof ae.blur === 'function') ae.blur();
+    } catch (e) {}
+    if (el && (kind === 'input' || kind === 'focus' || kind === 'focusinput')) {
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        const want = typeof o.value === 'string' ? o.value : '';
+        const cur = String(el.value == null ? '' : el.value);
+        if (cur !== want) {
+          try {
+            const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const d = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (d && d.set) d.set.call(el, want); else el.value = want;
+          } catch (e) { try { el.value = want; } catch (e2) {} }
+          try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+          try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+        }
+      } else {
+        let host = el.isContentEditable ? el : null;
+        if (!host) { try { host = el.querySelector('[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]'); } catch (e) {} }
+        if (host) {
+          const wantHtml = typeof o.html === 'string' ? o.html : '';
+          const curHtml = String(host.innerHTML || '');
+          if (curHtml !== wantHtml) {
+            try { host.innerHTML = wantHtml; } catch (e) { try { host.textContent = ''; } catch (e2) {} }
+            try { host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); } catch (e) { try { host.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+          }
+        }
+      }
+    }
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+    } catch (e) {}
+    // 若本次流程里调用过伪类固化（freezeHover/freezeFocus），复位时把固化的类与克隆规则一起撤掉
+    try {
+      for (const cls of ['zi-force-hover', 'zi-force-focus', 'zi-force-focus-within']) {
+        for (const n of Array.from(document.querySelectorAll('.' + cls))) { try { n.classList.remove(cls); } catch (e) {} }
+      }
+      for (const st of Array.from(document.querySelectorAll('style'))) {
+        const before = String(st.textContent || '');
+        let t = before;
+        for (const marker of ['\n/* zi-force-hover */', '\n/* zi-force-focus */']) {
+          const idx = t.indexOf(marker);
+          if (idx >= 0) t = t.slice(0, idx);
+        }
+        if (t !== before) st.textContent = t;
+      }
+      for (const st of Array.from(document.querySelectorAll('style[data-zi-force-hover],style[data-zi-force-focus]'))) { try { st.remove(); } catch (e) {} }
+    } catch (e) {}
+    try {
+      if (typeof o.scrollY === 'number' && Number.isFinite(o.scrollY)) window.scrollTo(0, Math.max(0, o.scrollY));
+    } catch (e) {}
+    return out;
+  } catch (e) {
+    out.ok = false; out.error = String((e && e.message) || e);
+    return out;
+  }
+}
+
 function inPageSnapshot(args) {
   const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   const visible = el => {
@@ -298,6 +1122,44 @@ function inPageSnapshot(args) {
     try { el = document.querySelector(mk.path); } catch (e) {}
     if (!el || !visible(el)) continue;
     try { el.setAttribute('data-zi-nav', 'to:' + mk.key); } catch (e) {}
+  }
+  // 只有在捕获「输入后」状态时才把 input/textarea 的当前值固化到 HTML 里（value 是 property，
+  // 不写进 outerHTML 输入框会变回空的）；纯点击快照不做这一步，保证与旧版生成结果一致。
+  // 密码框/hidden/file 不写（快照里不留任何敏感值）。
+  if (a0.freezeValues) {
+    const sensitiveMeta = (el) => {
+      try {
+        const meta = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.id, el.getAttribute('name'), el.getAttribute('autocomplete'), el.getAttribute('data-sensitive')].join(' ');
+        return /(password|passcode|密码|验证码|one-time-code|otp|银行卡|卡号|身份证|idcard|secret|token|cc-number|cc-csc|cc-exp)/i.test(meta);
+      } catch (e) { return true; }
+    };
+    for (const el of document.querySelectorAll('input')) {
+      try {
+        const ty = String(el.type || 'text').toLowerCase();
+        if (ty === 'file' || ty === 'hidden' || ty === 'password' || ty === 'checkbox' || ty === 'radio') continue;
+        if (sensitiveMeta(el)) continue;
+        el.setAttribute('value', String(el.value == null ? '' : el.value));
+      } catch (e) {}
+    }
+    for (const el of document.querySelectorAll('textarea')) {
+      try {
+        if (sensitiveMeta(el)) continue;
+        el.textContent = String(el.value == null ? '' : el.value);
+      } catch (e) {}
+    }
+  }
+  // 含悬停/输入画面的生成：把内联样式里的 :hover 伪类中和为永不匹配的 :not(*)。
+  // 原因：导入器会对「:hover 规则 + 隐藏的分组下拉」生成 OnLoad 隐藏动作，多页合并时
+  // 第二页的分组控件会因此编译失败（基线 3872619 已有此问题）。悬停视觉已由 freezeHover
+  // 克隆成 .zi-force-hover 普通类规则，所以中和原始 :hover 不会丢失捕获的画面；
+  // 且悬停/输入本身不需要在 Axure 里实现为真实 hover 交互。
+  if (a0.dropHoverRules) {
+    for (const st of document.querySelectorAll('style')) {
+      try {
+        const t = String(st.textContent || '');
+        if (/:hover\b/i.test(t)) st.textContent = t.replace(/:hover\b/gi, ':not(*)');
+      } catch (e) {}
+    }
   }
   // 去掉脚本，保证导入器看到的是完全静态的快照（不重跑页面 JS、不探测隐藏浮层）
   for (const s of document.querySelectorAll('script')) { try { s.remove(); } catch (e) {} }
@@ -453,6 +1315,218 @@ export function planSceneOutputs(baseState, selectedStates, modes, base, perFile
   return plans;
 }
 
+// 页面注入函数（供测试单独验证恢复/固化等行为；生产路径通过 toString() 注入）。
+export const SCENE_PAGE_HELPERS = {
+  probeHook: inPageProbeHook,
+  stateSig: inPageStateSig,
+  hoverTargets: inPageHoverTargets,
+  inputTargets: inPageInputTargets,
+  pointOf: inPagePointOf,
+  ensureFocus: inPageEnsureFocus,
+  prepareTyping: inPagePrepareTyping,
+  fallbackType: inPageFallbackType,
+  syntheticHover: inPageSyntheticHover,
+  freezeHover: inPageFreezeHover,
+  freezeFocus: inPageFreezeFocus,
+  resetProbe: inPageResetProbe,
+  snapshotHtml: inPageSnapshot,
+  focusTargets: inPageFocusTargets,
+};
+
+// 按输入类型/placeholder/pattern 选一段示例文本
+function sampleTextForInputHint(t) {
+  const type = String((t && t.type) || 'text').toLowerCase();
+  const ph = String((t && t.placeholder) || '');
+  const pat = String((t && t.pattern) || '');
+  const mode = String((t && t.inputmode) || '').toLowerCase();
+  const maxlen = Number((t && t.maxlength) || 0);
+  const pick = (s) => (maxlen > 0 ? s.slice(0, Math.max(1, maxlen)) : s);
+  if (type === 'email') return pick('test@example.com');
+  if (type === 'number') return pick('12');
+  if (type === 'tel') return pick('13800000000');
+  if (type === 'url') return pick('https://example.com');
+  if (mode === 'numeric' || mode === 'decimal') return pick('12');
+  if (/邮箱|e-?mail/i.test(ph)) return pick('test@example.com');
+  if (/手机|电话|phone|tel/i.test(ph)) return pick('13800000000');
+  if (/网址|链接|url|link|网站/i.test(ph)) return pick('https://example.com');
+  if (/验证码|数字|数量|金额|价格|年龄|编号|number|code/i.test(ph)) return pick('12');
+  if (pat && /\\d|\[0-9\]/.test(pat)) return pick('12');
+  return pick('test');
+}
+
+function keyInfoForChar(ch) {
+  if (/^[a-z]$/i.test(ch)) { const c = ch.toUpperCase(); return { key: ch, code: 'Key' + c, vk: c.charCodeAt(0) }; }
+  if (/^[0-9]$/.test(ch)) return { key: ch, code: 'Digit' + ch, vk: ch.charCodeAt(0) };
+  if (ch === '@') return { key: ch, code: 'Digit2', vk: 50 };
+  return { key: ch, code: 'Unidentified', vk: 0 };
+}
+
+async function pageStateSig(page, styleSel) {
+  try {
+    const args = styleSel ? JSON.stringify(String(styleSel)) : '';
+    const v = await page.evaluate(`(${inPageStateSig.toString()})(${args})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS });
+    return String(v == null ? '' : v);
+  } catch (e) {
+    return '';
+  }
+}
+
+// 触发后轮询等待画面签名变化：一旦变化，等它稳定（颜色过渡结束）后再取最终签名。
+async function waitPageSigChange(page, before, maxMs, check, styleSel) {
+  if (!before) return { after: before, changed: false };
+  const deadline = Date.now() + Math.max(0, maxMs || 0);
+  let after = before;
+  await sleep(50);
+  while (Date.now() < deadline) {
+    if (typeof check === 'function') check();
+    after = await pageStateSig(page, styleSel);
+    if (after && after !== before) {
+      let prev = after;
+      for (let i = 0; i < 5; i++) {
+        await sleep(90);
+        const cur = await pageStateSig(page, styleSel);
+        if (cur === prev) return { after: cur, changed: cur !== before };
+        prev = cur;
+      }
+      return { after: prev, changed: prev !== before };
+    }
+    await sleep(70);
+  }
+  return { after, changed: false };
+}
+
+/**
+ * 在页面里执行一步捕获动作：
+ *  - click：沿用原 inPageClick（不等待，调用方保留既有节奏）
+ *  - hover：真实滚动 → 记录签名 → CDP 鼠标移入（覆盖 :hover 与 mouseover/mouseenter/pointer*）→ 必要时合成事件兜底 → 等签名变化
+ *  - focus：真实点击/聚焦 → 等签名变化
+ *  - input：聚焦（已聚焦就不再点击）→ 选中当前内容 → CDP Input.insertText 真实键入 + keyDown/keyUp → 等签名变化
+ * 返回 { ok, action, before, after, changed }。
+ */
+async function runCaptureStep(page, st, opts) {
+  const step = st || {};
+  const action = String(step.action || 'click');
+  const sel = String(step.selector || '');
+  const label = String(step.label || '');
+  const check = opts && typeof opts.check === 'function' ? opts.check : null;
+  const evalOpts = { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS };
+  const qsel = JSON.stringify(sel);
+  const qlabel = JSON.stringify(label);
+  const qpoint = `(${inPagePointOf.toString()})(${qsel},${qlabel})`;
+  if (action === 'hover') {
+    const pt = await page.evaluate(qpoint, evalOpts);
+    if (!pt || !pt.ok) throw new Error('悬停目标找不到：' + (label || sel));
+    try { await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1, button: 'none' }); } catch (e) {}
+    await sleep(50);
+    const before = await pageStateSig(page);
+    try { await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, button: 'none' }); } catch (e) {}
+    await sleep(110);
+    let hovered = false;
+    try {
+      hovered = await page.evaluate(`(() => { try { const el = document.querySelector(${qsel}); return !!(el && el.matches && el.matches(':hover')); } catch (e) { return false; } })()`, { timeoutMs: 3000 });
+    } catch (e) {}
+    if (!hovered) {
+      try { await page.evaluate(`(${inPageSyntheticHover.toString()})(${qsel})`, evalOpts); } catch (e) {}
+    }
+    const r = await waitPageSigChange(page, before, 480, check);
+    return { ok: true, action: 'hover', before, after: r.after, changed: r.changed };
+  }
+  if (action === 'focus' || action === 'input') {
+    // 已聚焦（例如前一步是 focus）就不重新点击，避免把刚打开的下拉又点关
+    let already = false;
+    try {
+      already = await page.evaluate(`(() => { try { const el = document.querySelector(${qsel}); const ae = document.activeElement; return !!(el && ae && (ae === el || el.contains(ae) || (ae.closest && ae.closest('[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]') === el))); } catch (e) { return false; } })()`, { timeoutMs: 3000 });
+    } catch (e) {}
+    let pt = null;
+    if (!already) {
+      pt = await page.evaluate(qpoint, evalOpts);
+      if (!pt || !pt.ok) throw new Error('输入框找不到：' + (label || sel));
+      try { await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1, button: 'none' }); } catch (e) {}
+      await sleep(40);
+    }
+    // 基准签名必须在点击聚焦之前取（点击本身就是聚焦动作）；带触发元素关键样式（聚焦高亮也算画面）
+    const before = await pageStateSig(page, sel);
+    if (!already) {
+      try { await page.mouseClick(pt.x, pt.y); } catch (e) {}
+      await sleep(60);
+      let f = null;
+      try { f = await page.evaluate(`(${inPageEnsureFocus.toString()})(${qsel})`, evalOpts); } catch (e) {}
+      if (!f || !f.ok) throw new Error('输入框聚焦失败：' + (label || sel));
+    }
+    if (action === 'focus') {
+      const r = await waitPageSigChange(page, before, 380, check, sel);
+      return { ok: true, action: 'focus', before, after: r.after, changed: r.changed };
+    }
+    const text = String(step.text || step.exampleText || 'test');
+    try { await page.evaluate(`(${inPagePrepareTyping.toString()})(${qsel})`, evalOpts); } catch (e) {}
+    let typed = false;
+    try { await page.send('Input.insertText', { text }); typed = true; } catch (e) {}
+    if (typed) {
+      const ch = text.slice(-1) || 'a';
+      const k = keyInfoForChar(ch);
+      try {
+        await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk });
+        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k.key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk });
+      } catch (e) {}
+    } else {
+      try { await page.evaluate(`(${inPageFallbackType.toString()})(${qsel},${JSON.stringify(text)})`, evalOpts); } catch (e) {}
+    }
+    const r = await waitPageSigChange(page, before, 640, check, sel);
+    return { ok: true, action: 'input', before, after: r.after, changed: r.changed, typed };
+  }
+  // click：与原来 inPageClick 完全一致（点击类行为不回归）
+  const r = await page.evaluate(`(${inPageClick.toString()})(${qsel},${qlabel})`, evalOpts);
+  if (!r || !r.ok) throw new Error(`操作「${label}」点不动：${(r && r.error) || '找不到控件'}`);
+  return { ok: true, action: 'click' };
+}
+
+// 探测前记录输入框原值 / 可编辑区域原内容 / 原滚动位置（只用于本地复位，不写日志、不写任务 JSON）。
+async function readProbeOriginal(page, selector) {
+  try {
+    return await page.evaluate(`(() => {
+      try {
+        const el = document.querySelector(${JSON.stringify(selector || '')});
+        const o = { value: null, html: null, scrollY: Math.max(0, window.scrollY || 0) };
+        if (!el) return o;
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') o.value = String(el.value == null ? '' : el.value);
+        else {
+          let host = el.isContentEditable ? el : el.querySelector('[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]');
+          if (host) o.html = String(host.innerHTML || '');
+        }
+        return o;
+      } catch (e) { return null; }
+    })()`, { timeoutMs: 3000 });
+  } catch (e) { return null; }
+}
+
+// 捕获后复位现场：鼠标移开 → 页面内派发 mouseout/mouseleave、失焦、恢复输入框原值并派发 input、Escape 关浮层、滚回原位。
+async function restoreProbeState(page, selector, kind, orig) {
+  try { await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1, button: 'none' }); } catch (e) {}
+  try { await page.evaluate(`(${inPageResetProbe.toString()})(${JSON.stringify(selector || '')},${JSON.stringify(kind || '')},${JSON.stringify(orig || null)})`, { timeoutMs: 4000 }); } catch (e) {}
+  try {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+  } catch (e) {}
+  await sleep(60);
+}
+
+async function freezeFocusOnPage(page, selector) {
+  try { await page.evaluate(`(${inPageFreezeFocus.toString()})(${JSON.stringify(selector || '')})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS }); } catch (e) {}
+}
+
+function stepsNeedFreezeValues(steps) {
+  return (Array.isArray(steps) ? steps : []).some((s) => s && s.action === 'input');
+}
+
+async function freezeHoverOnPage(page, selector) {
+  try { await page.evaluate(`(${inPageFreezeHover.toString()})(${JSON.stringify(selector || '')})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS }); } catch (e) {}
+}
+
+function stepsUseNewAction(steps) {
+  return (Array.isArray(steps) ? steps : []).some((s) => s && s.action && s.action !== 'click');
+}
+
 export function mountScene(ctx) {
   const {
     send, readBody, JOBS, beginJob, stageOf, jobDetail, throwIfCanceled,
@@ -488,11 +1562,11 @@ export function mountScene(ctx) {
     let b = null, page = null;
     const raw = [];
     const seen = new Set();
-    const add = (label, kind, group, steps, sig, context) => {
+    const add = (label, kind, group, steps, sig, context, extra) => {
       const sk = label + '|' + (((steps || [])[steps.length - 1] || {}).selector || '');
       if (seen.has(sk)) return;
       seen.add(sk);
-      raw.push({ label, kind, group, steps, sig: sig || '', context: context || '' });
+      raw.push({ label, kind, group, steps, sig: sig || '', context: context || '', ...(extra || {}) });
     };
     const finalize = () => {
       const counts = new Map();
@@ -500,13 +1574,18 @@ export function mountScene(ctx) {
       const cands = raw.map((x, i) => {
         // 同名控件不再只按文字去重；不同区域有同名按钮时，把所在区域带进标题，生成页名也能区分。
         const label = (counts.get(x.label) || 0) > 1 && x.context ? (x.label + ' · ' + x.context) : x.label;
-        return { id: 's' + String(i + 1).padStart(2, '0'), label, kind: x.kind, group: x.group, steps: x.steps, context: x.context || '' };
+        const out = { id: 's' + String(i + 1).padStart(2, '0'), label, kind: x.kind, group: x.group, steps: x.steps, context: x.context || '' };
+        if (x.trigger) out.trigger = x.trigger;
+        if (x.exampleText) out.exampleText = x.exampleText;
+        return out;
       });
       return { cands, collapsed: 0, rawCount: raw.length };
     };
     try {
       b = await ensureBrowser();
       page = await b.openPage('about:blank');
+      // 监听记录必须在首次导航前注入：页面脚本一加载就会注册 hover/input 监听
+      try { await page.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + inPageProbeHook.toString() + ')();' }); } catch (e) {}
       const url = pathToFileURL(src).href;
       await page.navigate(url, 30000);
       await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
@@ -519,6 +1598,83 @@ export function mountScene(ctx) {
       const actions = base.items.filter(it => it.kind === 'action');
       for (const t of tabs) add(t.label, 'tab', '页签（切换后是不同内容）', [{ selector: t.path, label: t.label }], '', t.context);
       for (const a of actions) add(a.label, 'action', '页面上的按钮 / 操作', [{ selector: a.path, label: a.label }], a.sig || '', a.context);
+      // ---- 悬停 / 聚焦 / 输入画面探测：只看触发后出现的新画面（菜单/浮层/提示/建议/校验/聚焦高亮） ----
+      // 每个候选：重载页面 → 真实触发 → 记录状态签名（去重、无变化过滤）→ 恢复现场 → 下一个。
+      // 新候选先放进 extraCands，等既有 tab/action 的点击探索全部完成后统一追加，旧候选编号保持不变。
+      const extraCands = [];
+      let hoverFound = 0;
+      let inputFound = 0;
+      const visualSeen = new Set();
+      const hoverDeadline = Date.now() + SNAPSHOT_HOVER_BUDGET_MS;
+      const inputDeadline = Date.now() + SNAPSHOT_INPUT_BUDGET_MS;
+      const reloadForProbe = async () => {
+        await page.navigate(url, 30000);
+        await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
+        await sleep(300);
+      };
+      // 候选池都在初始页面（已完成滚动预热）上收集，之后探测前的重载不会丢掉它们
+      let hTargets = [];
+      let iTargets = [];
+      let fTargets = [];
+      try { hTargets = await page.evaluate(`(${inPageHoverTargets.toString()})(${SNAPSHOT_HOVER_POOL})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS }) || []; } catch (e) {}
+      try { iTargets = await page.evaluate(`(${inPageInputTargets.toString()})(${SNAPSHOT_INPUT_POOL})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS }) || []; } catch (e) {}
+      try { fTargets = await page.evaluate(`(${inPageFocusTargets.toString()})(${SNAPSHOT_INPUT_POOL})`, { timeoutMs: SNAPSHOT_STEP_TIMEOUT_MS }) || []; } catch (e) {}
+      try {
+        // 提交/删除/清空等破坏性入口不做自动悬停
+        hTargets = (Array.isArray(hTargets) ? hTargets : []).filter((t) => t && t.path && !NESTED_SKIP_RE.test(String(t.label || '')));
+        for (const t of hTargets) {
+          if (hoverFound >= SNAPSHOT_HOVER_MAX || Date.now() > hoverDeadline || raw.length > 340) break;
+          try {
+            await reloadForProbe();
+            const r = await runCaptureStep(page, { action: 'hover', selector: t.path, label: t.label });
+            if (r && r.ok && r.changed && r.after && !visualSeen.has(r.after)) {
+              visualSeen.add(r.after);
+              extraCands.push({ label: '悬停 · ' + t.label, kind: 'hover', group: '悬停显示', steps: [{ action: 'hover', selector: t.path, label: t.label }], sig: r.after, context: '', extra: { trigger: 'hover' } });
+              hoverFound++;
+            }
+          } catch (e) {}
+          try { await restoreProbeState(page, t.path, 'hover'); } catch (e) {}
+        }
+      } catch (e) {}
+      try {
+        // 可输入元素（focus + input 两阶段）；非输入但可聚焦的元素（:focus 规则的提示图标等）只做 focus
+        const seenPaths = new Set();
+        const targets = [];
+        for (const t of (Array.isArray(iTargets) ? iTargets : [])) {
+          if (t && t.path && !seenPaths.has(t.path)) { seenPaths.add(t.path); targets.push({ ...t, inputLike: true }); }
+        }
+        for (const t of (Array.isArray(fTargets) ? fTargets : [])) {
+          if (t && t.path && !seenPaths.has(t.path)) { seenPaths.add(t.path); targets.push({ ...t, inputLike: !!t.inputLike }); }
+        }
+        for (const t of targets) {
+          if (inputFound >= SNAPSHOT_INPUT_MAX || Date.now() > inputDeadline || raw.length > 360) break;
+          let orig = null;
+          try {
+            await reloadForProbe();
+            orig = await readProbeOriginal(page, t.path);
+            // 阶段 1：聚焦后若画面变化 → 聚焦画面
+            const f = await runCaptureStep(page, { action: 'focus', selector: t.path, label: t.label });
+            if (f && f.ok && f.changed && f.after && !visualSeen.has(f.after)) {
+              visualSeen.add(f.after);
+              extraCands.push({ label: '聚焦 · ' + t.label, kind: 'input', group: '输入 / 聚焦提示', steps: [{ action: 'focus', selector: t.path, label: t.label }], sig: f.after, context: '', extra: { trigger: 'focus' } });
+              inputFound++;
+            }
+            // 阶段 2：只有可输入元素才键入示例文本；输入后相对聚焦状态再有变化 → 输入后画面
+            if (t.inputLike && inputFound < SNAPSHOT_INPUT_MAX) {
+              const txt = sampleTextForInputHint(t);
+              const i = await runCaptureStep(page, { action: 'input', selector: t.path, label: t.label, text: txt });
+              if (i && i.ok && i.changed && i.after && !visualSeen.has(i.after)) {
+                visualSeen.add(i.after);
+                extraCands.push({ label: '输入后 · ' + t.label, kind: 'input', group: '输入 / 聚焦提示', steps: [{ action: 'input', selector: t.path, label: t.label, text: txt }], sig: i.after, context: '', extra: { trigger: 'input', exampleText: txt } });
+                inputFound++;
+              }
+            }
+          } catch (e) {}
+          try { await restoreProbeState(page, t.path, 'input', orig); } catch (e) {}
+        }
+      } catch (e) {}
+      // 探测完回到干净页面，后续页签/深层点击探索从初始状态开始（它们各自也会重载）
+      try { await reloadForProbe(); } catch (e) {}
       // 逐个点开页签，收集切换后才出现的操作
       for (const t of tabs) {
         try {
@@ -595,8 +1751,10 @@ export function mountScene(ctx) {
         }
         try { await page.send('Network.setBlockedURLs', { urls: [] }); } catch (e) {}
       }
+      // 新候选统一追加在既有候选之后（旧候选的编号/顺序保持不变）
+      for (const ex of extraCands) add(ex.label, ex.kind, ex.group, ex.steps, ex.sig, ex.context, ex.extra);
       const fin = finalize();
-      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, nested: explore.length, deep: deepExplored, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
+      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, nested: explore.length, deep: deepExplored, hover: hoverFound, input: inputFound, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
     } finally {
       try { if (page) await page.close(); } catch {}
       try { if (b) await b.close(); } catch {}
@@ -631,14 +1789,20 @@ export function mountScene(ctx) {
     const states = [{ key: '__base__', label: '初始页面', steps: [] }];
     for (const c of selectedCands) states.push({ key: c.id, label: c.label, steps: c.steps || [] });
     // 所有可见标记：顶层控件在所有状态可点；二级控件只在所属前缀状态下出现
+    // 悬停/输入候选的触发元素不是点击跳转入口，不标成导航链接
     const marks = [];
     for (const c of allCands) {
-      const depth = (c.steps || []).length;
-      if (depth === 1) marks.push({ path: c.steps[0].selector, key: c.id, prefix: [] });
-      else if (depth >= 2) marks.push({ path: c.steps[c.steps.length - 1].selector, key: c.id, prefix: c.steps.slice(0, -1).map(x => x.label) });
+      const steps0 = c.steps || [];
+      if (steps0.some((x) => x && x.action && x.action !== 'click')) continue;
+      const depth = steps0.length;
+      if (depth === 1) marks.push({ path: steps0[0].selector, key: c.id, prefix: [] });
+      else if (depth >= 2) marks.push({ path: steps0[steps0.length - 1].selector, key: c.id, prefix: steps0.slice(0, -1).map(x => x.label) });
     }
     const out = [];
     const failures = [];
+    // 本次生成里只要含悬停/输入画面，就中和快照里的 :hover 规则，避免既有导入器的多页分组隐藏问题；
+    // 纯点击选择保持与旧版一致（不中和）。
+    const dropHoverRules = selectedCands.some((c) => stepsUseNewAction(c && c.steps));
     let b = null;
     try {
       b = await ensureBrowser();
@@ -654,17 +1818,21 @@ export function mountScene(ctx) {
           await sleep(420);
           await warmupPage(page);
           await sleep(100);
+          const useNewSteps = stepsUseNewAction(states[i].steps);
+          const freezeValues = stepsNeedFreezeValues(states[i].steps);
           for (const st of states[i].steps) {
             check();
-            const r = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
-            if (!r || !r.ok) throw new Error(`操作「${st.label}」点不动：${(r && r.error) || '找不到控件'}`);
-            await sleep(220);
+            await runCaptureStep(page, st, { check });
+            if (!st || !st.action || st.action === 'click') await sleep(220);
+            // 悬停/聚焦状态要固化伪类视觉效果（:hover / :focus 规则改成普通类），静态快照里才能保留
+            if (st && st.action === 'hover') await freezeHoverOnPage(page, st.selector);
+            if (st && (st.action === 'focus' || st.action === 'input')) await freezeFocusOnPage(page, st.selector);
           }
-          await sleep(260);
-          await warmupPage(page);
-          await sleep(100);
+          await sleep(useNewSteps ? 160 : 260);
+          // 点击类保持原有滚动预热；悬停/输入状态回放后不再滚动（避免浮层/提示被滚走）
+          if (!useNewSteps) { await warmupPage(page); await sleep(100); }
           const curSteps = states[i].steps.map(x => x.label);
-          const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps })})`);
+          const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps, freezeValues, dropHoverRules })})`);
           const snapPath = join(dir, `snap-${states[i].key}.html`);
           writeFileSync(snapPath, snap, 'utf8');
           // 静态快照→rp1（同一浏览器，只关自己的 page）
@@ -1071,21 +2239,31 @@ export function mountScene(ctx) {
             await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
             await sleep(360);
             await warmupPage(page);
-            const beforeSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
-            for (const st of (c.steps || [])) {
-              const rr = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(st.selector)},${JSON.stringify(st.label)})`);
-              if (!rr || !rr.ok) throw new Error('操作「' + (st.label || '') + '」点不动：' + ((rr && rr.error) || '找不到控件'));
-              await sleep(200);
+            const steps = c.steps || [];
+            const useNewSteps = stepsUseNewAction(steps);
+            const beforeSig = useNewSteps ? '' : await page.evaluate(`(${inPageDomSig.toString()})()`);
+            let anyStepChanged = false;
+            for (const st of steps) {
+              const rr = await runCaptureStep(page, st, {});
+              if (rr && rr.changed) anyStepChanged = true;
+              if (!st || !st.action || st.action === 'click') await sleep(200);
+              // 预览截图前也要固化伪类视觉效果（:hover / :focus），截图里才能看到
+              if (st && st.action === 'hover') await freezeHoverOnPage(page, st.selector);
+              if (st && (st.action === 'focus' || st.action === 'input')) await freezeFocusOnPage(page, st.selector);
             }
-            await sleep(260);
-            await warmupPage(page);
-            await sleep(80);
-            const afterSig = await page.evaluate(`(${inPageDomSig.toString()})()`);
+            if (useNewSteps) {
+              await sleep(160);
+            } else {
+              await sleep(260);
+              await warmupPage(page);
+              await sleep(80);
+            }
+            const afterSig = useNewSteps ? '' : await page.evaluate(`(${inPageDomSig.toString()})()`);
             const shot = await page.screenshot({ format: 'jpeg' });
             const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(String(shot || ''), 'base64');
             if (!buf.length) throw new Error('没有截到画面');
             writeFileSync(file, buf);
-            const changed = String(beforeSig) !== String(afterSig);
+            const changed = useNewSteps ? anyStepChanged : (String(beforeSig) !== String(afterSig));
             writeFileSync(snapshotPreviewMetaFile(dir, c.id), JSON.stringify({ changed, at: Date.now() }), 'utf8');
             results[c.id] = { ok: true, cached: false, changed };
           } catch (e) {
