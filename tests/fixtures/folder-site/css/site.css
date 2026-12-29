@@ -1,0 +1,7 @@
+@import "base.css";
+body { margin: 0; padding: 16px; font-family: sans-serif; color: #223344; }
+h1 { color: rgb(12, 34, 56); }
+.logo { width: 16px; height: 16px; background-image: url(../img/bg.png); background-size: cover; }
+.inline-bg { background-image: url("../img/bg.png"); }
+.sub-inline { background-image: url(../img/bg.png); }
+.photo { border-radius: 2px; }

@@ -29,6 +29,15 @@ const {
 
 const TOKEN = (typeof window.__CAIYE_TOKEN === 'string' && window.__CAIYE_TOKEN) || '';
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
+// 文件夹整包上传的默认上限（与后端 lib/folder-site.mjs 的 FOLDER_LIMITS_DEFAULTS 一致；后端可以用环境变量覆盖）
+const FOLDER_LIMITS = { maxFiles: 500, maxFileBytes: 8 * 1024 * 1024, maxTotalBytes: 40 * 1024 * 1024, maxDepth: 12 };
+const FOLDER_ALLOWED_EXTS = new Set([
+  '.html', '.htm', '.css', '.js', '.mjs', '.json',
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.mp3', '.mp4', '.webm', '.ogg', '.wav',
+]);
+const FOLDER_SKIP_NAMES = new Set(['__macosx', 'node_modules', 'thumbs.db', 'desktop.ini']);
 const LS_ROUTE = 'cyrh.m0.route.v1';
 const LS_VIEWS = 'cyrh.m0.views.v1';
 const LS_PENDING = 'cyrh.m0.pending.v1';
@@ -40,6 +49,56 @@ function pickHtmlFile() {
   // 否则残留的 proto-dir 会把网页选择器变成“只能选文件夹”。
   try { window.__pickKind = ''; } catch (e) {}
   const fi = E('m0FileIn'); if (fi) fi.click();
+}
+function pickFolder() {
+  // 原生壳读取 window.__pickKind 决定文件面板类型；html-dir 只选文件夹（见 mac/ProtoStudio.swift）。
+  try { window.__pickKind = 'html-dir'; } catch (e) {}
+  const fi = E('m0FolderIn'); if (fi) fi.click();
+}
+function folderExtOf(p) { const m = /\.([A-Za-z0-9]+)$/.exec(String(p || '')); return m ? '.' + m[1].toLowerCase() : ''; }
+function isFolderHtmlPath(p) { const e = folderExtOf(p); return e === '.html' || e === '.htm'; }
+function isFolderHiddenPath(p) {
+  for (const seg of String(p || '').split('/')) {
+    if (!seg) continue;
+    if (seg.startsWith('.')) return true;
+    if (FOLDER_SKIP_NAMES.has(seg.toLowerCase())) return true;
+  }
+  return false;
+}
+/** 前端侧规范化：只接受相对的 posix 路径；不合法返回 null（与后端 normalizeFolderPath 同口径）。 */
+function normFolderRel(raw) {
+  if (typeof raw !== 'string') return null;
+  if (!raw || raw.length > 400) return null;
+  if (raw.includes('\0') || raw.includes('\\')) return null;
+  if (raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) return null;
+  const parts = raw.split('/');
+  for (const seg of parts) {
+    if (!seg || seg === '.' || seg === '..') return null;
+    if (seg.length > 120) return null;
+    if (/[\x00-\x1f\x7f<>:"|?*#]/.test(seg)) return null;
+    if (seg.endsWith(' ') || seg.endsWith('.')) return null;
+  }
+  return parts.join('/');
+}
+function sortFolderHtmlPaths(paths) {
+  const rank = (p) => {
+    const root = !p.includes('/');
+    const base = p.slice(p.lastIndexOf('/') + 1).toLowerCase();
+    const index = base === 'index.html' ? 0 : (base === 'index.htm' ? 1 : 2);
+    return (root ? index : 3) * 1000;
+  };
+  return Array.from(new Set(paths)).sort((a, b) => (rank(a) - rank(b)) || (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0));
+}
+/** 自动入口：根 index.html / index.htm → 根目录第一个 html → 任意位置第一个 html（与后端 pickEntryHtml 一致）。 */
+function pickFolderEntry(htmls) {
+  const list = sortFolderHtmlPaths(htmls || []);
+  if (!list.length) return '';
+  const roots = list.filter((p) => !p.includes('/'));
+  return roots[0] || list[0];
+}
+function folderSkipText(skipped) {
+  const map = { hidden: '隐藏/系统文件', unsupported: '不支持的文件类型', empty: '空文件', tooDeep: '目录层级过深的文件', badPath: '路径不安全的文件' };
+  return Object.keys(map).filter((k) => skipped && skipped[k]).map((k) => `${map[k]} ${skipped[k]} 个`).join('、');
 }
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -385,17 +444,23 @@ function buildFileDom() {
       <button type="button" class="m0-mode-help" id="m0ModeHelpBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="查看三种还原方式的区别">方式怎么选？</button>
     </div>
     <div class="m0-pickcard">
-      <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件或点击选择文件">
+      <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件、文件夹或点击选择文件">
         <span class="m0-dz-icon" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 8h18"/><path d="M12 15.5V11m0 0l-2.2 2.2M12 11l2.2 2.2"/></svg></span>
-        <b class="m0-dz-t1">把网页拖进来</b>
-        <span class="m0-dz-t2">自动拆成可编辑的文字、图片和按钮，生成 Axure 能直接打开的原型</span>
+        <b class="m0-dz-t1">把网页或文件夹拖进来</b>
+        <span class="m0-dz-t2">自动拆成可编辑的文字、图片和按钮，生成 Axure 能直接打开的原型；整个文件夹会把 CSS、JS、图片等资源一起带上</span>
         <span class="m0-dz-btn">选择文件…</span>
         <small>.html / .htm 文件，单个文件不超过 8 MB</small>
         <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
       </div>
+      <div id="m0FolderRow" style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px 10px;padding:0 22px 14px;margin-top:-8px">
+        <button type="button" class="m0-btn sm ghost" id="m0FolderBtn">选择文件夹…</button>
+        <span class="m0-folder-hint" style="font-size:11.5px;color:var(--muted);line-height:1.5">整包上传网页和它引用的资源：最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录</span>
+        <input type="file" id="m0FolderIn" webkitdirectory directory multiple hidden>
+      </div>
       <div class="m0-dz-note" id="m0ModeNote"></div>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
+    <div id="m0FolderEntry" hidden style="align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--card);font-size:12px;color:var(--ink2)"></div>
     <div class="m0-actionbar">
       <div id="m0Opts" class="m0-opts"></div>
       <div class="m0-goRow" id="m0GoRow">
@@ -684,6 +749,7 @@ function clearNewTaskDraft() {
   S.sceneKeep = null;
   try { localStorage.removeItem(LS_PENDING); } catch (e) {}
   const fi = E('m0FileIn'); if (fi) fi.value = '';
+  const fdi = E('m0FolderIn'); if (fdi) fdi.value = '';
   const fc = E('m0FileChip'); if (fc) { fc.hidden = true; fc.innerHTML = ''; }
   const rp = E('m0Run'); if (rp) { rp.hidden = true; rp.innerHTML = ''; }
   const sw = E('m0SceneWrap'); if (sw) sw.hidden = true;
@@ -769,6 +835,14 @@ function bindFileDom() {
   dz.addEventListener('click', () => pickHtmlFile());
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickHtmlFile(); } });
   E('m0FileIn').addEventListener('change', () => { const f = E('m0FileIn').files && E('m0FileIn').files[0]; E('m0FileIn').value = ''; if (f) pickFile(f); });
+  const fb = E('m0FolderBtn'); if (fb) fb.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pickFolder(); });
+  const fin = E('m0FolderIn');
+  if (fin) fin.addEventListener('change', () => {
+    const list = Array.from(fin.files || []);
+    fin.value = '';
+    try { window.__pickKind = ''; } catch (e) {}
+    onFolderInputFiles(list);
+  });
   E('m0Go').addEventListener('click', onGoClick);
   E('m0GoCancel').addEventListener('click', cancelConvert);
   E('m0Opts').addEventListener('click', (e) => { const b = e.target.closest('[data-open-set]'); if (b) { e.preventDefault(); openSettings(b.dataset.openSet || 'model'); } });
@@ -846,10 +920,32 @@ function renderOpts() {
 }
 function renderFileChip() {
   const c = E('m0FileChip'); if (!c) return;
-  if (!S.file) { c.hidden = true; c.innerHTML = ''; return; }
+  const fe = E('m0FolderEntry');
+  if (!S.file) {
+    c.hidden = true; c.innerHTML = '';
+    if (fe) { fe.hidden = true; fe.style.display = ''; fe.innerHTML = ''; }
+    return;
+  }
   c.hidden = false;
+  if (S.file.folder) {
+    c.innerHTML = `<span aria-hidden="true">▤</span><span class="nm" title="${esc(S.file.name)}">${esc(S.file.name)}</span><span class="sz">${S.file.fileCount} 个文件 · ${fmtBytes(S.file.size)}</span><span class="m0-sp"></span><button type="button" class="x" id="m0FileX" title="移除文件夹" aria-label="移除文件夹">✕</button>`;
+    E('m0FileX').onclick = () => { if (S.running) { toast('转换进行中，不能移除文件夹'); return; } S.file = null; renderFilePage(); };
+    renderFolderEntry();
+    return;
+  }
+  if (fe) { fe.hidden = true; fe.style.display = ''; fe.innerHTML = ''; }
   c.innerHTML = `<span aria-hidden="true">▤</span><span class="nm">${esc(S.file.name)}</span><span class="sz">${fmtBytes(S.file.size)}</span><span class="m0-sp"></span><button type="button" class="x" id="m0FileX" title="移除文件" aria-label="移除文件">✕</button>`;
   E('m0FileX').onclick = () => { if (S.running) { toast('转换进行中，不能移除文件'); return; } S.file = null; renderFilePage(); };
+}
+function renderFolderEntry() {
+  const host = E('m0FolderEntry'); if (!host) return;
+  if (!S.file || !S.file.folder || !Array.isArray(S.file.htmls) || S.file.htmls.length <= 1) {
+    host.hidden = true; host.style.display = ''; host.innerHTML = ''; return;
+  }
+  host.hidden = false; host.style.display = 'flex';
+  host.innerHTML = `<label for="m0EntrySel">入口页面</label><select id="m0EntrySel" class="m0-sel" aria-label="选择入口页面">${S.file.htmls.map((p) => `<option value="${esc(p)}"${p === S.file.entry ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select><span class="m0-folder-hint">用来预览和转换的页面（其它页面和资源也会一并上传）</span>`;
+  const sel = E('m0EntrySel');
+  if (sel) sel.onchange = () => { if (S.file && S.file.folder) S.file.entry = sel.value; };
 }
 function renderGo() {
   const go = E('m0Go'); if (!go) return;
@@ -859,7 +955,9 @@ function renderGo() {
   const snap = m === 'snapshot';
   const auto = m === 'auto';
   const isAi = m === 'ai';
-  let label = snap ? (S.file ? '重新读取网页' : '开始按操作还原') : (isAi ? (S.file ? '重新 AI 增强' : '开始 AI 增强') : (S.file ? '重新按页面还原' : '开始按页面还原'));
+  // 文件夹选好先让用户确认入口页，再点「开始…」（不显示成「重新…」）。
+  const hasFile = !!S.file && !S.file.folder;
+  let label = snap ? (hasFile ? '重新读取网页' : '开始按操作还原') : (isAi ? (hasFile ? '重新 AI 增强' : '开始 AI 增强') : (hasFile ? '重新按页面还原' : '开始按页面还原'));
   if (running) label = isAi ? 'AI 增强中…' : '还原中…';
   else if (snap && sceneBusy) label = '正在处理网页…';
   go.textContent = label;
@@ -872,9 +970,16 @@ function renderRunHint() {
   const m = S.opt.method; let t = '';
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   if (S.running) t = S.running.method === 'ai' ? 'AI 增强中：先生成本地基线，再分析、改写、转换并校验；右侧工作区会同步显示进度。' : '正在还原页面，完成后会自动打开结果。';
+  else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
+  else if (S.file && S.file.folder) {
+    const nm = S.file.name; const meta = `${S.file.fileCount} 个文件，${fmtBytes(S.file.size)}`;
+    if (m === 'ai' && !configuredModels().length) t = `已选好文件夹「${nm}」，但还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再开始 AI 增强。`;
+    else if (m === 'ai') t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始 AI 增强」，会先在本机生成基线。`;
+    else if (m === 'snapshot') t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按操作还原」，会先上传再扫描可保留的画面。`;
+    else t = `已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按页面还原」。文件只上传到本机任务目录，不会改动原文件夹。`;
+  }
   else if (m === 'ai' && !configuredModels().length) t = '还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再选 HTML 文件开始 AI 增强。';
   else if (m === 'ai') t = S.file ? '右边显示的是 AI 增强进度与结果；可随时切换 Axure 版本重转，AI 候选不通过门禁会自动回退基线。' : '先选一个 HTML 文件；选好后自动进入左右对照：左边看原网页，右边看 AI 增强过程与结果。';
-  else if (m === 'snapshot' && sceneBusy) t = '正在读取网页，找出点页签、弹窗、展开等操作后的画面…';
   else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始按页面还原。');
   else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
   else if (m === 'auto') t = '选好文件就会自动扫描主要画面并生成多页原型，全程在本机处理；完成后右边直接显示 Axure 结果。';
@@ -889,9 +994,15 @@ function renderRunPanel() {
   const step = (label, state) => `<span class="m0-step ${state}">${state === 'done' ? '✓' : state === 'on' ? '<span class="m0-spin sm"></span>' : '○'} ${esc(label)}</span>`;
   let h = '';
   if (run.error) {
-    h = `<div class="m0-err" style="padding:18px 10px"><b style="font-size:13.5px">转换没有完成</b><span style="max-width:560px">${esc(friendly(run.error))}</span><div class="m0-row"><button type="button" class="m0-btn sm pri" id="m0RunRetry">重试</button><button type="button" class="m0-btn sm ghost" id="m0RunPick">换一个文件</button></div></div>`;
+    const isDir = !!(S.file && S.file.folder);
+    h = `<div class="m0-err" style="padding:18px 10px"><b style="font-size:13.5px">转换没有完成</b><span style="max-width:560px">${esc(friendly(run.error))}</span><div class="m0-row"><button type="button" class="m0-btn sm pri" id="m0RunRetry">重试</button><button type="button" class="m0-btn sm ghost" id="m0RunPick">${isDir ? '换一个文件夹' : '换一个文件'}</button></div></div>`;
   } else if (run.phase === 'done') {
     h = `<div class="m0-note ok">✓ 转换完成，已生成 ${run.doneCount || 1} 个产物。</div>`;
+  } else if (run.phase === 'uploading' && run.upload) {
+    const u = run.upload;
+    h = `<div class="m0-run-hd"><span class="m0-spin"></span><b>正在上传文件夹「${esc(run.name || '')}」</b><span class="m0-run-t" id="m0RunClock">${u.done || 0} / ${u.total || 0}</span><span class="m0-sp"></span><button type="button" class="m0-btn sm ghost" id="m0RunCancel">取消等待</button></div>
+      <div class="m0-bar ind"><i></i></div>
+      <div class="m0-note">${esc(u.label || '正在准备上传…')} · 只上传到本机任务目录，不会改动原文件夹；可随时取消。</div>`;
   } else {
     const arts = run.detail ? (run.detail.artifacts || []).filter((a) => !run.artifactIds || !run.artifactIds.length || run.artifactIds.includes(a.id)) : [];
     const a = arts[0]; const stg = a ? (a.status || '') : '';
@@ -902,8 +1013,13 @@ function renderRunPanel() {
       <div class="m0-note">${a ? `后端状态：${esc(artStatusText(a))}${run.queuedWait ? '（已等待 ' + run.queuedWait + ' 秒，执行器还没开始）' : ''}${a.stage ? '（' + esc(a.stage) + '）' : ''}` : (run.legacyStage ? '本机解析中：' + esc(run.legacyStage) : (run.method === 'full' ? '正在创建任务并等待执行器…' : '正在上传并解析网页…'))} · 完成后会自动打开结果工作区。</div>`;
   }
   el.innerHTML = h;
-  const rb = E('m0RunRetry'); if (rb) rb.onclick = () => { const f = S.file; S.lastRun = null; if (f) startConvert(run.method); else { renderRunPanel(); pickHtmlFile(); } };
-  const pb = E('m0RunPick'); if (pb) pb.onclick = () => pickHtmlFile();
+  const rb = E('m0RunRetry'); if (rb) rb.onclick = () => {
+    const f = S.file; S.lastRun = null;
+    if (f && f.folder && run.method === 'snapshot') { startFolderScene(f); return; }
+    if (f) startConvert(run.method);
+    else { renderRunPanel(); pickHtmlFile(); }
+  };
+  const pb = E('m0RunPick'); if (pb) pb.onclick = () => { if (S.file && S.file.folder) pickFolder(); else pickHtmlFile(); };
   const cb = E('m0RunCancel'); if (cb) cb.onclick = cancelConvert;
 }
 function canDropHere() { return S.router.state.primary === 'web' && !S.router.state.taskId; }
@@ -916,9 +1032,143 @@ function bindDrop() {
   window.addEventListener('drop', (e) => {
     if (!hasFiles(e)) return; depth = 0; const dz = E('m0Dz'); if (dz) dz.classList.remove('over');
     if (!canDropHere()) return; e.preventDefault();
+    // 文件夹拖入：必须在 drop 事件里同步拿 webkitGetAsEntry()，之后再异步递归读取条目。
+    let entries = [];
+    try {
+      const items = e.dataTransfer && e.dataTransfer.items ? Array.from(e.dataTransfer.items) : [];
+      for (const it of items) {
+        if (!it || it.kind !== 'file') continue;
+        const en = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
+        if (en) entries.push(en);
+      }
+    } catch (err) { entries = []; }
+    if (entries.some((en) => en && en.isDirectory)) {
+      toast('正在读取文件夹…', 2200);
+      entriesFromDropped(entries).then((r) => {
+        if (!r.entries.length) { toast('文件夹是空的或没有可读取的文件', 3200); return; }
+        acceptFolder(r.entries, r.folderName, { hidden: r.preHidden || 0 });
+      }).catch((err) => { toast('读取文件夹失败：' + friendly(err), 4200); });
+      return;
+    }
     const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) pickFile(f);
   });
 }
+/* ---------------- 文件夹整包上传：收集 / 校验 / 选择入口 ---------------- */
+function onFolderInputFiles(list) {
+  const arr = Array.from(list || []);
+  if (!arr.length) return; // 用户取消
+  const entries = [];
+  let folderName = '';
+  for (const f of arr) {
+    const relRaw = String((f && f.webkitRelativePath) || (f && f.name) || '').replace(/\\/g, '/');
+    const segs = relRaw.split('/').filter(Boolean);
+    if (segs.length >= 2) {
+      if (!folderName) folderName = segs[0];
+      entries.push({ path: segs.slice(1).join('/'), file: f });
+    } else if (segs.length === 1) {
+      entries.push({ path: segs[0], file: f });
+    }
+  }
+  if (!entries.length) { toast('这个文件夹是空的（没有可读取的文件）', 3200); return; }
+  acceptFolder(entries, folderName || '文件夹');
+}
+function readDirChildren(dirEntry) {
+  return new Promise((resolve, reject) => {
+    let reader;
+    try { reader = dirEntry.createReader(); } catch (e) { reject(e); return; }
+    const all = [];
+    const next = () => {
+      try {
+        reader.readEntries((batch) => {
+          if (!batch || !batch.length) { resolve(all); return; }
+          for (const b of batch) all.push(b);
+          next();
+        }, (err) => reject(err || new Error('读取目录失败')));
+      } catch (e) { reject(e); }
+    };
+    next();
+  });
+}
+async function walkDropEntry(entry, rel, out) {
+  if (!entry) return;
+  const name = String(entry.name || '');
+  if (!name) return;
+  if (name.startsWith('.') || FOLDER_SKIP_NAMES.has(name.toLowerCase())) { out.hidden = (out.hidden || 0) + 1; return; }
+  if (entry.isDirectory) {
+    const children = await readDirChildren(entry);
+    for (const ch of children) await walkDropEntry(ch, rel ? rel + '/' + ch.name : ch.name, out);
+    return;
+  }
+  if (entry.isFile) {
+    try {
+      const file = await new Promise((resolve, reject) => entry.file((f) => resolve(f), (e) => reject(e || new Error('读取文件失败'))));
+      out.push({ path: rel || name, file });
+    } catch (e) { out.errors = (out.errors || 0) + 1; }
+  }
+}
+async function entriesFromDropped(topEntries) {
+  const tops = (topEntries || []).filter(Boolean);
+  const out = [];
+  const dirs = tops.filter((e) => e.isDirectory);
+  const onlyOneDir = dirs.length === 1 && tops.length === 1;
+  if (onlyOneDir) {
+    // 拖入一个文件夹 = 以它为根（与「选择文件夹」一致）；多顶层项则各自保留名字作为子目录。
+    const children = await readDirChildren(tops[0]);
+    for (const ch of children) await walkDropEntry(ch, ch.name, out);
+    return { entries: out, folderName: tops[0].name || '文件夹', preHidden: out.hidden || 0 };
+  }
+  for (const en of tops) await walkDropEntry(en, en.name, out);
+  return { entries: out, folderName: (dirs.length === 1 && dirs[0].name) || '拖入的文件夹', preHidden: out.hidden || 0 };
+}
+/**
+ * 选好文件夹：本地先按与后端一致的口径校验（隐藏/不支持/空/过深 → 跳过并提示；重名/超限/无 HTML → 明确报错）。
+ * 目录不自动开始：先让用户确认入口页（多个 HTML 时给下拉），再点「开始…」；真正上传发生在开始转换时。
+ */
+function acceptFolder(entries, folderName, preSkip) {
+  if (S.running) { toast('当前转换还没结束，完成后再换文件夹'); return; }
+  const list = Array.from(entries || []).filter((x) => x && x.file);
+  if (!list.length) { toast('这个文件夹是空的（没有可读取的文件）', 3200); return; }
+  const accepted = [];
+  const skipped = {};
+  if (preSkip && preSkip.hidden) skipped.hidden = (skipped.hidden || 0) + preSkip.hidden;
+  const seen = new Set();
+  let total = 0;
+  const skip = (reason) => { skipped[reason] = (skipped[reason] || 0) + 1; };
+  for (const it of list) {
+    const path = normFolderRel(String(it.path || ''));
+    if (!path) { skip('badPath'); continue; }
+    if (isFolderHiddenPath(path)) { skip('hidden'); continue; }
+    if (path.split('/').length > FOLDER_LIMITS.maxDepth) { skip('tooDeep'); continue; }
+    if (!FOLDER_ALLOWED_EXTS.has(folderExtOf(path))) { skip('unsupported'); continue; }
+    const size = Number(it.file.size) || 0;
+    if (size === 0) { skip('empty'); continue; }
+    const key = path.toLowerCase();
+    if (seen.has(key)) { toast('文件夹里有重名文件（不区分大小写）：' + path + '，请整理后重选', 4200); return; }
+    seen.add(key);
+    if (size > FOLDER_LIMITS.maxFileBytes) { toast('单个文件超过 8 MB 上限：' + path + '，请把它移出文件夹后重选', 4200); return; }
+    total += size;
+    if (total > FOLDER_LIMITS.maxTotalBytes) { toast('文件夹总大小超过 40 MB 上限，请移除大文件后重选', 4200); return; }
+    if (accepted.length >= FOLDER_LIMITS.maxFiles) { toast('文件夹文件数超过 500 个上限，请移除无关文件后重选', 4200); return; }
+    accepted.push({ path, size, file: it.file });
+  }
+  const htmls = sortFolderHtmlPaths(accepted.filter((x) => isFolderHtmlPath(x.path)).map((x) => x.path));
+  if (!htmls.length) {
+    if (skipped.tooDeep) toast('网页文件超过了 12 层目录上限，请把入口页面移到较浅的目录后再试', 4200);
+    else toast('这个文件夹里没有找到 .html / .htm 网页文件，请选择包含网页文件的文件夹', 3800);
+    return;
+  }
+  const entry = pickFolderEntry(htmls);
+  if (!entry) { toast('这个文件夹里没有可用的入口页面', 3600); return; }
+  S.file = {
+    folder: true, name: String(folderName || '文件夹').slice(0, 120), size: total,
+    fileCount: accepted.length, files: accepted, htmls, entry, cid: newId('m0c'),
+  };
+  S.lastRun = null;
+  renderFilePage();
+  const sk = folderSkipText(skipped);
+  if (sk) toast('已选好文件夹：已跳过 ' + sk + '（不会上传）', 4200);
+}
+
 function pickFile(file) {
   if (S.running) { toast('当前转换还没结束，完成后再换文件'); return; }
   const name = file.name || 'page.html';
@@ -937,6 +1187,13 @@ function onGoClick() {
   if (S.running) { toast('还有转换在进行中，稍候'); return; }
   if (S.opt.method === 'ai' && !configuredModels().length) { toast('还没有配置模型：请先在「设置 → 模型」添加并启用一个模型', 3600); openSettings('model'); return; }
   if (!S.file) { pickHtmlFile(); return; }
+  if (S.file.folder) {
+    // 文件夹：点「开始」才真正读取并上传（留出确认入口页的时机）。
+    if (S.opt.method === 'snapshot') { startFolderScene(S.file); return; }
+    if (S.opt.method === 'ai') { startConvert('ai'); return; }
+    startConvert('local');
+    return;
+  }
   if (S.opt.method === 'snapshot') startScene(S.file.file);
   else if (S.opt.method === 'ai') startConvert('ai');
   else startConvert('local');
@@ -967,7 +1224,7 @@ async function startConvert(method) {
   const rpV = S.opt.rpVersion === 9 ? 9 : 11;
   const ms = configuredModels();
   const jobId = 'm0h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: taskNameOf(f.name), rpVersion: rpV, legacyStage: '' };
+  const run = { method, cid, jobId, t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'reading', modelId: S.opt.modelId || (ms[0] && ms[0].id) || '', name: f.folder ? f.name : taskNameOf(f.name), rpVersion: rpV, legacyStage: '', folderId: null, upload: null };
   // pendingJob 状态机：提交前先落 localStorage；刷新后按 jobId 继续查进度，不重复提交
   savePending({ cid, kind: pendingKindFor(method), method, jobId: '', taskId: null, name: f.name, startedAt: run.t0 });
   runNewApi(run, f);
@@ -1040,25 +1297,125 @@ async function findLegacyTaskByJob(jobId) {
   return null;
 }
 
+/**
+ * 文件夹上传：先用元数据登记会话（后端校验路径/类型/大小/数量/入口），再逐个上传文件内容（3 路并发）。
+ * 内容逐个走 JSON+base64，不碰 server 的 16MB JSON 保护；总大小/文件数/单文件大小上限在登记与每个文件两侧都校验。
+ */
+async function uploadFolderForRun(run, f) {
+  run.phase = 'uploading';
+  run.upload = { done: 0, total: (f.files || []).length, label: '正在登记文件夹…' };
+  renderRunPanel();
+  const localFiles = Array.isArray(f.files) ? f.files : [];
+  const byPath = new Map(localFiles.map((x) => [x.path, x]));
+  const ses = await api('/api/folders', { method: 'POST', body: { name: f.name, entry: f.entry, files: localFiles.map((x) => ({ path: x.path, size: x.size })) } });
+  run.folderId = ses.folderId;
+  const accepted = Array.isArray(ses.files) ? ses.files : [];
+  run.upload.total = accepted.length;
+  run.upload.label = '已登记 ' + accepted.length + ' 个文件，开始上传…';
+  renderRunPanel();
+  let next = 0; let done = 0; let failed = null;
+  const worker = async () => {
+    while (!failed) {
+      if (run.canceled || S.running !== run) { failed = mkErr({ error: '已取消上传', code: 'E_CANCELED' }, 499); return; }
+      const idx = next++;
+      if (idx >= accepted.length) return;
+      const item = accepted[idx]; const src = byPath.get(item.path);
+      if (!src) { failed = mkErr({ error: '上传清单与本地文件不一致：' + item.path + '，请重新选择文件夹', code: 'E_FOLDER_MISMATCH' }, 400); return; }
+      try {
+        const base64 = await fileToBase64(src.file);
+        if (failed) return;
+        await api('/api/folders/' + encodeURIComponent(ses.folderId) + '/files', { method: 'POST', body: { path: item.path, base64 } });
+        done += 1;
+        if (run.upload) { run.upload.done = done; run.upload.label = '已上传 ' + done + ' / ' + accepted.length + ' 个文件'; }
+        renderRunPanel();
+      } catch (e) { failed = e; return; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (failed) throw failed;
+  if (run.canceled || S.running !== run) throw mkErr({ error: '已取消上传', code: 'E_CANCELED' }, 499);
+  run.upload.label = '文件已全部上传，正在创建任务…';
+  renderRunPanel();
+  return ses;
+}
+async function submitFolderConvert(run, f) {
+  const ses = await uploadFolderForRun(run, f);
+  if (run.canceled || S.running !== run) throw mkErr({ error: '已取消上传', code: 'E_CANCELED' }, 499);
+  run.phase = 'submitting'; renderRunPanel();
+  const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'ai' ? 'ai' : (run.method === 'auto' ? 'auto' : 'standard'));
+  // 目录每次重试都是新会话 → 用新的幂等键，避免同一个 clientRequestId 撞上「请求内容不同」的冲突。
+  const rbody = { clientRequestId: newId('m0c'), folderId: ses.folderId, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name };
+  if (bodyMethod === 'ai') rbody.options = { modelId: run.modelId || '' };
+  try {
+    const r = await api('/api/tasks/convert', { method: 'POST', body: rbody });
+    run.folderId = null; // 会话已被服务端消费
+    return r;
+  } catch (e) {
+    try { await api('/api/folders/' + encodeURIComponent(ses.folderId), { method: 'DELETE' }); } catch (x) { /* ignore */ }
+    throw e;
+  }
+}
+/** 文件夹 + 按操作还原：先上传建任务（deferArtifact），再交给场景组件恢复该任务的扫描/选择流程（不改 scene.js）。 */
+async function startFolderScene(f) {
+  if (S.running) { toast('当前转换还没结束，完成后再换文件夹'); return; }
+  if (S.opt.method === 'ai' && !configuredModels().length) { toast('还没有配置模型：请先在「设置 → 模型」添加并启用一个模型', 3600); openSettings('model'); return; }
+  if (!window.SceneUI || typeof window.SceneUI.resumeTask !== 'function') { toast('按操作还原组件没有加载，请刷新页面或重启应用', 3400); return; }
+  const wrap = E('m0SceneWrap'); if (!wrap) return;
+  const slot = E('m0SceneSlot'), sv0 = E('sceneView');
+  if (slot && sv0) { if (sv0.parentElement !== slot) slot.appendChild(sv0); sv0.hidden = false; }
+  wrap.hidden = false;
+  const rpV = S.opt.rpVersion === 9 ? 9 : 11;
+  const run = { method: 'snapshot', cid: newId('m0c'), t0: Date.now(), taskId: null, jobIds: [], artifactIds: [], detail: null, error: null, phase: 'uploading', name: f.name, rpVersion: rpV, legacyStage: '', folderId: null, upload: null };
+  S.running = run; S.lastRun = null; renderGo(); renderRunPanel();
+  let fid = null;
+  try {
+    const ses = await uploadFolderForRun(run, f);
+    fid = ses.folderId;
+    if (run.canceled || S.running !== run) throw mkErr({ error: '已取消上传', code: 'E_CANCELED' }, 499);
+    run.phase = 'submitting'; renderRunPanel();
+    const r = await api('/api/tasks', { method: 'POST', body: { clientRequestId: newId('m0c'), folderId: ses.folderId, name: f.name, title: f.name, kind: 'web', subkind: 'scene', method: 'snapshot', rpVersionRequested: rpV, deferArtifact: true } });
+    fid = null;
+    const tid = r.taskId || (r.task && r.task.id); const vid = r.versionId || (r.version && r.version.id) || 'v1';
+    if (!tid) throw new Error('本地服务没有返回任务编号');
+    S.running = null; run.folderId = null; clearPending(); renderGo(); renderRunPanel();
+    try { await refreshTasks(); } catch (e) {}
+    await window.SceneUI.resumeTask(tid, vid);
+  } catch (e) {
+    const fid2 = fid || run.folderId;
+    if (fid2) { try { await api('/api/folders/' + encodeURIComponent(fid2), { method: 'DELETE' }); } catch (x) { /* ignore */ } }
+    if (S.running === run) {
+      S.running = null; clearPending();
+      if (e && e.code === 'E_CANCELED') { run.error = null; run.phase = 'idle'; renderFilePage(); return; }
+      run.error = e; run.phase = 'failed'; renderGo(); renderRunPanel();
+      toast('读取文件夹失败：' + friendly(e), 4200);
+    }
+  }
+}
+
 /* 完整交互版：走新 API POST /api/tasks/convert（method=full）。后端执行器尚未接线时作业会停在 queued，这里超时后如实报错，不伪造成功。 */
 async function runNewApi(run, f) {
   S.running = run; S.lastRun = null;
   renderGo(); renderRunPanel();
   try {
-    run.phase = 'encoding'; renderRunPanel();
-    const htmlBase64 = await fileToBase64(f.file);
-    if (S.running !== run) return;
-    run.phase = 'submitting'; renderRunPanel();
-    const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'ai' ? 'ai' : (run.method === 'auto' ? 'auto' : 'standard'));
-    const rbody = { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name };
-    if (bodyMethod === 'ai') rbody.options = { modelId: run.modelId || '' };
-    const r = await api('/api/tasks/convert', { method: 'POST', body: rbody });
+    let r;
+    if (f.folder) {
+      r = await submitFolderConvert(run, f);
+    } else {
+      run.phase = 'encoding'; renderRunPanel();
+      const htmlBase64 = await fileToBase64(f.file);
+      if (S.running !== run) return;
+      run.phase = 'submitting'; renderRunPanel();
+      const bodyMethod = run.method === 'full' ? 'full' : (run.method === 'ai' ? 'ai' : (run.method === 'auto' ? 'auto' : 'standard'));
+      const rbody = { clientRequestId: run.cid, htmlBase64, method: bodyMethod, rpVersionRequested: run.rpVersion, name: run.name };
+      if (bodyMethod === 'ai') rbody.options = { modelId: run.modelId || '' };
+      r = await api('/api/tasks/convert', { method: 'POST', body: rbody });
+    }
     if (S.running !== run) return;
     run.taskId = r.taskId; run.jobIds = r.jobIds || []; run.artifactIds = r.artifactIds || []; run.phase = 'waiting';
     savePending({ cid: run.cid, kind: pendingKindFor(run.method), method: run.method, taskId: r.taskId, name: f.name, startedAt: run.t0 });
     renderRunPanel();
     if (run.method === 'local' || run.method === 'auto' || run.method === 'ai') {
-      // 拖入即见：任务创建后马上进结果工作区的左右对照（左原网页 iframe，右排队/生成中占位），
+      // 任务创建后马上进结果工作区的左右对照（左原网页 iframe，右排队/生成中占位），
       // 转换在后台继续；完成后工作区自己的轮询会把右栏自动换成 Axure 结果。不干等运行面板。
       try { await refreshTasks(); } catch (e) {}
       try { await openTask(r.taskId, { fromConvert: true }); } catch (e) {}
@@ -1066,6 +1423,7 @@ async function runNewApi(run, f) {
     }
     await pollRun(run);
   } catch (e) {
+    if (run.folderId) { try { await api('/api/folders/' + encodeURIComponent(run.folderId), { method: 'DELETE' }); } catch (x) { /* ignore */ } run.folderId = null; }
     if (S.running === run) {
       run.error = e; run.phase = 'failed'; S.running = null; clearPending(); renderGo(); renderRunPanel();
     }
@@ -1127,6 +1485,14 @@ async function pollRun(run) {
 async function cancelConvert() {
   const run = S.running; if (!run) return;
   run.canceled = true; S.running = null; clearPending();
+  // 文件夹上传进行中：把还没消费的上传会话删掉，上传循环看到 canceled 会自行退出，不留会话脏数据。
+  if (run.folderId) {
+    const fid = run.folderId; run.folderId = null;
+    try { await api('/api/folders/' + encodeURIComponent(fid), { method: 'DELETE' }); } catch (e) {}
+    S.lastRun = null; renderGo(); renderRunPanel();
+    toast('已取消上传文件夹', 2800);
+    return;
+  }
   // 本地转换（method=standard）与完整交互版都走新任务 API：必须取消新 Job，不能回退到旧 /api/cancel。
   if (run.taskId && run.jobIds && run.jobIds.length) {
     for (const j of run.jobIds) { try { await api('/api/jobs/' + encodeURIComponent(j) + '/cancel', { method: 'POST', body: {} }); } catch (e) {} }
@@ -1353,7 +1719,16 @@ async function pollCur() {
 }
 
 /* ---------------- 结果工作区 ---------------- */
-function sourceUrl(t, ver) { return '/api/tasks/' + encodeURIComponent(t.id) + '/versions/' + encodeURIComponent(ver.id) + '/source'; }
+function sourceUrl(t, ver) {
+  const src = (ver && ver.source) || {};
+  // 文件夹来源：iframe 走 /src/<previewKey>/<入口相对路径>，相对资源（./css/style.css 等）自然解析到同一棵资源树；
+  // 该路由不需要 cookie（沙箱 iframe 是不透明源，子资源请求带不上 cookie），HTML 仍带 sandbox CSP（不含 allow-same-origin）。
+  if (src.folder && src.entry && src.previewKey) {
+    const entry = String(src.entry).split('/').map((s) => encodeURIComponent(s)).join('/');
+    return '/src/' + encodeURIComponent(String(src.previewKey)) + '/' + entry;
+  }
+  return '/api/tasks/' + encodeURIComponent(t.id) + '/versions/' + encodeURIComponent(ver.id) + '/source';
+}
 function sourceAvailable() {
   if (!S.cur) return false;
   const ver = curVersion();
@@ -2204,7 +2579,9 @@ async function actOpen(kind) {
     if (kind === 'browser') {
       const ver = curVersion(); const src = (ver && ver.source) || {};
       if (!src.htmlName) { toast('这个任务没有可用于浏览器打开的原网页文件', 3000); return; }
-      await api('/api/open-html', { method: 'POST', body: { file: src.htmlName } });
+      // 文件夹来源：把任务与版本一起交给后端，由它按当前服务地址现生成入口 HTML 再打开（资源在 /src/<previewKey>/ 下）。
+      const rbody = src.folder ? { taskId: t.id, versionId: ver.id, file: src.htmlName } : { file: src.htmlName };
+      await api('/api/open-html', { method: 'POST', body: rbody });
       toast('已请求用浏览器打开原网页', 2400);
       return;
     }
