@@ -1869,9 +1869,9 @@ function updateBanner() {
     const long = S.poll.since && (Date.now() - S.poll.since > 45000);
     const anyFull = arts.some((a) => a.method === 'full');
     // 正常生成中的进度由右侧面板表头与占位区直接显示，不再占一整行横幅；只有长时间无进展才提示
-    if (long) {
-      if (anyFull) notes.push({ kind: 'warn', html: '「完整交互版」还在' + (allQueued ? '排队' : '生成') + '，可能耗时较长；可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「按页面还原」先出整页版。' });
-      else notes.push({ kind: 'info', html: '正在生成，完成后会自动显示在这里。' });
+    if (long && anyFull) {
+      // 普通转换的“正在生成”已经由右侧表头与占位区显示，不再重复一条横幅；只有完整交互版这种耗时长的才额外提示
+      notes.push({ kind: 'warn', html: '「完整交互版」还在' + (allQueued ? '排队' : '生成') + '，可能耗时较长；可以回到 <button type="button" class="m0-link" data-go="web-new">HTML 转原型</button> 用「按页面还原」先出整页版。' });
     }
   }
   const dg = downgradeOf(art);
