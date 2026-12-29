@@ -35,8 +35,8 @@ const INSTALLED_APP_CHROME = (() => {
 
 const CHROME_CANDIDATES = [
   BUNDLED_CHROME,
-  INSTALLED_APP_CHROME,
   process.env.CHROME_BIN,
+  INSTALLED_APP_CHROME,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
   '/usr/bin/google-chrome',
