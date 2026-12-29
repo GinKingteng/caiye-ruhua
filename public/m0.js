@@ -461,8 +461,7 @@ function buildResultDom() {
       <div class="m0-pane m0-pane-src" id="m0PaneSrc">
         <div class="m0-pane-hd">
           <span class="m0-dot" aria-hidden="true"></span><b>原网页</b><code id="m0SrcName"></code>
-        </div>
-        <div class="m0-pane-sub">
+          <span class="m0-sp"></span>
           <div class="m0-zoom" role="group" aria-label="网页缩放">
             <button type="button" id="m0ZoomOut" title="缩小网页" aria-label="缩小网页">−</button>
             <button type="button" id="m0ZoomVal" title="恢复原始比例（100%）">100%</button>
@@ -526,7 +525,7 @@ function renderTaskList() {
     return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}">
       <span class="ic" aria-hidden="true">${ic}</span>
       <span class="tt"><span class="nm" data-no-i18n title="${esc(t.name || '')}">${esc(t.name || '未命名任务')}</span>
-        <span class="sub"><span class="m0-badge">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i>${taskSubPartsHtml(t)}</span></span>
+        <span class="sub"><span class="m0-badge k-${esc(primaryOfTask(t))}">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i>${taskSubPartsHtml(t)}</span></span>
       <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
     </div>`;
   }).join('');
@@ -1674,7 +1673,7 @@ function artChipHtml(a, active, showType = true) {
   return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st)}">
     ${showType ? `<span class="m0-tb ${type.cls}">${esc(type.text)}</span>` : ''}
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
-    <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span> · <span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? ' · <span class="ai">✦ AI 增强</span>' : ''}${dg ? ' · <span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
+    <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span><span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? '<span class="m0-ai-tag">✦ AI 增强</span>' : ''}${dg ? '<span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
   </button>`;
 }
 function runtimeChipHtml(a) {
@@ -1686,7 +1685,7 @@ function runtimeChipHtml(a) {
 function statusShort(a) { const st = a.status || 'done'; return st === 'done' ? '可打开' : artStatusText(a); }
 function renderSourceDecor() {
   const ver = curVersion(); const src = (ver && ver.source) || {};
-  const nameEl = E('m0SrcName'); if (nameEl) { nameEl.textContent = src.htmlName || (src.htmlPath ? String(src.htmlPath).split(/[\\/]/).pop() : '原网页'); nameEl.title = src.htmlPath || ''; }
+  const nameEl = E('m0SrcName'); if (nameEl) { const nmTxt = src.htmlName || (src.htmlPath ? String(src.htmlPath).split(/[\\/]/).pop() : '原网页'); nameEl.textContent = nmTxt; nameEl.title = src.htmlPath || nmTxt; const hdB = nameEl.parentElement && nameEl.parentElement.querySelector('b'); if (hdB) hdB.title = nmTxt; }
   const msg = E('m0PhMsg'); if (!msg) return;
   const avail = !!(ver && ver.source && !src.sourceMissing);
   if (avail) { msg.style.display = 'none'; msg.innerHTML = ''; }
