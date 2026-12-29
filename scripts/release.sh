@@ -35,6 +35,43 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 # 导入回归门禁（评测报告里的 P0 退化点：表单语义 / 浮层综合夹具 / 交互 / 表格）
 "$NODE" "$HERE/scripts/import-gate.mjs" | tail -12
 
+echo "== 4.1/5 转换保真度量（manifest 6 样本 + 退化门禁）=="
+# 固定样本集（tests/baseline/manifest.json）+ 与最近一份 baseline 比 delta（--prev），退化即 exit 1。
+# 为什么这样接：
+#   · 只在本机仓库的 tests/baseline/ 里找「最近一份 baseline」（*.json，排除 manifest.json）；
+#     该目录下 *.json 基线被 .gitignore 忽略，每台机器各自积累，因此用「最近一份」而不是仓库里的固定路径。
+#   · 带 prev 时 audit-metrics 逐指标按 GATES（方向+容差）判退化；退化、缺失/null/unknown/not-run
+#     （未验证）都会 exit 1，由 set -e 拦住发布。
+#   · 没有 prev（首次建立基线）时：明确打印「未验证（无上一份 baseline）」，只跑旧的 M7a 阈值门禁并写出新基线。
+#     这是「未验证」而不是「通过」；跑完这一轮后下一轮就有可比的 baseline。
+#   · 如果最近一份 baseline 的样本集/文件名集合与 manifest 不一致（例如某次跑的是 --all），
+#     audit-metrics 会把总量指标判为不可比（未验证）并 exit 1 —— 需要先确认它来自同一 6 样本集
+#     或跑一次不带 --prev 的 manifest audit 重建基线。
+#   · 真实转换 + 截图，耗时约 1 分钟（本机实测 6 样本约 45s），放在 import-gate 之后、UI 走查之前。
+PREV_BASELINE="$(ls -t "$HERE/tests/baseline/"*.json 2>/dev/null | grep -v '/manifest\.json$' | head -1 || true)"
+if [ -n "$PREV_BASELINE" ]; then
+  echo "  上一份 baseline：$PREV_BASELINE"
+  PORT=7799 "$NODE" "$HERE/scripts/audit-metrics.mjs" --manifest "$HERE/tests/baseline/manifest.json" --prev "$PREV_BASELINE"
+else
+  echo "  ！未验证（没有上一份 baseline）：只跑 manifest 6 样本并写新基线，不做 delta 退化门禁"
+  PORT=7799 "$NODE" "$HERE/scripts/audit-metrics.mjs" --manifest "$HERE/tests/baseline/manifest.json"
+fi
+
+echo "== 4.1b/5 本地 20 真实样本回归 =="
+# 真实样本来自 ~/Documents/青藤原型/import-*.html（sha256 去重取最近 20），只在本机读取、不进仓库。
+# 本地样本目录/文件不存在时 real-samples.mjs 会明确打印 SKIP 并 exit 0（未验证而非静默通过）。
+# 这一步依赖本机真实样本目录、耗时数分钟（20 个样本完整转换）；若本机没有样本或需要提速，
+# 可用 CAIYE_SKIP_REAL_SAMPLES=1 明确跳过（会打印 skip，未验证）。
+if [ "${CAIYE_SKIP_REAL_SAMPLES:-0}" = "1" ]; then
+  echo "  SKIP 20 真实样本回归：CAIYE_SKIP_REAL_SAMPLES=1（未验证）"
+else
+  PORT=7799 "$NODE" "$HERE/scripts/real-samples.mjs" --count 20
+fi
+
+echo "== 4.1c/5 交互结构门禁（ix-gate：rp-read 读 .rp 结构断言）=="
+# 自起隔离实例（随机端口 + 临时数据），不依赖 7799 的状态；断言页数/动作数/页面引用/悬空引用/命名可读。
+"$NODE" "$HERE/scripts/ix-gate.mjs"
+
 # UI 走查：只测「用户一上手会碰、且一碰就能看见」的路径。
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4

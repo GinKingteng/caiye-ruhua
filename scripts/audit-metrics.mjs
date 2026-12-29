@@ -6,10 +6,25 @@
  * 每轮迭代前后都跑这个，把结果存到 tests/baseline/<版本>.json，就能看出是进还是退。
  *
  * 用法：
- *   node scripts/audit-metrics.mjs tests/fixtures/powergrid.html [端口]
- *   node scripts/audit-metrics.mjs tests/fixtures/*.html     # 批量
- *   node scripts/audit-metrics.mjs --all                     # 跑 fixtures 下全部
+ *   PORT=7799 node scripts/audit-metrics.mjs tests/fixtures/powergrid.html   # 单个样本（端口用 PORT 环境变量，默认 7788）
+ *   PORT=7799 node scripts/audit-metrics.mjs tests/fixtures/*.html           # 按位置参数批量（旧用法，保持不变）
+ *   node scripts/audit-metrics.mjs --all                     # 跑 fixtures 下全部 .html（旧用法，保持不变）
  *   node scripts/audit-metrics.mjs --all --static            # 不启浏览器，用静态文本抽取（降级口径，数字不可与 dom 口径混比）
+ *
+ *   # ↓ 固定样本集 + 与上一份 baseline 比退化（新用法；默认行为不带 --prev 时不变）
+ *   node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json
+ *   node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json --prev tests/baseline/<上一份>.json
+ *   node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json --prev <上一份>.json --out /tmp/audit.json
+ *   node scripts/audit-metrics.mjs --help
+ *
+ *   --manifest <path>  按清单 fixtures 列表跑（样本集不再靠位置参数浮动）；结果 JSON 里带 manifest 指纹。
+ *   --prev <path>      读上一份 baseline（本脚本写出的 {stamp,total,warnings,results} 结构），对「每个可量化指标」
+ *                      做退化判断（方向 + 容差，见下方 GATES 表），退化即 exit 1。
+ *                      指标缺失 / null / unknown / not-run 一律记为「未验证」，不算 PASS，整体也不能判通过。
+ *                      样本集指纹不同（或旧 baseline 文件名集合对不上）时总量指标不可比，同样记未验证。
+ *   --out <path>       把结果 JSON 写到指定路径（默认仍写 tests/baseline/<stamp>.json）。
+ *   --verbose          打印逐样本门禁的全部行（默认只打印非 PASS 明细）。
+ *   结果 JSON 在默认 4 个键之外，会按需带 manifest / prev / gates 三个键（带 --prev 时写 prev 与 gates）。
  *
  * ═══════════════════════════════════════════════════════════════════════
  * 口径说明书（每个指标一句话，照着这段能复现出同样的数字）
@@ -61,11 +76,13 @@
  * ═══════════════════════════════════════════════════════════════════════
  */
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, relative } from 'node:path';
+import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { loadManifest, loadPrev, computeGates, printGates } from './fidelity/gates.mjs';
 
 const PORT = process.env.PORT || 7788;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -97,6 +114,37 @@ const ROOT = resolve(import.meta.dirname, '..');
 
 const ARGS = process.argv.slice(2);
 const STATIC_TEXT = ARGS.includes('--static');       // 强制走降级文本口径
+
+// 取 `--flag value` 或 `--flag=value` 的值；没有则返回 null。
+function flagValue(name) {
+  const i = ARGS.indexOf(name);
+  if (i >= 0 && ARGS[i + 1] && !ARGS[i + 1].startsWith('-')) return ARGS[i + 1];
+  const eq = ARGS.find(a => a.startsWith(name + '='));
+  return eq ? eq.slice(name.length + 1) : null;
+}
+const VALUE_FLAGS = new Set(['--manifest', '--prev', '--out']);
+const MANIFEST_ARG = flagValue('--manifest');
+const PREV_ARG = flagValue('--prev');
+const OUT_ARG = flagValue('--out');
+const SHOW_HELP = ARGS.includes('--help') || ARGS.includes('-h');
+const VERBOSE = ARGS.includes('--verbose');
+
+const USAGE = [
+  '用法：',
+  '  PORT=<端口> node scripts/audit-metrics.mjs <fixture.html> ...      # 旧用法：位置参数逐个跑',
+  '  node scripts/audit-metrics.mjs --all [--static]                    # 旧用法：跑 tests/fixtures 下全部 .html',
+  '  node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json [--prev <上一份.json>] [--out <结果.json>] [--verbose]',
+  '  node scripts/audit-metrics.mjs --help',
+  '',
+  '  --manifest <path>   按清单 fixtures 固定样本集（样本数不再浮动）；结果 JSON 带 manifest 指纹。',
+  '  --prev <path>       读上一份 baseline（{stamp,total,warnings,results} 结构），逐指标按 GATES（方向+容差）判退化：',
+  '                      任何一项退化 → exit 1；指标缺失/null/unknown/not-run → 「未验证」，不算 PASS，整体也不能通过。',
+  '  --out <path>        结果 JSON 写到指定路径（默认 tests/baseline/<stamp>.json）。',
+  '  --verbose           打印逐样本门禁的全部行（默认只打印非 PASS 明细）。',
+  '',
+  '  不带 --prev 时默认行为与原脚本一致（仍只有旧的 M7>阈值 硬门禁）；--prev 是增量门禁，不替换它。',
+].join('\n');
+
 const warnings = [];
 
 function warn(msg) {
@@ -934,11 +982,41 @@ async function measure(file) {
 // 七、主流程
 // ───────────────────────────────────────────────────────────────
 
-const files = ARGS.filter(a => !a.startsWith('--'));
-const targets = ARGS.includes('--all') || !files.length ? listFixtures() : files;
+if (SHOW_HELP) { console.log(USAGE); process.exit(0); }
+
+// 位置参数（旧用法）：跳过带值的 flag 及其值
+const files = [];
+for (let i = 0; i < ARGS.length; i++) {
+  const a = ARGS[i];
+  if (VALUE_FLAGS.has(a)) { i++; continue; }
+  if (a.startsWith('-')) continue;
+  files.push(a);
+}
+
+let manifestInfo = null;
+if (MANIFEST_ARG) {
+  try { manifestInfo = loadManifest(resolve(MANIFEST_ARG), ROOT); }
+  catch (e) { console.error('manifest 读取失败：' + (e.message || e)); process.exit(1); }
+}
+let prevInfo = null;
+if (PREV_ARG) {
+  const prevAbs = resolve(PREV_ARG);
+  if (!existsSync(prevAbs)) { console.error('--prev 文件不存在：' + prevAbs); process.exit(1); }
+  try { prevInfo = loadPrev(prevAbs); }
+  catch (e) { console.error('--prev 读取失败：' + (e.message || e)); process.exit(1); }
+}
+if (prevInfo && !manifestInfo) {
+  console.error('--prev 需要与 --manifest 一起用（没有 manifest 无法判定样本集/指纹是否一致）');
+  process.exit(1);
+}
+
+const targets = manifestInfo
+  ? manifestInfo.fixtures.map(f => f.abs)
+  : (ARGS.includes('--all') || !files.length ? listFixtures() : files);
 
 const results = [];
 console.log(`  端口 ${PORT}${STATIC_TEXT ? '（--static：M4 走降级口径）' : ''}`);
+if (manifestInfo) console.log(`  manifest ${manifestInfo.rel}（${manifestInfo.fixtures.length} 样本，指纹 ${manifestInfo.fingerprint.slice(0, 12)}…）`);
 for (const f of targets) {
   process.stdout.write(`  ${basename(f).padEnd(22)} `);
   try {
@@ -998,12 +1076,44 @@ if (ok.length) {
   }
 
   // 存基线，供下一轮对比
+  // 默认 4 键（stamp/total/warnings/results）与原脚本完全一致；
+  // 带 --manifest 时补 manifest 指纹；带 --prev 时补 prev 指针与 gates（退化门禁逐指标明细）。
   const outDir = join(ROOT, 'tests', 'baseline');
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const outFile = join(outDir, `${stamp}.json`);
-  writeFileSync(outFile, JSON.stringify({ stamp, total, warnings, results }, null, 2), 'utf8');
-  console.log('  已存 ' + outFile.replace(ROOT + '/', ''));
+  const payload = { stamp, total, warnings, results };
+  if (manifestInfo) {
+    payload.manifest = {
+      path: manifestInfo.rel, schema: manifestInfo.schema, version: manifestInfo.version,
+      fingerprint: manifestInfo.fingerprint,
+      fixtures: manifestInfo.fixtures.map(f => ({
+        id: f.id, file: f.file, hasExpect: f.hasExpect, expectJson: f.expectJson,
+        sizeMismatchHistory: f.sizeMismatchHistory, sha256: f.sha256,
+      })),
+    };
+  }
+  let gates = null;
+  if (prevInfo) {
+    gates = computeGates(manifestInfo, prevInfo, results, total);
+    payload.prev = {
+      path: prevInfo.path, stamp: prevInfo.stamp,
+      files: prevInfo.total.files ?? prevInfo.results.length,
+      manifestFingerprint: prevInfo.manifestFingerprint,
+    };
+    payload.gates = gates;
+  }
+  const outFile = OUT_ARG ? resolve(OUT_ARG) : join(outDir, `${stamp}.json`);
+  const outParent = dirname(outFile);
+  if (!existsSync(outParent)) mkdirSync(outParent, { recursive: true });
+  writeFileSync(outFile, JSON.stringify(payload, null, 2), 'utf8');
+  console.log('  已存 ' + (outFile.startsWith(ROOT + '/') ? outFile.replace(ROOT + '/', '') : outFile));
+  if (gates) {
+    printGates(gates, VERBOSE);
+    if (!gates.ok) process.exitCode = 1;
+  }
+}
+if (!ok.length && prevInfo) {
+  console.error('  没有可用样本，退化门禁无法判定（未验证，不算通过）');
+  process.exitCode = 1;
 }
 
 // ── R8 视觉门禁：M7 超过阈值就 fail，并把逐样本结果写到 /tmp 便于发布判据留档 ──
@@ -1021,7 +1131,7 @@ if (ok.length) {
   const unknown = samples.filter(s => s.visualDiff == null);
   const gate = {
     generatedAt: new Date().toISOString(),
-    metric: 'M7 视觉差异（源页截图 vs Axure 渲染，mean %，越低越好）',
+    metric: 'M7a 离线代理视觉差异（源页截图 vs Pillow 01-preview.png，非 Axure 渲染；mean %，越低越好）',
     thresholdPct: VISUAL_GATE_PCT,
     ok: over.length === 0,
     total: samples.length,
@@ -1036,7 +1146,7 @@ if (ok.length) {
   const detail = over.length
     ? `超阈值：${over.map(s => `${s.file} ${s.visualDiff}%>${VISUAL_GATE_PCT}%`).join('、')}`
     : (unknown.length ? `无可用样本：${unknown.map(s => s.file).join('、')}` : '全部样本在阈值内');
-  console.log(`  M7 门禁 ${gate.ok ? 'PASS' : 'FAIL'}（阈值 ${VISUAL_GATE_PCT}%）：${detail}`);
+  console.log(`  M7a 离线代理门禁 ${gate.ok ? 'PASS' : 'FAIL'}（阈值 ${VISUAL_GATE_PCT}%）：${detail}`);
   console.log(`  门禁结果已写 ${gatePath}`);
   if (!gate.ok) process.exitCode = 1;
 }
