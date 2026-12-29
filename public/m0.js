@@ -1517,10 +1517,19 @@ function renderShotInto(el, art, page) {
     el.innerHTML = '<div class="m0-shot-ph err"><b>结果图暂不可用</b><span>' + esc(shotErrText(e, art, page)) + '</span><button type="button" class="m0-btn sm" data-retry-shot>重试</button></div>';
   });
 }
+function keepShotScrollFor(el) {
+  // 切换页签前记下右栏结果图滚到的位置：放大后可能纵向/横向滚到某处看细节，新图载入后要停回原位，不能跳回左上
+  try { S.shotKeep = el ? { id: el.id, left: Math.round(el.scrollLeft || 0), top: Math.round(el.scrollTop || 0) } : null; } catch (e) { S.shotKeep = null; }
+}
+function restoreShotScroll(el) {
+  const k = S.shotKeep; if (!k || !el || el.id !== k.id) return;
+  S.shotKeep = null;
+  try { el.scrollLeft = k.left; el.scrollTop = k.top; } catch (e) {}
+}
 function setShotImg(el, url, art, page) {
   el.innerHTML = '';
   const img = new Image(); img.alt = artLabel(art) + ' · 第 ' + page + ' 页 · Axure 结果图'; img.draggable = false;
-  img.addEventListener('load', () => { try { applyZoom(); } catch (e) {} });
+  img.addEventListener('load', () => { try { applyZoom(); } catch (e) {} restoreShotScroll(el); });
   img.src = url;
   // 结果图可点击/回车放大查看（短图也能看清），Esc 或点击关闭
   img.title = '点击放大查看'; img.tabIndex = 0; img.setAttribute('role', 'button'); img.setAttribute('aria-label', '点击放大查看');
@@ -1760,11 +1769,17 @@ function renderHeadAB() {
 function renderPageBar() {
   const bar = E('m0PageBar'); if (!bar) return;
   const v = curView(); const art = curArtifact();
-  if (!v || !art) { bar.innerHTML = ''; return; }
+  if (!v || !art) { bar.innerHTML = ''; bar.dataset.pgkey = ''; return; }
+  // 重绘前记下页签条的滚动位置与键盘焦点：点击页签会重建这一行，不能让页签条回到“当前页居中”而跳动
+  const prevSc = E('m0PgScroll');
+  const prevSl = prevSc ? prevSc.scrollLeft : null;
+  const prevFocus = prevSc && document.activeElement && prevSc.contains(document.activeElement) ? document.activeElement : null;
+  const prevFocusKey = prevFocus && prevFocus.dataset && prevFocus.dataset.page ? (prevFocus.dataset.page + '|' + (prevFocus.dataset.side || 'a')) : '';
+  const prevFocusId = prevFocus && prevFocus.id ? prevFocus.id : '';
   const abMode = !!v.ab;
   const legA = isLegacyArt(art);
   const n = legA ? 1 : Math.max(1, pageCountOf(art));
-  if (n <= 1 && !abMode && !legA) { bar.innerHTML = ''; return; }
+  if (n <= 1 && !abMode && !legA) { bar.innerHTML = ''; bar.dataset.pgkey = ''; return; }
   const listOf = (a) => { const pages = pagesOf(a); const cnt = Math.max(1, pageCountOf(a)); return pages.length ? pages : Array.from({ length: cnt }, (_, i) => ({ index: i + 1, name: '', title: '' })); };
   let h = '';
   if (n > 1 || abMode) {
@@ -1783,7 +1798,7 @@ function renderPageBar() {
       h += `${(n > 1 || abMode) ? '<span class="m0-pgs-sep"></span>' : ''}<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag b">B</i><span class="m0-pgs-nm" title="${esc(artLabel(b))}">${esc(artLabel(b))}</span></span><span class="m0-pglist">${bList}</span></span>`;
     }
   }
-  if (!h) { bar.innerHTML = ''; return; }
+  if (!h) { bar.innerHTML = ''; bar.dataset.pgkey = ''; return; }
   const pos = (!abMode && n > 1) ? `<span class="m0-pgpos">第 ${v.page || 1} / ${n} 页</span>` : '';
   bar.innerHTML = `<div class="m0-pgrow">`
     + `<span class="m0-pgtag">页面</span>`
@@ -1791,12 +1806,32 @@ function renderPageBar() {
     + `<div class="m0-pgscroll" id="m0PgScroll">${h}</div>`
     + `<button type="button" class="m0-pgsc" id="m0PgNext" data-dir="next" aria-label="向后翻页" title="向后翻页">›</button>`
     + pos + `</div>`;
-  // 初始滚动到当前页；箭头显隐跟随是否溢出（页多时出现）；竖向滚轮也能横向滑
+  // 页签条的滚动位置：重绘时沿用用户当前的位置，不因点击而重新居中；
+  // 只有首次渲染/切换产物（页签组变了）才把当前页居中；选中页签完全滚出视野时才最小滚动把它带回边缘
   try {
     const sc = E('m0PgScroll');
     if (sc) {
+      const key = [art.id, v.ab ? 'ab' : '', v.ab ? (v.bArtifactId || '') : '', n, v.ab && bArtifactOf() ? Math.max(1, pageCountOf(bArtifactOf())) : 0].join('|');
+      const same = bar.dataset.pgkey === key && prevSl != null;
       const on = sc.querySelector('.m0-pg.on');
-      if (on) sc.scrollLeft = Math.max(0, on.offsetLeft - Math.round(sc.clientWidth / 2) + Math.round(on.offsetWidth / 2));
+      if (same) sc.scrollLeft = prevSl;
+      if (on && !same) {
+        // 用视口矩形算选中页签在滚动内容里的真实位置（offsetLeft 的坐标系会随外层定位而变，不能直接拿来居中）
+        const sr = sc.getBoundingClientRect(); const or_ = on.getBoundingClientRect();
+        const leftIn = Math.round(or_.left - sr.left + sc.scrollLeft), wOn = Math.round(or_.width);
+        const maxSl = Math.max(0, sc.scrollWidth - sc.clientWidth);
+        sc.scrollLeft = Math.min(maxSl, Math.max(0, Math.round(leftIn - sc.clientWidth / 2 + wOn / 2)));
+      }
+      bar.dataset.pgkey = key;
+      // 重绘会把旧按钮换掉：键盘焦点回到同 data-page 的新按钮，且不触发浏览器滚动
+      if (prevFocusKey) {
+        const cut = prevFocusKey.indexOf('|'); const pg = prevFocusKey.slice(0, cut), sd = prevFocusKey.slice(cut + 1);
+        const nb = sc.querySelector('.m0-pg[data-page="' + pg + '"][data-side="' + sd + '"]');
+        if (nb) { try { nb.focus({ preventScroll: true }); } catch (e) { try { nb.focus(); } catch (e2) {} } }
+      } else if (prevFocusId) {
+        const nb = E(prevFocusId);
+        if (nb) { try { nb.focus({ preventScroll: true }); } catch (e) {} }
+      }
       sc.addEventListener('scroll', () => { try { updatePageBarArrows(); } catch (e) {} }, { passive: true });
       sc.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { sc.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
     }
@@ -2038,6 +2073,7 @@ function setPage(side, page) {
   const prev = S.memStore[art.id] || {};
   const memNow = validateMemory(S.memStore[art.id], art);
   writeMem(art, { page, scrollTop: memNow ? memNow.scrollTop : 0, zoom: prev.zoom === undefined ? 'fit' : prev.zoom });
+  { const vv = curView(); const target = side === 'b' ? E('m0ShotB') : (vv && vv.ab ? E('m0ShotA') : E('m0ShotSingle')); keepShotScrollFor(target); }
   interact(); saveViews();
   renderPageBar(); renderShots(); updateResetUI(); updateBanner();
 }
