@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>青藤测试站 · 首页</title>
+  <link rel="stylesheet" href="css/site.css">
+  <style>
+    @import "css/base.css";
+    .inline-bg { background: url(img/bg.png) no-repeat; height: 8px; }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <img class="logo" src="img/logo.png" srcset="img/logo.png 1x, img/logo@2x.png 2x" alt="站点标志" width="16" height="16">
+    <h1 id="title">文件夹整包上传测试站</h1>
+  </header>
+  <main>
+    <p id="js-text">脚本还没运行</p>
+    <button id="toggle" type="button">点我切换内容</button>
+    <p id="click-out">初始内容</p>
+    <div class="inline-bg" aria-hidden="true"></div>
+    <img class="photo" src="./img/logo.png" alt="二级相对引用" width="16" height="16">
+    <nav><a href="about.html">关于页</a> · <a href="sub/page2.html">子目录页</a> · <a href="abs-root.html">根绝对路径页</a> · <a href="base-test.html">base 页</a></nav>
+  </main>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -483,6 +483,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 panel.title = T("选一个原型文件夹", "Choose a prototype folder")
                 panel.message = T("选择包含 .rp / .zip 或 HTML 文件的文件夹，会先打包再上传", "Choose a folder containing .rp / .zip or HTML files; it will be zipped and uploaded")
                 panel.prompt = T("选择这个文件夹", "Choose This Folder")
+            } else if kind == "html-dir" {
+                // 「HTML 转原型」选择文件夹（input[webkitdirectory]）：只选目录，把整包 HTML/CSS/JS/图片等交给网页上传。
+                panel.allowsMultipleSelection = false
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.title = T("选一个网页文件夹", "Choose a webpage folder")
+                panel.message = T("选择包含 HTML 和它引用的 CSS、JS、图片等资源的文件夹", "Choose a folder containing an HTML page and the CSS, JS and images it references")
+                panel.prompt = T("选择这个文件夹", "Choose This Folder")
             } else if kind == "proto" {
                 panel.title = T("选一个原型文件", "Choose a prototype file")
                 panel.message = T("选 .rp / .zip / .html / .htm，检查原型问题并对规范做比对", "Pick an .rp / .zip / .html / .htm file to check prototype issues and spec compliance")

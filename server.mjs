@@ -22,6 +22,7 @@ import { createTaskStore } from './lib/task-store.mjs';
 import { createTaskApi } from './lib/task-api.mjs';
 import { createTaskWorker } from './lib/task-worker.mjs';
 import { createAiEnhancer } from './lib/ai-enhance.mjs';
+import { serveFolderPreview, buildConvertHtml as buildFolderConvertHtml } from './lib/folder-site.mjs';
 import { mountScene } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
@@ -391,7 +392,11 @@ try {
 try { mkdirSync(OUT, { recursive: true }); } catch { /* 目录由后续写入再建 */ }
 const taskStore = createTaskStore({ dataDir: DATA_DIR, outDir: OUT });
 try { taskStore.recoverJobs(); } catch (e) { console.error('[tasks] recoverJobs 失败：', (e && e.stack) || e); }
-const taskApi = createTaskApi({ store: taskStore, getOutDir: () => OUT, getSnapshotService: () => scene });
+const taskApi = createTaskApi({
+  store: taskStore, getOutDir: () => OUT, getSnapshotService: () => scene,
+  // 文件夹整包上传：入口 HTML 里的资源引用按当前服务实例的地址重写（/src/<previewKey>/…）。
+  getOrigin: () => `http://127.0.0.1:${PORT}`,
+});
 // 新任务 API 的后台执行器（M0 接续）：只消费 queued 的 convert/derive(standard) Job；
 // 内部走回环 /api/import-html 复用旧流水线，不写旧 history（internalTask=true），也不会出现在旧任务列表里。
 const internalConvert = async ({ htmlBuf, name, rpVersion }) => {
@@ -415,6 +420,13 @@ const taskWorker = createTaskWorker({
   outDir: OUT,
   pollMs: 400,
   convert: internalConvert,
+  // 文件夹版本：source.html 是保存时的快照；执行前按当前端口重新生成入口 HTML（资源绝对 URL + base）。
+  // 单文件版本 source.siteDir 不存在，原样返回，不改变旧链路。
+  prepareHtml: ({ htmlBuf, version }) => {
+    const src = version && version.source;
+    if (!src || !src.siteDir || !src.entry) return htmlBuf;
+    return buildFolderConvertHtml({ outRoot: OUT, source: src, origin: `http://127.0.0.1:${PORT}` });
+  },
   // 场景快照（M0 场景快照走新任务 API）：复用同一套扫描/采集/编译，由本 worker 驱动并把进度写回任务库
   snapshot: async (args) => scene.runTaskSnapshot(args),
   // AI 增强：外部第二意见（ARH 重写 → 本地转换 → 确定性门禁；失败/未通过回退基线）
@@ -4594,7 +4606,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, changed, enabled: usage.isEnabled() });
     }
     // 共识 v3.1 新 API（/api/tasks、/api/jobs、/api/artifacts）：沿用上面的鉴权（X-Caiye-Token 或本机 cookie），旧接口此前均已处理，不受影响
-    if (path === '/api/tasks' || path.startsWith('/api/tasks/') || path.startsWith('/api/jobs/') || path.startsWith('/api/artifacts/')) {
+    if (path === '/api/tasks' || path.startsWith('/api/tasks/') || path.startsWith('/api/jobs/') || path.startsWith('/api/artifacts/') || path === '/api/folders' || path.startsWith('/api/folders/')) {
       const handled = await taskApi.handle(req, res, { path, url, send, readBody });
       if (handled !== false) return;
     }
@@ -4627,6 +4639,13 @@ const server = http.createServer(async (req, res) => {
       const type = ext === 'css' ? 'text/css' : (ext === 'js' || ext === 'mjs') ? 'text/javascript' : ext === 'json' ? 'application/json' : 'application/octet-stream';
       res.setHeader('Cache-Control', 'no-store');
       return send(res, 200, readFileSync(f), type + '; charset=utf-8');
+    }
+    // 文件夹来源的源网页预览：/src/<previewKey>/<相对路径> → OUT/<previewKey>/web/<相对路径>。
+    // previewKey 是 128bit 随机值，URL 内相对地址（./css/style.css 等）天然解析到同一路由；
+    // 不依赖 cookie（沙箱 iframe 是不透明源，子资源请求带不上 cookie）。HTML 仍走 sandbox CSP，不加 allow-same-origin。
+    if ((req.method === 'GET' || req.method === 'HEAD') && path.startsWith('/src/')) {
+      serveFolderPreview(req, res, { outRoot: OUT, pathname: path });
+      return;
     }
     if (req.method === 'GET' && path === '/api/check') {
     const _u = new URL(req.url, 'http://x');
@@ -5653,6 +5672,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/open-html') {
       const body = await readBody(req);
+      // 文件夹来源任务：按当前服务地址生成一份入口 HTML（资源指向 /src/<previewKey>/…）再打开，
+      // 重启后/换端口也能在系统浏览器里看到完整资源（需要本服务在运行）。
+      if (body.taskId && body.versionId) {
+        let task = null;
+        try { task = taskStore.getTask(String(body.taskId)); } catch { task = null; }
+        const ver = task && (task.versions || []).find((v) => v.id === String(body.versionId));
+        const src = ver && ver.source;
+        if (src && src.siteDir && src.entry) {
+          try {
+            const buf = buildFolderConvertHtml({ outRoot: OUT, source: src, origin: `http://127.0.0.1:${PORT}` });
+            const name = 'import-folder-' + randomBytes(6).toString('hex') + '.html';
+            const f = join(OUT, name);
+            writeFileSync(f, buf);
+            if (process.env.PROTO_OPEN_NOOP === '1') return send(res, 200, { ok: true, file: name, path: f, noop: true });
+            const ok = openPath(f);
+            if (!ok) return send(res, 500, { ok: false, error: '没能打开系统默认浏览器。请手动打开这个文件，或在系统设置里检查默认浏览器。' });
+            return send(res, 200, { ok: true, file: name, path: f });
+          } catch (e) {
+            return send(res, Number.isFinite(e && e.status) ? e.status : 500, { ok: false, code: (e && e.code) || 'E_OPEN_FAILED', error: (e && e.message) || '生成可打开的原网页失败' });
+          }
+        }
+      }
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { error: '文件不在了' });
       const ok = openPath(f);
