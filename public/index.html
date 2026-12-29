@@ -19,34 +19,38 @@
 *{margin:0;padding:0;box-sizing:border-box}
 :root{
   color-scheme: light;
-  /* 浅色：参照磁海拾贝——中性灰底、纯白卡片、蓝色强调 */
-  --bg:#F4F5F7; --card:#FFFFFF; --sunken:#EBEDF0; --card2:#F7F8FA;
+  /* 浅色：中性灰蓝底、纯白卡片、蓝色强调（文字色与对比度保持不变） */
+  --bg:#F2F4F8; --card:#FFFFFF; --sunken:#EDF0F5; --card2:#F7F9FC;
   --brand:#2563EB; --brand-h:#1D4ED8; --brand-a:#1E40AF;
   --brand-w:#EFF4FF; --brand-b:#C8D8FA;
-  --line:#E5E8EC; --line-in:#D3D8DF;
+  --line:#E6E9F0; --line-in:#D2D8E3;
   --ink:#181B20; --ink2:#5A626E; --muted:#69707A; --faint:#B4B9C2;
   --danger:#C33C2C; --danger-w:#FCEEEC;
   --warn:#8F6712; --warn-w:#FBF4E4;
   --ok:#18794E;
-  --r-lg:16px; --r-md:12px; --r-sm:8px; --r-xs:6px;
+  --r-lg:18px; --r-md:12px; --r-sm:9px; --r-xs:6px;
+  --stage:#F3F6FA; --hair:#EEF1F6;
   --sh-1:0 0 0 1px var(--line);
   --sh-2:0 8px 24px rgba(20,24,32,.09), 0 2px 6px rgba(20,24,32,.05);
   --sh-3:0 22px 56px rgba(20,24,32,.18), 0 4px 12px rgba(20,24,32,.08);
+  --sh-card:0 1px 2px rgba(16,24,40,.03), 0 12px 32px rgba(16,24,40,.05);
 }
 /* 深色：走 macOS 原生深灰，不给纯黑 */
 html[data-theme="dark"]{
   color-scheme: dark;
-  --bg:#16181C; --card:#1E2126; --sunken:#24282E; --card2:#22262B;
+  --bg:#131519; --card:#1B1E24; --sunken:#252A32; --card2:#20242B;
   --brand:#4F8CFF; --brand-h:#6BA0FF; --brand-a:#8BB5FF;
   --brand-w:#1B2637; --brand-b:#2E4463;
-  --line:#2B3037; --line-in:#3A414A;
+  --line:#2B313A; --line-in:#3A424E;
   --ink:#E7EAEE; --ink2:#A4ACB6; --muted:#8E97A3; --faint:#575E69;
   --danger:#E4715F; --danger-w:#2E1E1B;
   --warn:#D9A83C; --warn-w:#2A2318;
   --ok:#4ADE80;
+  --stage:#14161B; --hair:#272C34;
   --sh-1:0 0 0 1px var(--line);
   --sh-2:0 10px 28px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.30);
   --sh-3:0 24px 60px rgba(0,0,0,.55), 0 6px 16px rgba(0,0,0,.35);
+  --sh-card:0 1px 2px rgba(0,0,0,.22), 0 14px 36px rgba(0,0,0,.24);
 }
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
@@ -646,8 +650,8 @@ html[data-theme="dark"] .setdirty{color:#e0a43c}
 <link rel="stylesheet" href="/static/checkup.css?v=20261219c">
 <style id="ui-unify">
 /* 统一界面：角色 = 顶部导航 / 侧栏导航 / 主工作区；蓝色品牌色不变；深浅色都只改表面与层级 */
-:root{--nav-glass:rgba(255,255,255,.78);--nav-line:rgba(24,27,32,.07);--nav-shadow:0 10px 30px rgba(25,40,80,.07);--ck-bg:#E8F3EF;--ck-ink:#18794E;--spec-bg:#EDE9FB;--spec-ink:#5B48B8}
-html[data-theme="dark"]{--nav-glass:rgba(30,33,38,.80);--nav-line:rgba(255,255,255,.06);--nav-shadow:0 12px 34px rgba(0,0,0,.32);--ck-bg:#1D2D27;--ck-ink:#6FD1A4;--spec-bg:#282342;--spec-ink:#B7A8F5}
+:root{--nav-glass:rgba(255,255,255,.86);--nav-line:rgba(24,27,32,.06);--nav-shadow:0 1px 2px rgba(16,24,40,.03),0 10px 28px rgba(25,40,80,.05);--ck-bg:#E8F3EF;--ck-ink:#18794E;--spec-bg:#EDE9FB;--spec-ink:#5B48B8}
+html[data-theme="dark"]{--nav-glass:rgba(27,30,36,.86);--nav-line:rgba(255,255,255,.05);--nav-shadow:0 12px 34px rgba(0,0,0,.28);--ck-bg:#1D2D27;--ck-ink:#6FD1A4;--spec-bg:#282342;--spec-ink:#B7A8F5}
 #app{background:
   radial-gradient(900px 520px at 88% -8%, rgba(37,99,235,.09), transparent 62%),
   radial-gradient(760px 500px at -8% 106%, rgba(99,102,241,.06), transparent 60%),var(--bg)}
@@ -775,7 +779,7 @@ body.set-open #body{padding:0}
 
 </style>
 <link rel="stylesheet" href="/static/scene.css?v=20261228g">
-<link rel="stylesheet" href="/static/m0.css?v=20261228i">
+<link rel="stylesheet" href="/static/m0.css?v=20261229c">
 <style id="win-chrome">
 /* Windows 桌面外壳：原生最小化/最大化/关闭按钮叠在应用顶栏右侧，不再显示菜单栏 */
 html.is-win header{padding-right:152px;background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none;border-bottom-color:var(--line)}

@@ -219,6 +219,13 @@ function taskSubText(t) {
   const d = t.updatedAt || t.createdAt || t.time; if (d) { const s = fmtTime(d); if (s) parts.push(s); }
   return parts.join(' · ') || '已完成';
 }
+/* 任务副标题拆成「元信息 / 时间」两段：时间独立成段不折行，窄侧栏也不会被切成 12- / 29 */
+function taskSubPartsHtml(t) {
+  const full = taskSubText(t);
+  const i = full.lastIndexOf(' · ');
+  if (i <= 0) return `<span class="tm">${esc(full)}</span>`;
+  return `<span class="tm">${esc(full.slice(0, i))}</span><span class="tt-time">${esc(full.slice(i + 3))}</span>`;
+}
 
 /* ---------------- 产物显示辅助 ---------------- */
 function snapLayoutOf(a) { const s = (a && a.snapshot) || {}; return ((s.layout || (a && a.options && a.options.layout)) === 'flat') ? 'flat' : 'collection'; }
@@ -454,7 +461,8 @@ function buildResultDom() {
       <div class="m0-pane m0-pane-src" id="m0PaneSrc">
         <div class="m0-pane-hd">
           <span class="m0-dot" aria-hidden="true"></span><b>原网页</b><code id="m0SrcName"></code>
-          <span class="m0-sp"></span>
+        </div>
+        <div class="m0-pane-sub">
           <div class="m0-zoom" role="group" aria-label="网页缩放">
             <button type="button" id="m0ZoomOut" title="缩小网页" aria-label="缩小网页">−</button>
             <button type="button" id="m0ZoomVal" title="恢复原始比例（100%）">100%</button>
@@ -518,7 +526,7 @@ function renderTaskList() {
     return `<div class="m0-task${on ? ' on' : ''}" role="button" tabindex="0" data-id="${esc(t.id)}">
       <span class="ic" aria-hidden="true">${ic}</span>
       <span class="tt"><span class="nm" data-no-i18n title="${esc(t.name || '')}">${esc(t.name || '未命名任务')}</span>
-        <span class="sub"><span class="m0-badge">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i><span>${esc(taskSubText(t))}</span></span></span>
+        <span class="sub"><span class="m0-badge">${esc(kindLabel(primaryOfTask(t)))}</span>${t.legacy ? '<span class="m0-tag-legacy">旧版</span>' : ''}<i class="${esc(t.status || '')}"></i>${taskSubPartsHtml(t)}</span></span>
       <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
     </div>`;
   }).join('');
@@ -787,7 +795,7 @@ function renderOpts() {
       modelSel = `<label class="m0-field" for="m0Model"><span>模型</span><select id="m0Model" class="m0-sel" disabled><option value="">尚未配置模型</option></select></label><button type="button" class="m0-btn sm ghost" data-open-set="model">去设置配置</button>`;
     }
   }
-  host.innerHTML = `<div class="m0-opts-row" style="justify-content:flex-end">${modelSel}${rpSel}</div>`;
+  host.innerHTML = `<div class="m0-opts-row">${modelSel}${rpSel}</div>`;
 }
 function renderFileChip() {
   const c = E('m0FileChip'); if (!c) return;

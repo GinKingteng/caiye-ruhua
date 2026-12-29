@@ -1049,6 +1049,7 @@
     " 个内容区块（每页 ": " content blocks (per page: ",
     " 个 × ": " × ",
     " 页），实际识别 ": " pages), but only ",
+    " 个产物": " outputs",
     " 个": " were found",
     "体积偏小：需求规模对应内容约需 ≥ ": "Too little content: the request scale needs at least ",
     " 字符，实际只有 ": " characters, but only ",
@@ -1296,8 +1297,8 @@
     "产物切换": "Switch outputs",
     "⛶ 全屏": "⛶ Fullscreen",
     "回到选择界面，重新勾选要保留的画面": "Return to the selection screen and choose the views to keep again",
-    "重选画面": "Choose views again",
-    "⌂ 回到首页": "⌂ Back to first page",
+    "重选画面": "Reselect views",
+    "⌂ 回到首页": "⌂ Back to home",
     "让右侧 Axure 原型回到第 1 页（不动左侧网页）": "Return the right-hand Axure prototype to page 1 (the left webpage stays put)",
     "↺ 重置": "↺ Reset",
     "左侧没有可重置的原网页": "No original webpage on the left to reset",
@@ -1425,7 +1426,7 @@
     "等待中": "Waiting",
     "草稿": "Draft",
     "AI 增强将在后续版本开放；当前产物可本地查看与用 Axure 打开": "AI enhancement will be available in a later version; the current output can be viewed locally and opened in Axure",
-    "⌂ 回到首页（A|B）": "⌂ Back to first page (A|B)",
+    "⌂ 回到首页（A|B）": "⌂ Back to home (A|B)",
     "在访达 / 资源管理器中显示当前产物文件": "Show the current output file in Finder / Explorer",
     "没有可打开的原网页文件": "No original webpage file to open",
     "用本机 Axure 打开当前产物": "Open the current output in local Axure",
@@ -1464,7 +1465,7 @@
     "网页没能在预览中重新加载。": "The webpage couldn't be reloaded in the preview.",
     "右侧 A 与 B 都已回到首页（左侧网页未动）": "A and B on the right are both back at the first page (the left webpage is untouched)",
     "右侧原型已回到首页（左侧网页未动）": "The prototype on the right is back at the first page (the left webpage is untouched)",
-    "还没有可回到首页的原生产物": "No native output that can return to the first page",
+    "还没有可回到首页的原生产物": "No native output available to go back to home",
     "还有转换在进行中，稍候": "Another conversion is still in progress; please wait",
     "还没有配置模型：请先在「设置 → 模型」添加并启用一个模型": "No model configured yet: add and enable a model in Settings → Model first",
     "检查组件还没准备好（可能正在运行），请稍后再试": "The checkup component isn't ready (it may be running); please try again later",
@@ -1488,7 +1489,7 @@
     "提交重新生成失败": "Failed to submit regeneration",
     "新建版本失败": "Failed to create a new version",
     "旧版任务只读，不能切换版本重新生成；请拖入网页新建任务": "Legacy tasks are read-only and can't be regenerated in another version; drag in a webpage to create a new task",
-    "没有找到这份操作状态原型的画面选择，请点「重选画面」重新选后再生成": "No view selection found for this interaction-state prototype; click “Choose views again”, re-select, then generate",
+    "没有找到这份操作状态原型的画面选择，请点「重选画面」重新选后再生成": "No view selection found for this interaction-state prototype; click “Reselect views”, re-select, then generate",
     "读取新版本失败": "Failed to read the new version",
     "修改建议": "Suggested change",
     "关闭 AI 增强面板": "Close AI enhancement panel",
@@ -1544,6 +1545,10 @@
     "未命名页面": "Untitled page"
   },
   "patterns": [
+    {
+      "re": "(.+?) · 第 (\\d+) 页 / 共 (\\d+) 页",
+      "en": "$1 · Page $2 of $3"
+    },
     {
       "re": "共 (\\d+) 条",
       "en": "Total $1"
