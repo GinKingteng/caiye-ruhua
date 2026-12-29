@@ -6,7 +6,7 @@
  *   - 源码：checkup/（排除 checkup/tests/）+ scripts/checkup-*.{py,mjs}
  *           + public/checkup*.{js,css} + prompt/checkup*.md（提示词/模板单列，同时计入源码）
  *   - vendor/pypdf（含 LICENSE）单列
- *   - 预算：源码 ≤ 1.1 MiB，pypdf ≤ 1.3 MiB，模板 ≤ 0.5 MiB，合计 ≤ 3 MiB；
+ *   - 预算：源码 ≤ 1.2 MiB（1.1.0 因英文化词典上调），pypdf ≤ 1.3 MiB，模板 ≤ 0.5 MiB，合计 ≤ 3 MiB；
  *           合计 > 2.9 MiB 警告
  *   - 发布树/安装目录里出现 checkup/tests 直接失败
  *   - --install-dir / --zip 打印与基线的差值；zip 新增 > 1 MiB 失败
@@ -27,7 +27,8 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const MiB = 1024 * 1024;
 
 const BUDGET = {
-  source: Math.round(1.1 * MiB),
+  // 1.2 MiB：1.1.0 起 checkup.js 内置设计检查规则的英文化词典/模板（34 条规则名 + title/详情/建议模板 + 错误文案本地化）使 public/checkup*.js 增加约 44 KB；总量仍远低于 3 MiB 预算与 2.9 MiB 警戒线。
+  source: Math.round(1.2 * MiB),
   pypdf: Math.round(1.3 * MiB),
   template: Math.round(0.5 * MiB),
   total: 3 * MiB,
