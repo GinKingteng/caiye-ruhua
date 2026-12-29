@@ -224,8 +224,14 @@ async function sampleFlow(srv, token, out, browser) {
     fail('样本产物目录', `缺 ${path.join(taskDir, 'checkup.json')}（dirName=${dirName}）`);
     return;
   }
+  // 截图由视觉阶段异步写入：Windows CI 上偶尔 report:done 先到、文件晚一两秒落盘，这里最多等 10 秒再判定
   const pagesDir = path.join(taskDir, 'assets', 'pages');
-  const pages = fs.existsSync(pagesDir) ? fs.readdirSync(pagesDir).filter((f) => /\.jpe?g$/i.test(f)) : [];
+  let pages = [];
+  for (let i = 0; i < 40; i++) {
+    pages = fs.existsSync(pagesDir) ? fs.readdirSync(pagesDir).filter((f) => /\.jpe?g$/i.test(f)) : [];
+    if (pages.length) break;
+    await sleep(250);
+  }
   if (!pages.length) {
     fail('样本截图证据', `没有截图：${pagesDir}`);
     return;
