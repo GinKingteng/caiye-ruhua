@@ -18,7 +18,7 @@ body.m0 #newTabs-wrap{display:none!important}
 #side.fold .m0-newtask{font-size:0;margin:0 6px 8px}
 #side.fold .m0-newtask::before{content:'＋';font-size:15px}
 #side.fold #m0Pool,#side.fold #taskQ,#side.fold #taskFilters,#side.fold #taskList{display:none}
-.m0-task{display:flex;gap:9px;padding:9px 10px;border-radius:9px;cursor:pointer;margin-bottom:4px;align-items:flex-start;position:relative;transition:background .12s}
+.m0-task{display:flex;gap:9px;padding:9px 10px;border-radius:9px;cursor:pointer;margin-bottom:4px;align-items:flex-start;position:relative;transition:background .12s;content-visibility:auto;contain-intrinsic-block-size:auto 52px}
 .m0-task:hover{background:var(--card2)}
 .m0-task.on{background:var(--brand-w)}
 .m0-task .ic{width:26px;height:26px;flex:none;border-radius:8px;display:grid;place-items:center;font-size:12px;background:var(--sunken);color:var(--ink2)}

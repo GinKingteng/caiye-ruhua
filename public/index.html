@@ -383,6 +383,7 @@ dialog::backdrop{background:rgba(16,25,21,.34);backdrop-filter:blur(2px)}
 
 .tq{margin:0 10px 8px;width:calc(100% - 20px);height:26px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--card);font-size:11.5px;outline:0}
 .tq:focus{border-color:var(--brand-b)}
+.tq:focus-visible{border-color:var(--brand-b);box-shadow:0 0 0 3px var(--brand-w);outline:none}
 .t-k{display:inline-block;font-size:9px;font-weight:600;padding:1px 4px;border-radius:3px;margin-right:5px;vertical-align:1px;letter-spacing:.2px}
 .t-k.html{background:var(--brand-w);color:var(--brand)}
 .t-k.ai{background:#EDE9FB;color:#5B48B8}
@@ -890,7 +891,7 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
   <div class="ai-box">
     <div class="ai-hd">
       <h2>说清楚要什么页面，AI 帮你画出来</h2>
-      <p>用一句话写清页面叫什么、有哪些区块。配置好模型后，可以先生成网页看看，也可以一步直接生成 Axure 原型。</p>
+      <p>写清页面叫什么、有哪些区块；可先出网页，也可一步出原型。</p>
     </div>
     <textarea id="ta" placeholder="例如：做一个项目列表页，顶部标题栏带「新建项目」按钮，下面三个筛选标签，再下面一张表格，八行数据"></textarea>
     <div id="designRow" class="drow" hidden>
@@ -917,8 +918,8 @@ html.is-win ::-webkit-scrollbar-corner{background:transparent}
       <button id="btnDesign" class="ghost" title="先整理需求要拆成哪些页面、用什么风格，你确认后再生成">设计设定</button>
       <button id="btnAiGo" class="prim">生成</button>
     </div>
-    <div class="p-hint">「先看网页版」先生成能打开的网页，你满意后再转成 Axure 原型；「直接出原型」一步做完，中间那份网页也能回看。</div>
-    <div class="p-hint" id="aiLimit">复杂页面会自动分页、分块生成，不会因为输出太长被截断。<span id="aiLimitNum">页面里的长表格只作为数据带过，不占模型输出；一页装不下会自动拆成多页。</span></div>
+    <div class="p-hint">「先看网页版」满意后再转 Axure；「直接出原型」一步完成，网页可回看。</div>
+    <div class="p-hint" id="aiLimit">复杂页面会自动分页、分块生成。<span id="aiLimitNum">长表格按数据带入，不占模型输出。</span></div>
     <div id="aiNote" hidden></div>
   </div>
 </div>

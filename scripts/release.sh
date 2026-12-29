@@ -39,6 +39,10 @@ SMOKE_BASE=http://127.0.0.1:7799 "$NODE" "$HERE/scripts/check.mjs" | tail -3
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
 
+# M0 多档视口 + 选择文件残留/设置文案/无障碍回归（只读，不写数据）
+PORT=7799 "$NODE" "$HERE/scripts/ui-m0-ux-widths.mjs" | tail -2
+PORT=7799 "$NODE" "$HERE/scripts/ui-m0-a11y-pick.mjs" | tail -2
+
 echo "== 4.2/5 原型体检回归 =="
 NODE="$NODE" "$NODE" "$HERE/scripts/checkup-size.mjs"
 NODE="$NODE" "$NODE" "$HERE/scripts/checkup-check.mjs"

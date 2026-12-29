@@ -366,7 +366,7 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型：按页面还原整页、按操作挑要保留的画面，或选 AI 增强——先本地基线，再由 AI 做第二意见改写并过门禁。文件只在本机处理。</p>
+      <p>把本地 HTML 还原成可编辑的 Axure 原型，文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
       <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">按页面还原</button>
@@ -401,10 +401,10 @@ function buildFileDom() {
       <div class="m0-help-card" role="dialog" aria-modal="true" aria-labelledby="m0ModeHelpTitle">
         <button type="button" class="m0-help-x" id="m0ModeHelpX" aria-label="关闭">✕</button>
         <h3 id="m0ModeHelpTitle">三种还原方式怎么选？</h3>
-        <div class="m0-help-sec"><b>按页面还原</b><p>把拖进来的整张网页还原成 Axure：页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页，得到一份可点击跳转的多页原型；页面很长时也会自动拆成多页。适合整页和页面级切换都要保留的网页。</p></div>
-        <div class="m0-help-sec"><b>按操作还原</b><p>按你在网页上点按后的画面来还原：弹窗、菜单展开和收起、页签按钮小层级切换、筛选展开等产生的新画面，会自动扫描并按类别整理；你挑想保留的画面（每类可先挑 1–2 个代表），再还原成 Axure。生成方式可多选：多页跳转保留画面间跳转，平铺一页把所有画面铺到同一页，两个都选就各生成一份。</p></div>
-        <div class="m0-help-sec"><b>AI 增强</b><p>先在本机跑一遍基线转换并做确定性分诊：适合的静态/展示页才把页面改写成干净的 Axure-ready HTML（第二意见），再由同一个本地转换器出稿。只有审计零失败零告警、关键数字和原生结构不丢、并且比基线严格更好才采用 AI 候选，否则自动回退基线。需要先在「设置 → 模型」配置模型；动态交互复杂的页面会保留基线，不冒险整页改写。</p></div>
-        <p class="m0-help-foot">三种方式都在本机处理，网页不会上传；生成的都是可编辑的 Axure 原型。AI 增强只把页面内容与问题清单发给已配置的模型。</p>
+        <div class="m0-help-sec"><b>按页面还原</b><p>整张网页按页面还原成可编辑的 Axure 页；页签、菜单、导航切换出的画面各自成页，长页自动拆页。适合整页和页面级切换都要保留的网页。</p></div>
+        <div class="m0-help-sec"><b>按操作还原</b><p>自动扫描点按后出现的弹窗、展开收起、筛选等画面并按类别整理，由你挑要保留的画面。可选多页跳转、平铺一页，或两者都生成。</p></div>
+        <div class="m0-help-sec"><b>AI 增强</b><p>先在本机生成基线，再由 AI 对适合的页面做受控改写；候选须通过审计且比基线更好才采用，否则自动回退基线。需要先在「设置 → 模型」配置模型；动态交互复杂的页面保留基线。</p></div>
+        <p class="m0-help-foot">三种方式都在本机处理，网页不会上传；只有 AI 增强会把页面内容发给已配置的模型。</p>
       </div>
     </div>
   </div>`;
@@ -413,10 +413,10 @@ function buildFileDom() {
 function buildAiDom() {
   const host = E('wsAi');
   host.innerHTML = `<div class="m0-ai-host">
-    <div class="m0-page-hd"><h1>AI 生成原型</h1><p>用一句话说清楚想要什么页面，已配置的 AI 会先起草网页，再转成可编辑的 Axure 原型。</p></div>
+    <div class="m0-page-hd"><h1>AI 生成原型</h1><p>说清要什么页面，AI 先起草网页，再转成可编辑的 Axure 原型。</p></div>
     <div id="m0AiRun" class="m0-run" hidden aria-live="polite"></div>
     <div id="m0AiHost"></div>
-    <div class="m0-note">生成时使用你在「设置」里配置的模型和密钥；密钥只保存在本机，不会显示，也不会发到青藤坊。</div>
+    <div class="m0-note">使用「设置」里配置的模型；密钥只保存在本机，不会上传。</div>
   </div>`;
 }
 function buildCheckDom() {
@@ -426,7 +426,7 @@ function buildCheckDom() {
         <button type="button" data-panel="checkup" role="tab" class="on" aria-selected="true">原型体检</button>
         <button type="button" data-panel="spec" role="tab" aria-selected="false">提炼设计规范</button>
       </div>
-      <span class="m0-sp"></span><span class="m0-note">体检单份原型或整包 .rp 的还原度与可改性问题；设计规范把已确认的手法沉淀成可复用规范。历史记录与细项同旧版。</span>
+      <span class="m0-sp"></span><span class="m0-note">检查原型的还原度与可改性问题，或从规范文档提炼可复用规范。</span>
     </div>
     <div id="m0CheckSlot" class="m0-check-slot"></div>`;
   E('m0CheckSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-panel]'); if (b) switchCheckPanel(b.dataset.panel); });
@@ -444,7 +444,7 @@ function buildResultDom() {
       <div class="m0-res-head-r"><button type="button" id="m0SceneEdit" class="m0-btn sm ghost" hidden title="回到选择界面，重新勾选要保留的画面">重选画面</button><button type="button" id="m0AB" class="m0-btn sm ghost" hidden></button><button type="button" id="m0SwapAB" class="m0-btn sm ghost" hidden>⇄ 交换</button><button type="button" id="m0FullBtn" class="m0-btn sm ghost" title="全屏查看对照 / 网页（Esc 退出）">⛶ 全屏</button></div>
     </div>
     <div class="m0-artbar" id="m0ArtBar" role="tablist" aria-label="产物切换"></div>
-    <div class="m0-banner" id="m0Banner" hidden></div>
+    <div class="m0-banner" id="m0Banner" role="status" aria-live="polite" hidden></div>
     <div class="m0-stagewrap">
       <div class="m0-pane m0-pane-src" id="m0PaneSrc">
         <div class="m0-pane-hd">
@@ -721,9 +721,9 @@ function renderFilePage() {
 }
 function modeNoteText() {
   const m = S.opt.method;
-  if (m === 'snapshot') return '按操作还原：把弹窗、菜单展开收起、按钮切换等点按后的画面自动归类，由你挑想保留的画面；可生成多页跳转、平铺一页，或两份都生成。';
-  if (m === 'ai') return 'AI 增强：先在本机生成基线并做确定性分诊；适合的静态/展示页再由已配置的 AI 做第二意见改写（干净 HTML → 同一个本地转换器），只有通过门禁才采用，否则自动回退基线。需要先在「设置 → 模型」配置模型。';
-  return '按页面还原：还原拖进来的整张网页，页签、菜单、导航栏切换出的多个页面会各自生成 Axure 页；页面很长时也会自动拆成多页。';
+  if (m === 'snapshot') return '按操作还原：自动扫描点按后的画面，由你挑选要保留的；可生成多页跳转、平铺一页或两者。';
+  if (m === 'ai') return 'AI 增强：先本机出基线，AI 只对适合的页面做受控改写，通过门禁才采用。需先配置模型。';
+  return '按页面还原：整张网页按页面还原，页签、菜单、导航切换画面各自成页，长页自动拆页。';
 }
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
