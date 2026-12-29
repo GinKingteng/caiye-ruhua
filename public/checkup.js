@@ -363,14 +363,14 @@
       html += '<div class="ck-section"><div class="ck-sec-label">' + L('规范文件', 'Spec file') + '</div>' + specSectionHtml(true) + '</div>';
     }
     html += '<div class="ck-section ck-sec-opts">' + optionsHtml() + '</div>';
-    html += '</div>';
-    html += errorAlertHtml();
     var disabled = !canStart();
     var startWhy = startDisabledTitle();
-    html += '<div class="ck-row end">' + (CS.busy ? '<span class="ck-muted">正在校验…</span>' : '')
+    // 主操作属于这张工作台：放进卡片底部一条脚栏，而不是孤零零漂在卡片下面的灰底上
+    html += '<div class="ck-row end ck-foot">' + (CS.busy ? '<span class="ck-muted">正在校验…</span>' : '')
       + '<button class="ck-btn pri ck-start" data-act="start-check" ' + (disabled ? 'disabled aria-disabled="true"' : '')
       + ' title="' + esc(startWhy || '') + '" aria-label="' + esc(startWhy || (isSpec ? '开始提炼' : '开始检查')) + '">' + (isSpec ? '开始提炼' : '开始检查') + '</button></div>';
     html += '</div>';
+    html += errorAlertHtml();
     return html;
   }
   function dropHtml(zone, title, sub, tip) {

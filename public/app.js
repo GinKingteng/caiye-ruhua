@@ -3267,7 +3267,10 @@ function bind() {
         }
       }
     } catch (e) {
+      // 失败时把「设计设定」区域显示出来，否则错误文案写在隐藏元素里，用户点了没有任何反馈
+      const rowErr = $s('#designRow'); if (rowErr) rowErr.hidden = false;
       if (msg) { msg.className = 'dmsg bad'; msg.textContent = (e && e.message) || '预览失败'; }
+      try { toast((e && e.message) || '预览失败'); } catch (_) {}
     } finally { btn.disabled = false; btn.textContent = old; }
   };
   if ($s('#btnRerender')) $s('#btnRerender').onclick = async () => {
