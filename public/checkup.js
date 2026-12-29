@@ -243,8 +243,12 @@
 
   // ---------- Toast ----------
   function toast(msg, isErr) {
+    // 全站只保留一条 toast（#toast，role=status/aria-live）：设计检查也走它
+    if (window.__M0__ && typeof window.__M0__.toast === 'function') {
+      try { window.__M0__.toast(msg || '', isErr ? 3800 : 2400); return; } catch (e) { /* 回落 */ }
+    }
     var t = document.getElementById('ckToast');
-    if (!t) { t = document.createElement('div'); t.id = 'ckToast'; t.className = 'ck-toast'; document.body.appendChild(t); }
+    if (!t) { t = document.createElement('div'); t.id = 'ckToast'; t.className = 'ck-toast'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.appendChild(t); }
     t.textContent = msg || '';
     t.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
@@ -313,6 +317,10 @@
 
   function onKeydown(ev) {
     if (ev.key !== 'Escape' && ev.key !== 'Esc') return;
+    // 其它更高优先级的层打开时（设置页 / 原生对话框 / 帮助层）不处理 Esc
+    if (document.body.classList.contains('set-open')) return;
+    if (document.querySelector('dialog[open]')) return;
+    var _hm = document.getElementById('m0ModeHelpMask'); if (_hm && !_hm.hidden) return;
     var root = document.getElementById('checkupView');
     if (!root || root.hidden) return;
     if (CS.exportUi) { if (!CS.exportUi.busy) { ev.preventDefault(); ev.stopPropagation(); closeExport(); } return; }

@@ -178,6 +178,7 @@ async function enterSceneTask(tid, vid) {
 async function sceneHandoff(tid, artifactIds) {
   if (!tid) return;
   if (S.sceneOp && S.sceneOp.taskId === tid) S.sceneOp = null;
+  if (S.sceneKeep && S.sceneKeep.taskId === tid) S.sceneKeep = null;
   const arts = Array.isArray(artifactIds) ? artifactIds : [];
   await openTask(tid, { fromScene: true, preferArtifactId: arts[0] || '' });
   try { if (S.tasksLoaded) await refreshTasks(); } catch (e) {}
@@ -503,11 +504,19 @@ function buildResultDom() {
 /* ---------------- 任务列表 ---------------- */
 function renderTaskFilters() {
   const f = E('taskFilters'); if (!f) return;
+  const act = document.activeElement;
+  const keepF = (act && act.closest && act.closest('#taskFilters')) ? (act.dataset.f || '') : '';
   const items = [['all', '全部'], ['web', '网页转原型'], ['ai', 'AI 生成'], ['check', '设计检查']];
   f.innerHTML = items.map(([v, l]) => `<button type="button" data-f="${v}" class="${S.filter === v ? 'on' : ''}" aria-pressed="${S.filter === v}">${l}</button>`).join('');
+  if (keepF) { const b = f.querySelector('button[data-f="' + keepF + '"]'); if (b) { try { b.focus({ preventScroll: true }); } catch (e) {} } }
 }
 function renderTaskList() {
   const list = E('taskList'); if (!list) return;
+  // 记住重绘前的焦点（任务行 / 删除按钮）：轮询刷新后要把焦点还给同一处
+  const _act = document.activeElement;
+  const _ft = (_act && _act.closest && _act.closest('#taskList .m0-task')) ? _act.closest('#taskList .m0-task') : null;
+  const _fid = _ft ? (_ft.dataset.id || '') : '';
+  const _fdel = !!(_act && _act.classList && _act.classList.contains('m0-del'));
   renderTaskFilters();
   const cntEl = E('taskCnt'); if (cntEl) cntEl.textContent = String(S.tasks.length);
   if (!S.tasksLoaded) { list.innerHTML = '<div class="m0-empty">正在加载任务…</div>'; return; }
@@ -530,6 +539,10 @@ function renderTaskList() {
       <button type="button" class="m0-del" data-del="${esc(t.id)}" title="删除任务" aria-label="删除任务">✕</button>
     </div>`;
   }).join('');
+  if (_fid) {
+    const row = Array.from(list.querySelectorAll('.m0-task')).find((r) => r.dataset.id === _fid);
+    if (row) { try { if (_fdel) { const d = row.querySelector('.m0-del'); (d || row).focus({ preventScroll: true }); } else row.focus({ preventScroll: true }); } catch (e) {} }
+  }
 }
 async function refreshTasks() {
   try {
@@ -607,8 +620,18 @@ function openPrimary(p) {
   if (!PRIMARY_IDS.includes(p)) return;
   if (S.running && p !== 'web') { toast('转换还在进行中：完成或取消后再切到别的入口', 3000); return; }
   if (window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy()) { toast('正在读取或生成多页原型：完成后再切换入口', 3000); return; }
-  S.sceneOp = null;
-  try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
+  const _sceneOn = !!(S.sceneOp && S.sceneOp.on);
+  if (p !== 'web') {
+    // 离开「HTML 转原型」去别的入口：保留按操作还原的会话与已勾选画面，回来时原样恢复
+    if (_sceneOn) S.sceneKeep = Object.assign({}, S.sceneOp);
+    S.sceneOp = null;
+    if (!S.sceneKeep) { try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {} }
+  } else if (S.sceneKeep && S.sceneKeep.on) {
+    S.sceneOp = S.sceneKeep; S.sceneKeep = null;
+  } else {
+    S.sceneOp = null;
+    try { if (window.SceneUI && window.SceneUI.leave) window.SceneUI.leave(); } catch (e) {}
+  }
   const sw0 = E('m0SceneWrap'); if (sw0) sw0.hidden = true;
   captureViewState();
   S.router.setPrimary(p);
@@ -623,6 +646,12 @@ function openPrimary(p) {
   S.curError = null; stopPolling();
   if (p === 'web') S.lastRun = null;
   renderChrome();
+  if (p === 'web' && S.sceneOp && S.sceneOp.on) {
+    // 回到网页入口且之前停在按操作还原选择页：重新打开该任务，场景会话未重置 → 已选画面还在
+    renderTaskList(); syncStage();
+    openTask(S.sceneOp.taskId, { fromScene: true });
+    return;
+  }
   if (p === 'web') renderFilePage();
   else if (p === 'ai') enterAiFresh();
   else enterCheck(S.router.state.checkPanel || 'checkup');
@@ -641,6 +670,7 @@ function openNewTask() {
 function clearNewTaskDraft() {
   S.file = null; S.lastRun = null; S.bannerNote = null; S.enhNote = null; S.pending = null;
   S.sceneOp = null;
+  S.sceneKeep = null;
   try { localStorage.removeItem(LS_PENDING); } catch (e) {}
   const fi = E('m0FileIn'); if (fi) fi.value = '';
   const fc = E('m0FileChip'); if (fc) { fc.hidden = true; fc.innerHTML = ''; }
@@ -1194,6 +1224,7 @@ async function openTask(id, opts = {}) {
   // 本地转换拿到 taskId 后会立刻打开它自己的结果工作区：左边原网页马上可预览、右边显示排队/生成中占位，
   // 后续由工作区轮询自动换成完成的 Axure 对照。只放行这条正在转换的任务；别的任务仍需等它结束。
   if (S.running && !(opts.fromConvert && S.running.taskId === id)) { toast('转换还在进行中：完成或取消后再打开别的任务'); return; }
+  if (!opts.fromScene) S.sceneKeep = null;
   const sceneBusy = !!(window.SceneUI && window.SceneUI.isBusy && window.SceneUI.isBusy());
   if (sceneBusy && !opts.fromScene) { toast('正在读取或生成多页原型：完成后再切换任务', 3000); return; }
   if (!opts.fromScene && S.sceneOp && S.sceneOp.taskId !== id) S.sceneOp = null;
@@ -2352,6 +2383,7 @@ function bindShell() {
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     const setP = E('setPage'); if (setP && !setP.hidden) return; // 设置页的 Esc 交给旧代码
+    if (document.querySelector('dialog[open]')) return; // 关于/日志对话框打开时交给它们
     if (e.defaultPrevented) return;
     const pop = E('m0ResetPop');
     if (pop && !pop.hidden) { e.preventDefault(); closeResetPop(true); return; }

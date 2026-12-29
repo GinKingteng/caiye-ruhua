@@ -1267,3 +1267,7 @@ body.m0-shotzoom-open{overflow:hidden}
 /* 右栏：结果图缩放与 Axure 版本切换之间留出分隔 */
 .m0-rhd .m0-rzoom{margin-right:10px;padding-right:12px;border-right:1px solid var(--hair);display:inline-flex}
 .m0-rhd #m0AxSw{margin-left:2px}
+
+
+/* 删除按钮自身被键盘聚焦时也要可见（原来只在任务行 hover/focus 时显示） */
+.m0-task .m0-del:focus{opacity:1}
