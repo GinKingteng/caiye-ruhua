@@ -491,13 +491,15 @@ export function buildInteractiveRp(
     stageReport.push({ page:label, role:'scene', ...stageInfo(start) });
     let buffer = backend === 'native' ? stageBuffer(start) : dedupStagePageNames(stageBuffer(start),prefix);
     for (const dp of stage.dynamicPanels ?? []) {
-      buffer = createPanel(buffer, {pageName:'Page 1',name:dp.name,states:dp.states.map(s=>s.name),x:dp.x,y:dp.y,width:dp.w,height:dp.h}).file;
+      // Axure 面板里的状态显示名用可读的 label（页签名称），缺省回退状态 id
+      const stateShown = (s) => s.label || s.name;
+      buffer = createPanel(buffer, {pageName:'Page 1',name:dp.name,states:dp.states.map(stateShown),x:dp.x,y:dp.y,width:dp.w,height:dp.h}).file;
       for (const state of dp.states) {
         const source = assemble(state,`${label}/${dp.name}/${state.name}`,state.prefix ?? state.name);
-        const filled = fillPanelState(source,buffer,{sourcePage:'Page 1',targetPage:'Page 1',panel:dp.name,state:state.name,version:rpVersion});
+        const filled = fillPanelState(source,buffer,{sourcePage:'Page 1',targetPage:'Page 1',panel:dp.name,state:stateShown(state),version:rpVersion});
         buffer = filled.file;
       }
-      panelReports.push({page:label,panel:dp.name,states:dp.states.map(s=>s.name)});
+      panelReports.push({page:label,panel:dp.name,states:dp.states.map(stateShown)});
     }
     for (const repeater of stage.repeaters ?? []) {
       const row = assemble(repeater.item,`${label}/${repeater.name}/item`,repeater.name);
@@ -820,9 +822,30 @@ export function buildInteractiveRp(
     const owner = masterName ? { master: masterName } : { page: pageName };
     const trig = isPageTrig ? owner
       : { ...(typeof ix.trigger === 'object' ? ix.trigger : { widget: ix.trigger }), ...owner };
+    // 面板状态显示名可读后，set-panel-state 的 state 仍是状态 id（编译期契约），这里按本页
+    // 面板的 states（name=id, label=可读名）把 id 映射成显示名，绑定层按显示名找 PanelState。
+    const pagePlanForIx = pagesList.find(p => p.pageName === pageName);
+    const stateLabelByKey = new Map();
+    for (const dp of pagePlanForIx?.dynamicPanels || []) {
+      for (const st of dp.states || []) {
+        const lbl = st.label || st.name;
+        if (lbl && lbl !== st.name) stateLabelByKey.set(`${dp.name}\u0000${st.name}`, lbl);
+      }
+    }
+    const remapPanelState = (a) => {
+      if (a && typeof a === 'object' && a.type === 'set-panel-state' && typeof a.state === 'string' && typeof a.target === 'string') {
+        const lbl = stateLabelByKey.get(`${a.target}\u0000${a.state}`);
+        if (lbl) return { ...a, state: lbl };
+      }
+      return a;
+    };
     const normEvents = normalizeEvents(ix.events).map(ev => ({
       ...ev,
-      cases: (ev.cases ?? []).map(c => ({ ...c, description: c.literalLabel ? c.description : humanizeCaseDescription(c.description, pageName) })),
+      cases: (ev.cases ?? []).map(c => ({
+        ...c,
+        ...(Array.isArray(c.actions) ? { actions: c.actions.map(remapPanelState) } : {}),
+        description: c.literalLabel ? c.description : humanizeCaseDescription(c.description, pageName),
+      })),
     }));
     let res;
     try {

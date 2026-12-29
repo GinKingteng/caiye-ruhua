@@ -23,7 +23,7 @@ import { createTaskApi } from './lib/task-api.mjs';
 import { createTaskWorker } from './lib/task-worker.mjs';
 import { createAiEnhancer } from './lib/ai-enhance.mjs';
 import { serveFolderPreview, buildConvertHtml as buildFolderConvertHtml } from './lib/folder-site.mjs';
-import { mountScene } from './scene-snapshot.mjs';
+import { mountScene, buildInteractionSummary } from './scene-snapshot.mjs';
 import { switchOutDir } from './checkup/outdir.mjs';
 import { syncShellOutDir } from './checkup/report/shell-bridge.mjs';
 import { createUsage } from './usage.mjs';
@@ -5377,7 +5377,7 @@ const server = http.createServer(async (req, res) => {
 
         const pages = [];
         if (views.length <= 1) {
-          pages.push({ name: safePageName(sanitizeTitle(first.summary?.title, html) || '页面'), rp1: first.rp1Text, spec: first.spec, nativeModels: first.nativeModels && nativeWidgetsOpt ? first.nativeModels : null });
+          pages.push({ name: safePageName(sanitizeTitle(first.summary?.title, html) || '页面'), rp1: first.rp1Text, spec: first.spec, nativeModels: first.nativeModels && nativeWidgetsOpt ? first.nativeModels : null, summary: first.summary });
         } else {
           const _viewResults = [];
           let _viewNext = 0;
@@ -5418,7 +5418,7 @@ const server = http.createServer(async (req, res) => {
               })()`;
             }
             const r = await importHtmlToRp1Spec(htmlPath, opts);
-            _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec, nativeModels: r.nativeModels && nativeWidgetsOpt ? r.nativeModels : null };
+            _viewResults[i] = { name: safePageName(v.name || `第 ${i + 1} 页`), rp1: r.rp1Text, spec: r.spec, nativeModels: r.nativeModels && nativeWidgetsOpt ? r.nativeModels : null, summary: r.summary };
             guard();
           }};
           // 视图之间互不依赖：按视图数并发（上限 6），powergrid 这类 6 视图页一轮就能采完
@@ -5454,6 +5454,11 @@ const server = http.createServer(async (req, res) => {
         guard();
         if (!rp1) return send(res, 422, { ok: false, error: '这个 HTML 里没提取到可见内容' });
         rp1 = sanitizeRp1(rp1).text;
+        // 交互摘要：rp1 文本统计 + 各视图的导入报告（detected/converted/dropped/skipped）
+        const interactionSummary = buildInteractionSummary({
+          rp1Text: rp1,
+          importSummaries: pages.map((p) => p.summary).filter(Boolean),
+        });
         // 移动端 375 页面：画板按视口 375×812 出稿，而不是被内容边界裁成 343×228
         if (mobileVp.mobile) {
           rp1 = rp1.replace(/^page (#page_1) \[(\d+)x(\d+)\]/m, `page $1 [${mobileVp.width}x${mobileVp.height}]`);
@@ -5541,6 +5546,7 @@ const server = http.createServer(async (req, res) => {
           nodes: sm.nodeCount || 0,
           images: sm.imageCount || 0,
           fullPage: fullPageName,
+          interactionSummary,
           livePage: livePage ? { url: livePage.url || null, dir: livePage.dir || null, assets: livePage.assets || 0, missing: livePage.missing || [] } : null,
           scroll: sm.dynamic ? { steps: sm.dynamic.steps, h: sm.dynamic.scrollHeight, atBottom: sm.dynamic.atBottom } : null,
           seconds: Math.round((Date.now() - t0) / 100) / 10,
@@ -5561,6 +5567,7 @@ const server = http.createServer(async (req, res) => {
           htmlName: basename(htmlPath),
           preview: internalTask ? null : previewB64,
           warnings: srcWarnings,
+          interactionSummary,
           livePage: livePage ? { url: livePage.url || null, dir: livePage.dir || null, indexPath: livePage.indexPath || null, assets: livePage.assets || 0, missing: livePage.missing || [], failed: livePage.failed || '' } : null,
           encoding: sourceEncoding,
           source: {

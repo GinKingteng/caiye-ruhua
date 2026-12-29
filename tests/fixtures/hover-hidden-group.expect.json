@@ -1,0 +1,45 @@
+{
+  "fixture": "hover-hidden-group.html",
+  "note": "E_CONVERT_FAILED 复现夹具：CSS :hover 下拉（.menu-item:hover .submenu{display:block}，两个隐藏分组 #sub-order/#sub-goods）+ 点击「打开说明」才显示的详情面板。不含任何外部资源/脚本依赖，只用于按操作还原的多页合集。",
+  "repro": {
+    "method": "snapshot",
+    "layout": "collection",
+    "rpVersion": 9,
+    "selection": "只勾选点击候选「打开说明」（不含 hover/input，避开 1.1.0 对 :hover 的中和绕过）",
+    "beforeFix": "failed：page 02 打开说明 / OnLoad / Case 1 \"初始隐藏\" / 动作 1 (hide): Expected exactly one widget \"grp-sub-goods\" in page \"02 打开说明\", found 0",
+    "afterFix": "done（2 页，rp-read danglingRefs=0、problems=[]）"
+  },
+  "candidates": {
+    "click": ["打开说明"],
+    "hover": ["悬停 · 订单管理", "悬停 · 商品管理"]
+  },
+  "expect": {
+    "pageCount": 2,
+    "pageNames": ["01 初始页面", "02 打开说明"],
+    "stateLabels": ["打开说明"],
+    "rpVersionUsed": 9,
+    "perPage": {
+      "hoverTriggers": 2,
+      "hoverActions": ["OnMouseOver: 显示 列表 / 列表 2", "OnMouseOut: 隐藏 列表 / 列表 2"],
+      "onLoadInitialHidden": ["隐藏 列表", "隐藏 列表 2"]
+    },
+    "interactionSummary": {
+      "schemaVersion": 1,
+      "pages": 2,
+      "actions": 9,
+      "interactiveWidgets": 5,
+      "states": 0,
+      "events": { "mouseover": 4, "mouseout": 4, "click": 1 },
+      "actionsByType": { "show": 4, "hide": 4, "goto": 1 },
+      "warnings": [],
+      "warningsCount": 0,
+      "droppedActions": 0,
+      "layout": "collection",
+      "statesCaptured": 2,
+      "statesFailed": 0
+    },
+    "rpRead": { "problems": 0, "danglingRefs": 0 },
+    "hoverWarnings": "修复后没有 :hover 相关告警（也不应有任何被丢弃的 :hover / 隐藏分组动作）；若未来出现失效引用被丢弃，会体现在 interactionSummary.warnings 与 merge warning 里。"
+  },
+  "tests": ["tests/hover-hidden-group.test.mjs"]
+}

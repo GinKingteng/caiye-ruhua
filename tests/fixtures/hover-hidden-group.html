@@ -1,0 +1,32 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>悬停下拉与隐藏分组</title>
+<style>
+body{margin:0;padding:28px;font:14px "PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa;color:#1f2937}
+.nav{position:relative;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:12px 16px;display:flex;gap:14px;align-items:center}
+.menu-item{position:relative;padding:10px 12px;cursor:pointer;border-radius:8px}
+.menu-item:hover{color:#1a56db}
+.submenu{display:none;position:absolute;left:0;top:44px;min-width:160px;margin:0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 10px 24px rgba(0,0,0,.14);z-index:5}
+.menu-item:hover .submenu{display:block}
+.submenu li{padding:8px 10px;color:#374151}
+#open-panel{margin-top:22px;padding:9px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
+.panel{display:none;margin-top:18px;padding:14px 16px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;color:#1e3a8a}
+.panel.show{display:block}
+</style></head>
+<body>
+<div class="nav" id="nav">
+  <div class="menu-item" id="nav-order">订单管理
+    <ul class="submenu" id="sub-order"><li>订单列表</li><li>售后工单</li></ul>
+  </div>
+  <div class="menu-item" id="nav-goods">商品管理
+    <ul class="submenu" id="sub-goods"><li>商品列表</li><li>库存预警</li></ul>
+  </div>
+</div>
+
+<button id="open-panel" type="button">打开说明</button>
+<div class="panel" id="panel">这里是《订单管理说明》的详情内容。</div>
+
+<script>
+document.getElementById('open-panel').addEventListener('click', function () {
+  document.getElementById('panel').classList.add('show');
+});
+</script>
+</body></html>

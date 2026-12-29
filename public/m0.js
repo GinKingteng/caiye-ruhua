@@ -1966,7 +1966,19 @@ function renderShots() {
   const rhSingle = E('m0RhdSingle'); if (rhSingle) rhSingle.hidden = !!v.ab;
   const swTask = curTask(); const swA = curArtifact();
   const swBusy = !!(S.rever && swTask && S.rever.taskId === swTask.id);
-  const hintEl = E('m0RhdHint'); if (hintEl) hintEl.textContent = (!v.ab && swA) ? (swBusy ? '正在用 Axure ' + S.rever.to + ' 重新生成…' : (swA.status && swA.status !== 'done' ? artStatusText(swA) : (swA.rpVersionUsed ? (swA.bytes ? fmtBytes(swA.bytes) : '') : ''))) : '';
+  const hintEl = E('m0RhdHint'); if (hintEl) {
+    let h = (!v.ab && swA) ? (swBusy ? '正在用 Axure ' + S.rever.to + ' 重新生成…' : (swA.status && swA.status !== 'done' ? artStatusText(swA) : (swA.rpVersionUsed ? (swA.bytes ? fmtBytes(swA.bytes) : '') : ''))) : '';
+    // 交互摘要（interactionSummary）：产物完成时结果页头部最少展示一行，交互丢失/被丢弃从此可见
+    const ix = (!v.ab && swA && swA.status === 'done') ? swA.interactionSummary : null;
+    if (ix && typeof ix === 'object') {
+      const warnN = Number(ix.warningsCount || (Array.isArray(ix.warnings) ? ix.warnings.length : 0)) || 0;
+      const ixTxt = L(' · 交互 ' + (Number(ix.actions) || 0) + ' 个动作 / ' + (Number(ix.interactiveWidgets) || 0) + ' 个交互元件' + (warnN ? ' · ' + warnN + ' 条交互告警' : ''),
+        ' · ' + (Number(ix.actions) || 0) + ' interaction actions / ' + (Number(ix.interactiveWidgets) || 0) + ' interactive widgets' + (warnN ? ' · ' + warnN + ' interaction warnings' : ''));
+      h = (h || '') + ixTxt;
+      if (warnN && Array.isArray(ix.warnings) && ix.warnings.length) hintEl.title = ix.warnings.join('\n');
+    }
+    hintEl.textContent = h;
+  }
   if (v.ab) {
     const a = curArtifact(), b = bArtifactOf();
     E('m0HdA').textContent = a ? L(artLabel(a) + ' · 第 ' + (v.page || 1) + ' 页', T(artLabel(a)) + ' · page ' + (v.page || 1)) : 'A 未选择';
