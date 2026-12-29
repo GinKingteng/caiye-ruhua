@@ -1,0 +1,777 @@
+{
+  "generatedAt": "2026-12-29T18:18:29.222Z",
+  "chromeVersion": "Google Chrome 159.0.8154.113",
+  "method": "canvas.measureText（ctx.letterSpacing 同步设置）；每行 {family,text,size,weight,letterSpacing,width}",
+  "platform": "darwin",
+  "toleranceRelative": 0.02,
+  "families": [
+    "Arial",
+    "Georgia",
+    "Courier New",
+    "Menlo",
+    "Times New Roman",
+    "PingFang SC",
+    "-apple-system",
+    "system-ui",
+    "Hiragino Sans GB",
+    "Songti SC"
+  ],
+  "samples": [
+    {
+      "family": "Arial",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 104.2822265625,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 28.7724609375,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 277.0263671875,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 103.9814453125,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 106.2919921875,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 35.806640625,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 275.474609375,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 106.9140625,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 134.421875,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 75.6123046875,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 361.2587890625,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 151.224609375,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 134.859375,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 75.8583984375,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 362.4345703125,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 151.716796875,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 98.765625,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 34.6171875,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 255.828125,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 95.2998046875,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 108.14987182617188,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 32.157958984375,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 293.4115905761719,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 110.10984802246094,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 108.14987182617188,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 32.157958984375,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 293.4115905761719,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 110.10984802246094,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 108.0625,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 30.583984375,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 287.95703125,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 110.8173828125,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 118.32789611816406,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 30.98187255859375,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 313.50164794921875,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 118.1878662109375,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 97.27195739746094,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 33.85198974609375,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "The quick brown fox jumps over the lazy dog",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 255.42979431152344,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "裁页入画测试文本",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 112,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "const x = \"a|b|c\";",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 104.73391723632812,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 100.557861328125,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 100.267822265625,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 102.495849609375,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 103.095703125,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 129.62109375,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 145.82373046875,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 130.04296875,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 146.29833984375,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 95.23828125,
+      "err": null
+    },
+    {
+      "family": "Times New Roman",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 91.896240234375,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 104.28736877441406,
+      "err": null
+    },
+    {
+      "family": "PingFang SC",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 106.17739868164062,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 104.28736877441406,
+      "err": null
+    },
+    {
+      "family": "-apple-system",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 106.17739868164062,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 104.73046875,
+      "err": null
+    },
+    {
+      "family": "system-ui",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 107.452880859375,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 114.10188293457031,
+      "err": null
+    },
+    {
+      "family": "Hiragino Sans GB",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 113.9669189453125,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "Hello world 0123",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 93.79791259765625,
+      "err": null
+    },
+    {
+      "family": "Songti SC",
+      "text": "const x = \"a|b|c\";",
+      "size": 13.5,
+      "weight": 400,
+      "letterSpacing": 0,
+      "width": 100.99337768554688,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 110.482421875,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 35.0068359375,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 134.421875,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 75.6123046875,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 134.859375,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 75.8583984375,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 122.9921875,
+      "err": null
+    },
+    {
+      "family": "Georgia",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 700,
+      "letterSpacing": 0,
+      "width": 42.62890625,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 128.2822265625,
+      "err": null
+    },
+    {
+      "family": "Arial",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 42.2724609375,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 158.421875,
+      "err": null
+    },
+    {
+      "family": "Courier New",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 89.1123046875,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "Hello world 0123",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 158.859375,
+      "err": null
+    },
+    {
+      "family": "Menlo",
+      "text": "iiii llll",
+      "size": 14,
+      "weight": 400,
+      "letterSpacing": 1.5,
+      "width": 89.3583984375,
+      "err": null
+    }
+  ]
+}

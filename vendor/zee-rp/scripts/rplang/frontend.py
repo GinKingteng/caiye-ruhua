@@ -2029,7 +2029,14 @@ class Frontend:
                     self.typecheck(value, "number", pp)
                     if value < 0:
                         fail("E_SIZE", pp, "Size must be nonnegative")
-            elif key in {"x", "y", "right", "bottom", "rotation", "flex", "gap", "columnGap", "rowGap", "radius", "fontSize", "fontWeight", "textPaddingX", "lineGap", "lineHeight", "letterSpacing", "opacity", "strokeWidth", "backdropBlur", "maxLines"}:
+            elif key == "letterSpacing":
+                # CSS letter-spacing 允许负值（收紧字距）；只做数值校验，不限制符号。
+                self.typecheck(value, "number", pp)
+            elif key in {"textPaddingLeft", "textPaddingRight", "textPaddingTop", "textPaddingBottom"}:
+                self.typecheck(value, "number", pp)
+                if value < 0:
+                    fail("E_SIZE", pp, "Value must be nonnegative")
+            elif key in {"x", "y", "right", "bottom", "rotation", "flex", "gap", "columnGap", "rowGap", "radius", "fontSize", "fontWeight", "textPaddingX", "lineGap", "lineHeight", "opacity", "strokeWidth", "backdropBlur", "maxLines"}:
                 self.typecheck(value, "number", pp)
                 if key not in {"x", "y", "right", "bottom", "rotation"} and value < 0:
                     fail("E_SIZE", pp, "Value must be nonnegative")
@@ -2040,7 +2047,8 @@ class Frontend:
             elif key in {"colSpan", "rowSpan"}:
                 if type(value) is not int or value < 1:
                     fail("E_SIZE", pp, f"{key} must be a positive integer")
-            elif key in {"text", "title", "subtitle", "rightText", "placeholder", "value", "src", "fill", "stroke", "color", "icon"}:
+            elif key in {"text", "title", "subtitle", "rightText", "placeholder", "value", "src", "fill", "stroke", "color", "icon",
+                         "verticalAlign", "whiteSpace", "textOverflow", "wordBreak", "textTransform", "textShadow"}:
                 self.typecheck(value, "text", pp)
                 if key in {"fill", "stroke", "color"}:
                     custom_tokens = set((self.spec.get("palette") or {}).keys())

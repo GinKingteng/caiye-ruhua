@@ -8,7 +8,7 @@ from rp_language import FONT_SIZE_TOKENS, FONT_WEIGHT_TOKENS, LanguageError, RAD
 from rplang.core import NODE_PROPS
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from .fonts import find_unrenderable_glyphs, load_font, measure_text, wrap_text
-from .tokens import THEMES, resolve_color, snap_token
+from .tokens import THEMES, resolve_color, snap_font_size, snap_token
 from .expander import expand_chart_state, expand_kpi_card, expand_modal_new_dish, expand_notice_card, expand_sidebar, expand_table_four_states, expand_topbar, make_box, make_button, make_label
 from .layout import compose_device_shell, emit_tree_to_axvg, is_fill, is_hug, layout_node, measure_node, resolve_size
 from .audit import audit_prototype, ensure_unique_names, render_flat_children_png, render_structure_overlay_png, summarize_scene_audits, text_ink_geometry
@@ -826,6 +826,8 @@ KNOWN_NODE_PROPS = {
     "backdropBlur", "innerGlow", "noise", "gradient", "shadow", "aurora",
     "wrap", "colSpan", "rowSpan", "right", "bottom", "anchor", "z", "after", "afterGap", "alignX", "pin", "pinGap",
     "spans", "italic", "underline", "strikethrough", "letterSpacing",
+    "verticalAlign", "whiteSpace", "textOverflow", "wordBreak", "textTransform", "textShadow",
+    "textPaddingLeft", "textPaddingRight", "textPaddingTop", "textPaddingBottom",
     "icon", "points", "paths", "smooth", "direction", "visible", "hidden", "adaptive",
     "styles", "selected", "disabled", "selectionGroup", "checked", "group", "selectedIndex", "selectedIndices", "multiple", "kind",
     "centerAction", "_expanded", "_mw", "_mh", "_x", "_y", "_w", "_h",
@@ -927,7 +929,7 @@ def _expand_declarative_tree_core(node, prefix="p1"):
         out_lbl = dict(node)
         out_lbl["name"] = node.get("name", f"{pfx}-label")
         out_lbl["text"] = str(node.get("text", node.get("content", "")))
-        out_lbl["fontSize"] = snap_token(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
+        out_lbl["fontSize"] = snap_font_size(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
         out_lbl["fontWeight"] = snap_token(node.get("fontWeight", node.get("weight", 400)), FONT_WEIGHT_TOKENS)
         out_lbl["color"] = node.get("color", "$ink")
         out_lbl["align"] = node.get("align", "left")
@@ -1746,7 +1748,7 @@ def _auto_heal_spec_pre_compile(spec_data, strict_audit=False):
             for fn_k in ("fontSize", "size"):
                 if isinstance(node.get(fn_k), (int, float)) and not isinstance(node.get(fn_k), bool):
                     fv = node[fn_k]
-                    sfv = snap_token(fv, FONT_SIZE_TOKENS)
+                    sfv = snap_font_size(fv, FONT_SIZE_TOKENS)
                     if sfv != fv:
                         node[fn_k] = sfv
                         changes.append({"kind": "snap-font-token", "property": fn_k, "from": fv, "to": sfv})
@@ -1834,10 +1836,10 @@ def _auto_heal_page_tree(p_root, cw, ch, p_slug, base_dir=None):
             if ntype in ("label", "shape-text") and snode is not None:
                 txt = pnode.get("text", "")
                 if txt is not None and str(txt).strip():
-                    fsz = snap_token(pnode.get("fontSize", pnode.get("size", 14)), FONT_SIZE_TOKENS)
+                    fsz = snap_font_size(pnode.get("fontSize", pnode.get("size", 14)), FONT_SIZE_TOKENS)
                     fwt = snap_token(pnode.get("fontWeight", pnode.get("weight", 400)), FONT_WEIGHT_TOKENS)
                     pad_in = 16 if (pnode.get("fill") or pnode.get("stroke") or ntype == "shape-text") else 2
-                    tw, th = measure_text(str(txt), fsz, fwt)
+                    tw, th = measure_text(str(txt), fsz, fwt, font_family=snode.get("fontFamily"), letter_spacing=snode.get("letterSpacing") or 0)
                     pw, ph = pnode["_w"], pnode["_h"]
                     if tw + pad_in > pw + 2 and not pnode.get("wrap"):
                         par = parent_map.get(id(snode))

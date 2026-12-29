@@ -6,7 +6,7 @@ import os
 import re
 from rp_language import FONT_SIZE_TOKENS, FONT_WEIGHT_TOKENS, RADIUS_TOKENS, SPACING_TOKENS
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
-from .fonts import KINSOKU_HEAD, KINSOKU_TAIL, _measure_line_with_fallbacks, _tokenize_for_wrap, describe_unrenderable_glyphs, is_glyph_renderable_in_pingfang, load_fallback_font, load_font, resolve_glyph_font_path, wrap_text
+from .fonts import KINSOKU_HEAD, KINSOKU_TAIL, _measure_line_with_fallbacks, _tokenize_for_wrap, describe_unrenderable_glyphs, is_glyph_renderable_in_pingfang, load_fallback_font, load_font, measure_line_ink, resolve_glyph_font_path, wrap_text
 from .tokens import blend_hex_over_rgb, contrast_ratio_rgb, hex_to_rgba_tuple, parse_padding
 
 
@@ -103,6 +103,8 @@ def text_ink_geometry(child, scale=1):
     font_size = max(8, int(round(int(child.get("size", 14)) * scale)))
     font_weight = int(child.get("weight", 400))
     font = load_font(font_size, font_weight)
+    _family = child.get("fontFamily")
+    _wrap_family = _family
     spans = child.get("spans")
     dummy_draw = ImageDraw.Draw(Image.new("L", (1, 1)))
     padding = _text_padding_x(child, scale)
@@ -116,7 +118,7 @@ def text_ink_geometry(child, scale=1):
                 continue
             s_sz = max(8, int(round(int(sp.get("fontSize", sp.get("size", child.get("size", 14)))) * scale)))
             s_wt = int(sp.get("fontWeight", sp.get("weight", ch.get("weight", 400) if "ch" in locals() else child.get("weight", 400))))
-            sw, sh, sy0 = _measure_line_with_fallbacks(stxt, s_sz, s_wt)
+            sw, sh, sy0 = measure_line_ink(stxt, s_sz, s_wt, sp.get("fontFamily") or _family)
             tot_w += sw
             max_h = max(max_h, sh)
             min_y = min(min_y, sy0) if min_y else sy0
@@ -129,7 +131,10 @@ def text_ink_geometry(child, scale=1):
             text = str(child.get("text", ""))
     else:
         text = str(child.get("text", ""))
-        if all(is_glyph_renderable_in_pingfang(c) for c in text):
+        if _family:
+            ink_w, ink_h, min_y = measure_line_ink(text, font_size, font_weight, _family)
+            bbox = (0, min_y, ink_w, min_y + ink_h)
+        elif all(is_glyph_renderable_in_pingfang(c) for c in text):
             bbox = dummy_draw.textbbox((0, 0), text, font=font)
             ink_w, ink_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
         else:
@@ -144,12 +149,16 @@ def text_ink_geometry(child, scale=1):
     if can_multiline and (ink_w > avail_w or "\n" in text):
         fsz_1x = max(8, int(child.get("size", 14)))
         avail_w_1x = max(1, int(round(avail_w / float(scale))) + 8)
-        wrapped_lines = wrap_text(text, avail_w_1x, fsz_1x, font_weight)
+        wrapped_lines = wrap_text(text, avail_w_1x, fsz_1x, font_weight,
+                                  font_family=_wrap_family, letter_spacing=child.get("letterSpacing") or 0)
         if len(wrapped_lines) > 1:
             line_metrics = []
             for ln in wrapped_lines:
                 if not ln:
                     line_metrics.append((0, font_size, 0))
+                elif _family:
+                    lw, lh, lmy = measure_line_ink(ln, font_size, font_weight, _family)
+                    line_metrics.append((lw, lh, lmy))
                 elif all(is_glyph_renderable_in_pingfang(c) for c in ln):
                     lb = dummy_draw.textbbox((0, 0), ln, font=font)
                     line_metrics.append((lb[2] - lb[0], lb[3] - lb[1], lb[1]))
@@ -168,7 +177,7 @@ def text_ink_geometry(child, scale=1):
     if isinstance(_ls, (int, float)) and _ls and not isinstance(_ls, bool):
         _txt = str(child.get("text", ""))
         if _txt:
-            ink_w = ink_w + float(_ls) * scale * max(0, len(_txt) - 1)
+            ink_w = ink_w + float(_ls) * scale * max(0, len(_txt))
     align = child.get("align", "left")
     if align == "center":
         tx = x + (width - ink_w) // 2
@@ -447,7 +456,9 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
             # 注意：ink_rect 可能已经是 text_ink_geometry 折行后的结果，直接拿它
             # 再和 avail_w 比较会永远“放得下”，于是预览只画单行并冲出容器。
             # 这里必须用单行墨迹宽判定是否折行。
-            if all(is_glyph_renderable_in_pingfang(c) for c in text_str):
+            if ch.get("fontFamily"):
+                _single_w = measure_line_ink(text_str, font_size, font_weight, ch.get("fontFamily"))[0]
+            elif all(is_glyph_renderable_in_pingfang(c) for c in text_str):
                 _sbb = load_font(font_size, font_weight).getbbox(text_str)
                 _single_w = _sbb[2] - _sbb[0]
             else:
@@ -455,7 +466,8 @@ def draw_child_item(draw, ch, scale=1, base_img=None):
             if can_multiline and (_single_w > avail_w or "\n" in text_str):
                 fsz_1x = max(8, int(ch.get("size", 14)))
                 avail_w_1x = max(1, int(round(avail_w / float(s))) + 8)
-                cand_lines = wrap_text(text_str, avail_w_1x, fsz_1x, font_weight)
+                cand_lines = wrap_text(text_str, avail_w_1x, fsz_1x, font_weight,
+                                       font_family=ch.get("fontFamily"), letter_spacing=ch.get("letterSpacing") or 0)
                 if len(cand_lines) > 1:
                     wrapped_lines = cand_lines
             _spacing = float(ch.get("letterSpacing") or 0) * s

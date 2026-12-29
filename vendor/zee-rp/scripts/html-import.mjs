@@ -503,6 +503,70 @@ async function probeDynamicOverlays() {
 }
 
 async function extractInBrowserDom() {
+    // ── 文字样式采集辅助（P0-2）────────────────────────────────────
+    // 字号保留小数（11.5/12.5/13.5 这类半像素字号不能被 Math.round 吃掉）。
+    function roundFontSize(v) {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 14;
+    }
+    // text-transform 在 Axure 文本里没有对应属性：直接在采集端把文字变成浏览器最终显示的形态。
+    function applyTextTransform(s, tt) {
+      const t = String(tt || '').toLowerCase();
+      const raw = String(s == null ? '' : s);
+      if (t === 'uppercase') return raw.toUpperCase();
+      if (t === 'lowercase') return raw.toLowerCase();
+      if (t === 'capitalize') return raw.replace(/(^|[\s\u00a0(（\[【])(\S)/g, (m, a, b) => a + b.toUpperCase());
+      return raw;
+    }
+    // 从 computed style 采集文字排版属性。返回的对象直接展开进 label/paragraph/button 节点；
+    // 字段名与 RP/1 允许的文字属性一致（verticalAlign/whiteSpace/textOverflow/wordBreak/textTransform/
+    // textShadow/letterSpacing/italic/underline/strikethrough/maxLines）。
+    function textStyleAttrs(cs) {
+      const attrs = {};
+      const deco = String(cs.textDecorationLine || cs.textDecoration || '').toLowerCase();
+      if (/italic|oblique/.test(String(cs.fontStyle || '').toLowerCase())) attrs.italic = true;
+      if (deco.includes('underline')) attrs.underline = true;
+      if (deco.includes('line-through')) attrs.strikethrough = true;
+      const lsRaw = cs.letterSpacing;
+      if (lsRaw && lsRaw !== 'normal') {
+        const lsv = parseFloat(lsRaw);
+        if (Number.isFinite(lsv) && lsv !== 0) attrs.letterSpacing = Math.round(lsv * 100) / 100;
+      }
+      const va = String(cs.verticalAlign || '').toLowerCase();
+      if (va && va !== 'baseline' && va !== 'initial' && va !== 'normal') attrs.verticalAlign = va;
+      const ws = String(cs.whiteSpace || '').toLowerCase();
+      if (ws && ws !== 'normal' && ws !== 'initial') attrs.whiteSpace = ws;
+      const toRaw = String(cs.textOverflow || '').toLowerCase();
+      if (toRaw && toRaw !== 'clip' && toRaw !== 'initial') {
+        const to = toRaw.split(/\s+/).filter(Boolean).pop();
+        if (to && to !== 'clip') attrs.textOverflow = to;
+      }
+      let lcRaw = '';
+      try {
+        lcRaw = String(cs.getPropertyValue ? cs.getPropertyValue('-webkit-line-clamp') : '').trim();
+      } catch (e) {}
+      if (!lcRaw && cs.webkitLineClamp != null) lcRaw = String(cs.webkitLineClamp).trim();
+      if (lcRaw && lcRaw !== 'none') {
+        const lc = parseInt(lcRaw, 10);
+        if (Number.isFinite(lc) && lc > 0) attrs.maxLines = lc;
+      }
+      const wb = String(cs.wordBreak || '').toLowerCase();
+      if (wb && wb !== 'normal' && wb !== 'initial') attrs.wordBreak = wb;
+      const tt = String(cs.textTransform || '').toLowerCase();
+      if (tt && tt !== 'none' && tt !== 'initial') attrs.textTransform = tt;
+      const ts = cs.textShadow;
+      if (ts && ts !== 'none') attrs.textShadow = String(ts);
+      return attrs;
+    }
+    // 行内 run 只保留 run 级能表达的样式（Span 嵌套，与 layout 的 _make_run 对齐）。
+    function spanStyleAttrs(cs) {
+      const a = textStyleAttrs(cs);
+      const out = {};
+      for (const k of ['italic', 'underline', 'strikethrough', 'letterSpacing']) if (a[k] !== undefined) out[k] = a[k];
+      if (cs.fontFamily) out.fontFamily = cs.fontFamily;
+      return out;
+    }
+
     // ── 导航标记传播 ──────────────────────────────────────────────
     // 多页导入时服务端只给「当前页对应的那一个导航项」打 data-zi-nav（顶部 tab），
     // 侧边栏菜单项不在同一个组里，于是导出后点不动。这里把「文字相同」的其它导航项
@@ -963,7 +1027,7 @@ async function extractInBrowserDom() {
       const firstLine = rects.filter(b => b.top <= minT + 2);
       firstLeft = Math.min(...firstLine.map(b => b.left));
       const rawText = nodes.map(n => n.textContent.trim()).join(' ').replace(/\s+/g, ' ');
-      const fontSize = Math.round(parseFloat(cs.fontSize) || 13);
+      const fontSize = roundFontSize(parseFloat(cs.fontSize) || 13);
       const fontWeight = Number(cs.fontWeight) || 400;
       // 容器里的裸文字也可能带 emoji（如通知铃铛：<div class=b ell>🔔<span class=dot>9</span><div class=tooltip>…</div></div>）。
       // 这类容器因为有非行内子元素不会走 labelText 的混合 emoji 分支；这里单独把 emoji 栅格化成小图片，
@@ -997,7 +1061,7 @@ async function extractInBrowserDom() {
           }
         } catch {}
       }
-      const text = rawText.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const text = applyTextTransform(rawText.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim().slice(0, 200), cs.textTransform);
       let textLeft = firstLeft;
       if (emojiPieces.length && text) {
         // 混合裸文字：label 从第一个非 emoji 字形开始，避免和 emoji 图片重叠
@@ -1034,6 +1098,7 @@ async function extractInBrowserDom() {
         fontSize,
         fontWeight,
         fontFamily: cs.fontFamily,
+        ...textStyleAttrs(cs),
       };
     };
 
@@ -1126,6 +1191,17 @@ async function extractInBrowserDom() {
         if (row) { row.n += 1; row.cy = (row.cy * (row.n - 1) + p.cy) / row.n; row.parts.push(p); }
         else rows.push({ cy: p.cy, n: 1, parts: [p] });
       }
+      const lineStepOfRows = rows.length > 1 ? (rows[rows.length - 1].cy - rows[0].cy) / (rows.length - 1) : undefined;
+      // white-space: pre / pre-wrap / pre-line / break-spaces：保留原文换行与连续空格，
+      // 不走下面的「视觉行 + 空白折叠」——那是为标准流文设计的。
+      if (/^pre/.test(cs.whiteSpace || '') && el.innerText) {
+        const rawPre = el.innerText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '');
+        if (rawPre) {
+          const preLines = rawPre.split('\n');
+          return { text: rawPre.slice(0, 400), rows: Math.max(preLines.length, rows.length || 1), lineStep: lineStepOfRows,
+            iconOnly: rows.length === 1 && (isIconOnly(rawPre.trim()) || isEmojiOnly(rawPre.trim())) };
+        }
+      }
       const lines = [];
       for (const row of rows) {
         const parts = row.parts.slice().sort((a, b) => a.left - b.left);
@@ -1147,7 +1223,7 @@ async function extractInBrowserDom() {
       const text = lines.join('\n').slice(0, 400);
       if (!text) return { text: fallback, rows: 1, iconOnly: false };
       // 视觉行距 = 首末视觉行中心差 / 间隔数，正是浏览器实际排出来的行高
-      const lineStep = rows.length > 1 ? (rows[rows.length - 1].cy - rows[0].cy) / (rows.length - 1) : undefined;
+      const lineStep = lineStepOfRows;
       return { text, rows: lines.length, lineStep, iconOnly: lines.length === 1 && (isIconOnly(lines[0]) || isEmojiOnly(lines[0])) };
     };
 
@@ -1959,6 +2035,8 @@ async function extractInBrowserDom() {
       }
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return null;
+      const textAttrs = textStyleAttrs(cs);
+      const { maxLines: _unusedMaxLines, ...textAttrsNoClamp } = textAttrs;
       let rect = el.getBoundingClientRect();
       if (rect.width < 2 || rect.height < 2) return null;
       // 表格：TABLE/TR/TD/TH 的边界全部走 tableGeom —— 同一列所有单元格共用一条列界，
@@ -2032,14 +2110,16 @@ async function extractInBrowserDom() {
       const shadows = parseBoxShadow(cs.boxShadow);
       const opacity = parseFloat(cs.opacity) < 0.99 ? Number(parseFloat(cs.opacity).toFixed(2)) : undefined;
       const color = toHex(cs.color);
-      const fontSize = Math.max(10, Math.round(parseFloat(cs.fontSize) || 14));
+      const fontSize = Math.max(10, roundFontSize(parseFloat(cs.fontSize) || 14));
       const rawWeight = parseInt(cs.fontWeight, 10);
       const fontWeight = Number.isFinite(rawWeight) ? rawWeight : 400;
       const rawLh = parseFloat(cs.lineHeight);
       // 行高保留 0.1 精度：浏览器给的多是 21.5、24.5 这类值，取整会让整段文字累积错位
       const lineHeight = Number.isFinite(rawLh) && rawLh > 0 ? Math.round(rawLh * 10) / 10 : undefined;
       const textAlign = ['center', 'right', 'left'].includes(cs.textAlign) ? cs.textAlign : undefined;
-      const fontFamily = (cs.fontFamily || '').split(',')[0]?.replace(/["']/g, '').trim() || undefined;
+      // 完整 CSS 候选链（含 -apple-system/system-ui/ui-monospace 等别名与后备字体）交给服务端解析；
+      // 写入 Axure 前由 layout.fontresolver 解析成本机真实字体族名。
+      const fontFamily = (cs.fontFamily || '').trim() || undefined;
 
       // canvas 无法提取结构，整块截图后当图片贴入，避免出现空白区
       if (tag === 'CANVAS') {
@@ -2341,7 +2421,7 @@ async function extractInBrowserDom() {
                   const du = glyphToImage(raw.slice(s0, e0), pr, pcs, Math.round(parseFloat(pcs.fontSize) || fontSize), Number(pcs.fontWeight) || fontWeight);
                   if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
                 } else {
-                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: raw.slice(s0, e0), color: toHex(pcs.color) || color || '#333333', fontSize: Math.round(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), textPaddingX: 0 });
+                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: toHex(pcs.color) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
                 }
               }
             }
@@ -2354,7 +2434,7 @@ async function extractInBrowserDom() {
         // 超过按钮宽度压到相邻卡片；让给通用容器分支按子元素位置逐个提取。
         const layoutButton = lt.rows > 1 && el.children.length > 1;
         if (!layoutButton) {
-        const txt = lt.text.replace(/\n+/g, ' ').slice(0, 120);
+        const txt = applyTextTransform(lt.text.replace(/\n+/g, ' ').slice(0, 120), cs.textTransform);
         // 完全透明的“按钮”（典型是深色侧边栏里的菜单项）转成文字，否则会渲染成白底块盖住背景
         const bareBtn = !fill && !borders.stroke && !(cs.backgroundImage && cs.backgroundImage !== 'none') && !shadow;
         if (bareBtn && txt) {
@@ -2363,6 +2443,7 @@ async function extractInBrowserDom() {
             ...(color ? { color } : {}), fontSize, fontWeight,
             ...(lineHeight ? { lineHeight } : {}),
             ...(fontFamily ? { fontFamily } : {}),
+            ...textAttrsNoClamp,
             textPaddingX: 0,
           };
         }
@@ -2381,6 +2462,7 @@ async function extractInBrowserDom() {
             fontSize,
             fontWeight,
             ...(fontFamily ? { fontFamily } : {}),
+            ...textAttrsNoClamp,
             ...(el.disabled ? { disabled: true } : {}),
           };
         }
@@ -2626,7 +2708,7 @@ async function extractInBrowserDom() {
               }
             } catch {}
           }
-          const cleanTxt = STRIP_EMOJI && emojiPieces.length ? String(txt).replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : txt;
+          const cleanTxt = applyTextTransform(STRIP_EMOJI && emojiPieces.length ? String(txt).replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : txt, cs.textTransform);
           const range = document.createRange();
           range.selectNodeContents(el);
           const ink = range.getBoundingClientRect();
@@ -2645,13 +2727,13 @@ async function extractInBrowserDom() {
             if (child.nodeType === Node.ELEMENT_NODE) {
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
-              const _vtxt = visibleText(child).replace(/\s+/g, ' ');
-              return { text: emojiPieces.length ? _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _vtxt, fontSize: Math.round(parseFloat(ccs.fontSize) || fontSize),
-                fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000' };
+              const _vtxt = applyTextTransform(visibleText(child).replace(/\s+/g, ' '), ccs.textTransform);
+              return { text: emojiPieces.length ? _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _vtxt, fontSize: roundFontSize(parseFloat(ccs.fontSize) || fontSize),
+                fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000', ...spanStyleAttrs(ccs) };
             }
-            const _ntxt = (child.nodeValue || '').replace(/\s+/g, ' ');
-            return { text: emojiPieces.length ? _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _ntxt, fontSize: Math.round(parseFloat(cs.fontSize) || fontSize),
-              fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000' };
+            const _ntxt = applyTextTransform((child.nodeValue || '').replace(/\s+/g, ' '), cs.textTransform);
+            return { text: emojiPieces.length ? _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _ntxt, fontSize: roundFontSize(parseFloat(cs.fontSize) || fontSize),
+              fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000', ...spanStyleAttrs(cs) };
           }).filter(span => span && span.text);
           const spans = [];
           let pendingSpace = '';
@@ -2669,7 +2751,8 @@ async function extractInBrowserDom() {
               // 只有与前一 run 同样式（同字号/字重/颜色）的图标片段才能并进去；
               // 像 "97.3<span style=font-size:15px>%</span>" 里的大号 "%" 是正文的一部分，
               // 并进前一段会丢掉自己的字号，整串按 34px 量宽就会把盒子撑爆/裁切。
-              const sameStyle = prevSpan && prevSpan.fontSize === span.fontSize && prevSpan.fontWeight === span.fontWeight && prevSpan.color === span.color;
+              const styleKey = s => [s.fontSize, s.fontWeight, s.color, s.fontFamily || '', s.italic ? 1 : 0, s.underline ? 1 : 0, s.strikethrough ? 1 : 0, s.letterSpacing || 0].join('|');
+              const sameStyle = prevSpan && styleKey(prevSpan) === styleKey(span);
               if (sameStyle) spans[spans.length - 1] = { ...prevSpan, text: prevSpan.text + span.text.trim() };
               else spans.push({ ...span, text: span.text.trim() });
               continue;
@@ -2688,8 +2771,9 @@ async function extractInBrowserDom() {
           const isFlexLike = /flex|grid/.test(cs.display || '');
           // SVG <text> 不会像 HTML 段落那样折行，不能套用「多行段落」判据，否则会跳过宽度余量；
           // 否则短标签（如坐标轴 10px 的「短路电流 (kA)」）会被按 DOM 原始窄宽输出而裁切。
-          const isPara = !(el.ownerSVGElement || (el.closest && el.closest('svg'))) && (lt.rows > 1 || (!isFlexLike && ink.height > largestFont * 1.65));
-          const distinct = new Set(spans.map(({ fontSize, fontWeight, color }) => [fontSize, fontWeight, color].join('/')));
+          const isPara = !(el.ownerSVGElement || (el.closest && el.closest('svg'))) && (lt.rows > 1 || (!isFlexLike && ink.height > largestFont * 1.65) || (textAttrs.maxLines && textAttrs.maxLines > 1));
+          const distinct = new Set(spans.map(({ fontSize, fontWeight, color, fontFamily, italic, underline, strikethrough, letterSpacing }) =>
+            [fontSize, fontWeight, color, fontFamily || '', italic ? 1 : 0, underline ? 1 : 0, strikethrough ? 1 : 0, letterSpacing || 0].join('/')));
           // DOM/Range 量出的文字宽度是 Chrome 字体回退下的结果，服务端渲染（Axure/预览）用的
           // 回退字体会更宽：SVG <text> 尤其明显（10px 标签可宽约 1.2em），HTML 标签也会宽
           // 约 0.4~0.6em。按字号留出余量，否则转换后文字墨迹超出声明盒子会在右缘被裁。
@@ -2706,7 +2790,11 @@ async function extractInBrowserDom() {
             absX: adjAbsX,
             w: extraW,
             textPaddingX: fill || borders.stroke ? Math.round((padL + padR) / 2) : 0,
-            ...(fill || borders.stroke ? { textPaddingLeft: Math.round(padL * 2) / 2, textPaddingRight: Math.round(padR * 2) / 2 } : {}),
+            ...(fill || borders.stroke ? {
+              textPaddingLeft: Math.round(padL * 2) / 2, textPaddingRight: Math.round(padR * 2) / 2,
+              textPaddingTop: Math.round((parseFloat(cs.paddingTop) || 0) * 2) / 2,
+              textPaddingBottom: Math.round((parseFloat(cs.paddingBottom) || 0) * 2) / 2,
+            } : {}),
             ...(distinct.size > 1 && cleanSpans.length ? { spans: cleanSpans } : {}),
             kind: isPara ? 'paragraph' : 'label',
             text: cleanTxt,
@@ -2716,6 +2804,7 @@ async function extractInBrowserDom() {
             ...(lineHeightFinal ? { lineHeight: lineHeightFinal } : {}),
             ...(textAlign ? { textAlign } : (flushRight && !isPara ? { textAlign: 'right' } : {})),
             ...(fontFamily ? { fontFamily } : {}),
+            ...textAttrs,
           };
           if (emojiPieces.length) {
             const pieces = emojiPieces.map(ep => ({
@@ -3861,6 +3950,10 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (cur.fontSize) out.fontSize = cur.fontSize;
     if (cur.fontWeight) out.fontWeight = cur.fontWeight;
     if (cur.fontFamily) out.fontFamily = cur.fontFamily;
+    for (const k of ['italic', 'underline', 'strikethrough', 'letterSpacing', 'verticalAlign', 'whiteSpace',
+      'textOverflow', 'wordBreak', 'textTransform', 'textShadow']) {
+      if (cur[k] !== undefined && cur[k] !== false && cur[k] !== '') out[k] = cur[k];
+    }
     if (cur.disabled) out.disabled = true;
   } else if (cur.kind === 'label' || cur.kind === 'paragraph') {
     out.text = cur.text || '';
@@ -3872,9 +3965,16 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     if (cur.fontWeight) out.fontWeight = cur.fontWeight;
     if (cur.spans) out.spans = cur.spans;
     if (cur.textPaddingX !== undefined) out.textPaddingX = cur.textPaddingX;
+    for (const k of ['textPaddingLeft', 'textPaddingRight', 'textPaddingTop', 'textPaddingBottom']) {
+      if (cur[k] !== undefined) out[k] = cur[k];
+    }
     if (cur.lineHeight) out.lineHeight = cur.lineHeight;
     if (cur.textAlign) out.align = cur.textAlign;
     if (cur.fontFamily) out.fontFamily = cur.fontFamily;
+    for (const k of ['italic', 'underline', 'strikethrough', 'letterSpacing', 'verticalAlign', 'whiteSpace',
+      'textOverflow', 'maxLines', 'wordBreak', 'textTransform', 'textShadow']) {
+      if (cur[k] !== undefined && cur[k] !== false && cur[k] !== '') out[k] = cur[k];
+    }
   }
 
   if (cur.rotation !== undefined && cur.rotation !== null) out.rotation = cur.rotation;

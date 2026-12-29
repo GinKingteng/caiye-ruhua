@@ -1,4 +1,6 @@
 # 从 scripts/proto.py 原样迁移(2026-11-08 RP/1 编译链拆分批次 1;行为不变,勿手改)。
+import math
+
 from rp_language import FONT_SIZE_TOKENS, FONT_WEIGHT_TOKENS, RADIUS_TOKENS, SPACING_TOKENS
 
 # -------------------- 1. DESIGN TOKENS & MULTI-THEME PRESETS --------------------
@@ -209,6 +211,25 @@ def snap_token(val, scale):
     if scale and scale[0] <= v <= scale[-1]:
         return v
     return min(scale, key=lambda s: abs(s - v))
+
+
+def snap_font_size(val, scale):
+    """字号专用：数值保留小数（HTML 半像素字号 11.5/12.5/13.5 不能被取整改写），
+    字符串关键字仍走 snap_token；非正数/非法值保持旧行为。"""
+    if val is None:
+        return scale[0]
+    if isinstance(val, str):
+        try:
+            val = float(val.strip())
+        except (TypeError, ValueError):
+            return snap_token(val, scale)
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return snap_token(val, scale)
+    if not math.isfinite(f) or f <= 0:
+        return snap_token(val, scale)
+    return round(f, 2) if f != int(f) else int(f)
 
 def resolve_color(val, theme_dict):
     if not val:

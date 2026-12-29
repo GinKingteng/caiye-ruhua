@@ -9,8 +9,9 @@ import os
 import re
 from rp_language import FONT_SIZE_TOKENS, FONT_WEIGHT_TOKENS, RADIUS_TOKENS, SPACING_TOKENS
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
-from .fonts import ASSETS_SPEC_DIR, load_font, load_image_asset, measure_text, wrap_text
-from .tokens import blend_hex_over_rgb, contrast_ratio_hex, hex_to_rgb_float, hex_to_rgba_tuple, parse_padding, resolve_color, snap_token
+from . import fontresolver
+from .fonts import ASSETS_SPEC_DIR, font_line_height, load_font, load_image_asset, measure_text, wrap_text
+from .tokens import blend_hex_over_rgb, contrast_ratio_hex, hex_to_rgb_float, hex_to_rgba_tuple, parse_padding, resolve_color, snap_font_size, snap_token
 
 # -------------------- 3. TWO-PASS AUTO-LAYOUT ENGINE & DUAL EMITTER --------------------
 # 表格结构语义（HTML 导入）：<table> → 「表格 N」组、<tr> → 「表格行 N」组。
@@ -36,12 +37,15 @@ def expand_inline_primitives(node, base_dir=None, available_w=None):
         # Keep the source until a parent has allocated the actual width.  A fill
         # paragraph may be measured again after row/grid allocation.
         source = node.setdefault("_paragraph", {k: v for k, v in node.items() if not k.startswith("_") or k == "_rp1_single_shape"})
-        fsz = snap_token(source.get("fontSize", source.get("size", 12)), FONT_SIZE_TOKENS)
+        fsz = snap_font_size(source.get("fontSize", source.get("size", 12)), FONT_SIZE_TOKENS)
         fwt = snap_token(source.get("fontWeight", source.get("weight", 400)), FONT_WEIGHT_TOKENS)
+        para_family = source.get("fontFamily")
+        para_spacing = source.get("letterSpacing") or 0
         raw_w = source.get("w")
         max_w = int(available_w) if available_w is not None else resolve_size(raw_w, 320, "w")
         para_pt, para_pr, para_pb, para_pl = parse_padding(source.get("padding", 0))
-        lines = wrap_text(source.get("text", ""), max(1, max_w - para_pl - para_pr - 4), fsz, fwt)
+        lines = wrap_text(source.get("text", ""), max(1, max_w - para_pl - para_pr - 4), fsz, fwt,
+                          font_family=para_family, letter_spacing=para_spacing, word_break=source.get("wordBreak"))
         max_lines = source.get("maxLines")
         if max_lines and len(lines) > int(max_lines):
             lines = lines[:int(max_lines)]
@@ -54,10 +58,10 @@ def expand_inline_primitives(node, base_dir=None, available_w=None):
             line_h = resolve_size(source["lineHeight"], 18, "lineHeight")
         elif source.get("lineGap") is not None:
             line_gap = resolve_size(source["lineGap"], 0, "lineGap")
-            font = load_font(fsz, fwt)
+            font = load_font(fsz, fwt, para_family)
             line_h = max((font.getbbox(ln)[3] - font.getbbox(ln)[1] for ln in lines if ln.strip()), default=fsz)
         else:
-            line_h = _font_line_h(fsz, fwt)
+            line_h = _font_line_h(fsz, fwt, para_family)
         if line_h <= 0 or line_gap < 0:
             raise ValueError(f"paragraph '{name}': lineHeight must be positive and lineGap non-negative")
         content_h = max(line_h, len(lines) * line_h + max(0, len(lines) - 1) * line_gap) + para_pt + para_pb
@@ -83,12 +87,21 @@ def expand_inline_primitives(node, base_dir=None, available_w=None):
             node["_expanded"] = True
             return
         children = []
+        line_extra = {}
+        for _k in ("italic", "underline", "strikethrough", "letterSpacing", "verticalAlign", "whiteSpace",
+                   "textOverflow", "wordBreak", "textTransform", "textShadow", "fontFamily", "textPaddingLeft",
+                   "textPaddingRight", "textPaddingTop", "textPaddingBottom"):
+            if source.get(_k) not in (None, "", False, 0):
+                line_extra[_k] = source.get(_k)
+        if source.get("lineHeight") is not None:
+            line_extra["lineHeight"] = source.get("lineHeight")
         for idx, ln in enumerate(lines):
             children.append({
                 "type": "label", "name": f"{name}-l{idx+1}", "text": ln,
                 "fontSize": fsz, "fontWeight": fwt,
                 "color": source.get("color", "$ink-2"), "align": source.get("align", "left"),
                 "w": "fill", "h": line_h,
+                **line_extra,
             })
         node["type"] = "box"
         node["layout"] = "column"
@@ -217,12 +230,11 @@ def measure_node(node, base_dir=None, available_w=None):
             return node["_mw"], node["_mh"]
         spans = node.get("spans")
         txt = "".join(str(s.get("text", "")) for s in spans) if isinstance(spans, list) and spans else node.get("text", node.get("content", ""))
-        fsz = max((int(s.get("size", s.get("fontSize", 14))) for s in spans), default=14) if isinstance(spans, list) and spans else node.get("fontSize", node.get("size", 14))
+        fsz = max((snap_font_size(s.get("size", s.get("fontSize", 14)), FONT_SIZE_TOKENS) for s in spans), default=14) if isinstance(spans, list) and spans else snap_font_size(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
         fwt = max((int(s.get("weight", s.get("fontWeight", 400))) for s in spans), default=400) if isinstance(spans, list) and spans else node.get("fontWeight", node.get("weight", 400))
-        tw, th = measure_text(txt, fsz, fwt)
         spacing = float(node.get("letterSpacing") or 0)
-        if spacing:
-            tw += max((max(0, len(line) - 1) * spacing for line in str(txt).split("\n")), default=0)
+        node_family = node.get("fontFamily")
+        tw, th = measure_text(txt, fsz, fwt, font_family=node_family, letter_spacing=spacing)
         pad_x = 16 if (node.get("fill") or node.get("stroke")) else 0
         # 采集侧带了盒子左右内边距（padding 的精确值，不是两者平均后取整），
         # 有就用它算文字盒宽度，否则退回 16 的历史默认。
@@ -242,9 +254,10 @@ def measure_node(node, base_dir=None, available_w=None):
             )
             and tw + pad_x > available_w
         ):
-            wrap_lines = wrap_text(str(txt), max(1, int(available_w) - pad_x - 1), fsz, fwt)
+            wrap_lines = wrap_text(str(txt), max(1, int(available_w) - pad_x - 1), fsz, fwt,
+                                   font_family=node_family, letter_spacing=spacing, word_break=node.get("wordBreak"))
             if len(wrap_lines) > 1:
-                line_h = resolve_size(node["lineHeight"], 18, "lineHeight") if node.get("lineHeight") is not None else _font_line_h(fsz, fwt)
+                line_h = resolve_size(node["lineHeight"], 18, "lineHeight") if node.get("lineHeight") is not None else _font_line_h(fsz, fwt, node_family)
                 th = max(th, len(wrap_lines) * line_h + 2)
                 node["wrap"] = True
         node["_mw"] = int(available_w) if (available_w is not None and is_fill(node.get("w"))) else resolve_size(node.get("w"), tw + pad_x + (2 if is_hug(node.get("w")) else 0), "w")
@@ -280,7 +293,7 @@ def measure_node(node, base_dir=None, available_w=None):
         txt = "".join(str(s.get("text", "")) for s in spans) if isinstance(spans, list) and spans else node.get("text", node.get("content", node.get("placeholder", "")))
         fsz = node.get("fontSize", node.get("size", 13))
         fwt = node.get("fontWeight", node.get("weight", 500))
-        tw, th = measure_text(txt, fsz, fwt)
+        tw, th = measure_text(txt, fsz, fwt, font_family=node.get("fontFamily"), letter_spacing=node.get("letterSpacing") or 0)
         is_badge_like = "badge" in str(node.get("name", "")) or (node.get("h") is not None and isinstance(node.get("h"), (int, float)) and node["h"] <= 26)
         min_btn_w = 36 if is_badge_like else 64
         pad_btn_w = 18 if is_badge_like else 24
@@ -452,14 +465,12 @@ def _snap(v):
         return int(round(float(v)))
 
 
-def _font_line_h(fsz, fwt):
+def _font_line_h(fsz, fwt, font_family=None):
     """真实字体行盒高度（ascent+descent），替代 font-size×系数 的估算。
     中文行高主要是字体的 ascent/descent 决定，乘系数会把 12px 正文算成 18/22px，
     多行文本因此提前换行、行间距不齐。"""
     try:
-        font = load_font(int(fsz) or 14, int(fwt) or 400)
-        ascent, descent = font.getmetrics()
-        return max(1, int(ascent + descent))
+        return font_line_height(float(fsz) or 14, int(fwt) or 400, font_family)
     except Exception:
         return max(18, int(round((fsz or 14) * 1.45)))
 
@@ -785,7 +796,26 @@ def _grad_vec(gradient):
             "to": {"x": round(0.5 + dx * 0.5, 4), "y": round(0.5 + dy * 0.5, 4)}}
 
 
-def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None, paths=None):
+def _text_para_props(node):
+    """从节点取原生段落可表达的排版属性：换行模式 / 省略号 / 文本内边距。"""
+    ws = str(node.get("whiteSpace") or "").strip().lower()
+    wrapping = 1 if ws in ("nowrap", "pre", "pre-wrap", "pre-line", "break-spaces") else 0
+    trimming = 3 if str(node.get("textOverflow") or "").strip().lower() == "ellipsis" else 0
+    l = node.get("textPaddingLeft")
+    r = node.get("textPaddingRight")
+    t = node.get("textPaddingTop")
+    b = node.get("textPaddingBottom")
+    pad = None
+    if any(isinstance(v, (int, float)) for v in (l, r, t, b)):
+        pad = [float(l or 0), float(t or 0), float(r or 0), float(b or 0)]
+    elif isinstance(node.get("textPaddingX"), (int, float)):
+        v = float(node["textPaddingX"])
+        # textPaddingX 只约束左右内边距（历史语义）；上下不凭空加 padding。
+        pad = [v, 0.0, v, 0.0]
+    return wrapping, trimming, pad
+
+
+def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None, paths=None, line_spacing=0, text_padding=None, wrapping=0, trimming=0):
     w = max(1, int(round(w)))
     h = max(1, int(round(h)))
     x = int(round(x))
@@ -840,7 +870,7 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
                              if gradient else bg_fills),
         "effects": _axvg_shadows(shadows),
         "textAlignment": text_align_code,
-        "textPadding": [],
+        "textPadding": (list(text_padding) if isinstance(text_padding, (list, tuple)) else ([] if text_padding is None else text_padding)),
         "textShadows": [],
         "textRotation": 0,
         "isMask": False,
@@ -851,19 +881,29 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
         "border": border,
         "type": 0,
     }
-    def _make_run(run_text, r_size, r_weight, r_color_hex, r_italic=False, r_under=False, r_strike=False, r_spacing=0):
+    def _make_run(run_text, r_size, r_weight, r_color_hex, r_italic=False, r_under=False, r_strike=False, r_spacing=0, r_family=None):
         w_i = int(r_weight or 400)
         tf = "Inter - Bold" if w_i >= 700 else ("Inter - Semi Bold" if w_i >= 600 else ("Inter - Medium" if w_i >= 500 else "Inter - Regular"))
         wv = 500 if w_i == 600 else w_i
+        # 写入 Axure 的 family 必须是平台可识别的真实字体名：CSS 候选链（含 -apple-system/
+        # system-ui 等别名）解析成机器实际字体后再写，而不是把整串 CSS 列表塞进去。
+        try:
+            fam_name = fontresolver.machine_family(r_family or font_family, w_i, bool(r_italic))
+        except Exception:
+            fam_name = str(r_family or font_family or "Inter")
+        try:
+            r_sz = snap_font_size(r_size, FONT_SIZE_TOKENS)
+        except Exception:
+            r_sz = r_size or 14
         return {
             "type": 0,
             "text": str(run_text),
-            "family": str(font_family or "Inter"),
+            "family": str(fam_name),
             "typeface": tf,
             "style": 2 if r_italic else 0,
             "weight": wv,
             "textColor": hex_to_rgb_float(r_color_hex, 1.0),
-            "size": int(r_size or 14),
+            "size": r_sz,
             "underline": bool(r_under),
             "strikethrough": bool(r_strike),
             "superscript": 0,
@@ -873,6 +913,13 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
             "transform": 0,
             "stretch": 5,
         }
+    def _para(align_code, inlines):
+        p = {"horizontalAlignment": align_code, "lineSpacing": float(line_spacing or 0), "inlines": inlines}
+        if wrapping:
+            p["wrapping"] = int(wrapping)
+        if trimming:
+            p["trimming"] = int(trimming)
+        return p
     eff_text = " " if (not bg_fills and not strokes and (text is None or str(text) == "")) else text
     if isinstance(spans, list) and spans:
         align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
@@ -886,15 +933,16 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
                 sp.get("underline", underline),
                 sp.get("strikethrough", strikethrough),
                 sp.get("letterSpacing", letter_spacing),
+                sp.get("fontFamily", font_family),
             )
             for sp in spans if str(sp.get("text", "")) != ""
         ]
         if inlines:
-            item["text"] = {"paragraphs": [{"horizontalAlignment": align_code, "lineSpacing": 0, "inlines": inlines}]}
+            item["text"] = {"paragraphs": [_para(align_code, inlines)]}
     elif eff_text is not None and str(eff_text) != "":
         align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
-        inlines = [_make_run(str(eff_text), font_size, font_weight, text_color_hex, italic, underline, strikethrough, letter_spacing)]
-        item["text"] = {"paragraphs": [{"horizontalAlignment": align_code, "lineSpacing": 0, "inlines": inlines}]}
+        inlines = [_make_run(str(eff_text), font_size, font_weight, text_color_hex, italic, underline, strikethrough, letter_spacing, font_family)]
+        item["text"] = {"paragraphs": [_para(align_code, inlines)]}
     # 矢量路径（图表直通）：交给 native-scene 写成 Axure 自定义形状（Shape:300 + ControlPoints）
     if isinstance(paths, list) and paths:
         item["paths"] = paths
@@ -1599,8 +1647,14 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 txt = "".join(str(sp.get("text", "")) for sp in raw_spans)
             else:
                 txt = node.get("text", node.get("content", ""))
-            fsz = snap_token(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
+            fsz = snap_font_size(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
             fwt = snap_token(node.get("fontWeight", node.get("weight", 400)), FONT_WEIGHT_TOKENS)
+            node_family = node.get("fontFamily")
+            node_lsp = node.get("letterSpacing") or 0
+            line_sp = node.get("lineHeight") or 0
+            wrap_code, trim_code, para_pad = _text_para_props(node)
+            if node.get("verticalAlign") in ("middle", "center") and not node.get("_text_v_align"):
+                node["_text_v_align"] = "middle"
             aln = node.get("align", "left")
             if (
                 ntype in ("label", "text")
@@ -1624,11 +1678,14 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         pad_in = 16
                 else:
                     pad_in = 0
-                tw0, th0 = measure_text(txt, fsz, fwt)
+                tw0, th0 = measure_text(txt, fsz, fwt, font_family=node_family, letter_spacing=node_lsp)
                 tw0_net = max(1, tw0 - 8)
-                if nh + 2 >= th0 and nw < tw0_net + pad_in <= int(nw * 1.15) + 4:
+                # 留 2px 容差：HTML 导入的标签宽度来自 DOM 实测（浏览器给的是小数宽，这里向上取整），
+                # 真字体重度后常只差 0~1px；这种微小溢出不能触发「整档缩字号」，否则 13px
+                # Courier 会被误缩成 12px。超过 2px 的溢出仍按历史逻辑自动缩一档。
+                if nh + 2 >= th0 and nw + 2 < tw0_net + pad_in <= int(nw * 1.15) + 4:
                     for cand_fsz in reversed([t for t in FONT_SIZE_TOKENS if 10 <= t < fsz]):
-                        if max(1, measure_text(txt, cand_fsz, fwt)[0] - 8) + pad_in <= nw:
+                        if max(1, measure_text(txt, cand_fsz, fwt, font_family=node_family, letter_spacing=node_lsp)[0] - 8) + pad_in <= nw:
                             fsz = cand_fsz
                             break
             rad = node.get("radius", 0)
@@ -1637,7 +1694,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             bs_v = _node_border_sides(node)
             has_opt = _has_optical_fx(node)
             if not has_native_style and (has_opt or ((fill_h or stroke_h) and aln in ("left", "right") and nw >= 36)) and txt is not None and str(txt) != "":
-                tw, _ = measure_text(txt, fsz, fwt)
+                tw, _ = measure_text(txt, fsz, fwt, font_family=node_family, letter_spacing=node_lsp)
                 pad_x = 0 if aln == "center" else min(int(node.get("textPaddingX", 10)), max(0, (nw - max(1, tw - 8)) // 2))
                 if has_opt or pad_x >= 4:
                     bg_box_name = unique_emit_name(f"bg-box-{name}")
@@ -1670,6 +1727,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         "fill": None, "stroke": None, "radius": 0, "text": txt, "size": fsz, "weight": fwt, "color": txt_h, "align": aln, "inModal": cur_modal,
                         **({"letterSpacing": node["letterSpacing"]} if node.get("letterSpacing") else {}),
                         **({"lineHeight": node["lineHeight"]} if node.get("lineHeight") else {}),
+                        **({"fontFamily": node["fontFamily"]} if node.get("fontFamily") else {}),
                         **({"wrap": True} if node.get("wrap") else {}),
                         **({"spans": resolved_spans} if resolved_spans else {}),
                         **({"worstCase": node["_worst_case"]} if "_worst_case" in node else {}),
@@ -1680,13 +1738,16 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         text=txt, font_size=fsz, font_weight=fwt, text_color_hex=txt_h, align=aln, alpha=alpha_v, v_align="middle", font_family=node.get("fontFamily", "Inter"),
                         spans=resolved_spans, italic=node.get("italic", False), underline=node.get("underline", False),
                         strikethrough=node.get("strikethrough", False), letter_spacing=node.get("letterSpacing", 0),
+                        # 此路径把「背景 + 文本」拆成两个元件，文本盒已经按 pad_x 右移/收窄，
+                        # 再写 DOA 文本内边距会二次叠加 → 内层文本盒不写 text_padding。
+                        line_spacing=line_sp, wrapping=wrap_code, trimming=trim_code,
                     )
                     # 不把「背景 + 文字」包成组合：Axure 里改文字不应先取消组合。
                     # 两个元件按 z-order 平铺返回（背景在下、文字在上），卡片级别等
                     # 业务分组由上层 isGroup 决定，不受这里影响。
                     return [bg_shape, txt_shape]
             if not has_native_style and resolved_spans and len(resolved_spans) > 1 and not fill_h and not stroke_h:
-                max_sp_sz = max(snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS) for sp in resolved_spans)
+                max_sp_sz = max(snap_font_size(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS) for sp in resolved_spans)
                 # 带 spans 的段落换行：html-import 的 spans 只带样式、不带 '\n'，
                 # 换行信息在段落 text 里。按 text 的行长把 spans 切成多行，逐行流式排布，
                 # 否则第二行会被接到第一行后面（Hero 统计卡两列互相压字）。
@@ -1744,10 +1805,12 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                             continue
                         lead_sp = len(raw_stxt) - len(raw_stxt.lstrip(" "))
                         trail_sp = len(raw_stxt) - len(raw_stxt.rstrip(" "))
-                        s_sz = snap_token(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS)
+                        s_sz = snap_font_size(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS)
                         s_wt = snap_token(sp.get("fontWeight", sp.get("weight", fwt)), FONT_WEIGHT_TOKENS)
                         s_col = sp.get("_resolved_color") or txt_h
-                        tw_s, _ = measure_text(stxt, s_sz, s_wt)
+                        s_fam = sp.get("fontFamily", node_family)
+                        s_lsp = sp.get("letterSpacing", node_lsp) or 0
+                        tw_s, _ = measure_text(stxt, s_sz, s_wt, font_family=s_fam, letter_spacing=s_lsp)
                         # measure_text 附带 +8 防裁切余量，这里要用净宽；旧实现每段再加 2 并叠加
                         # 空格启发式 gap，使拆段总宽比原 label 宽 30px+（底部统计条/富文本行互相压字）。
                         sw_box = max(8, tw_s - 8)
@@ -1781,11 +1844,12 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         span_shapes.append(make_axvg_vector_shape(
                             next_id(), s_name, sx_box, sy_box, sw_box, sh_box,
                             fill_hex=None, stroke_hex=None, radius=0,
-                            text=stxt, font_size=s_sz, font_weight=s_wt, text_color_hex=s_col, align="left", font_family=node.get("fontFamily", "Inter"),
+                            text=stxt, font_size=s_sz, font_weight=s_wt, text_color_hex=s_col, align="left", font_family=s_fam,
                             alpha=alpha_v, v_align="middle",
                             italic=bool(sp.get("italic", node.get("italic", False))),
                             underline=bool(sp.get("underline", node.get("underline", False))),
                             strikethrough=bool(sp.get("strikethrough", node.get("strikethrough", False))),
+                            letter_spacing=s_lsp, line_spacing=line_sp, wrapping=wrap_code, trimming=trim_code,
                         ))
                     return {
                         "flippedHorizontal": False, "flippedVertical": False, "id": next_id(), "name": name,
@@ -1803,6 +1867,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 "text": txt, "size": fsz, "weight": fwt, "color": txt_h, "align": aln, "inModal": cur_modal,
                 **({"letterSpacing": node["letterSpacing"]} if node.get("letterSpacing") else {}),
                 **({"lineHeight": node["lineHeight"]} if node.get("lineHeight") else {}),
+                **({"fontFamily": node["fontFamily"]} if node.get("fontFamily") else {}),
                 **({"wrap": True} if node.get("wrap") else {}),
                 **({"spans": resolved_spans} if resolved_spans else {}),
                 **({"textPaddingX": node["textPaddingX"]} if isinstance(node.get("textPaddingX"), (int, float)) else {}),
@@ -1818,6 +1883,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 strikethrough=node.get("strikethrough", False), letter_spacing=node.get("letterSpacing", 0),
                 rotation=node.get("rotation"),
                 v_align=node.get("_text_v_align"),
+                line_spacing=line_sp, text_padding=para_pad, wrapping=wrap_code, trimming=trim_code,
             )
         # Box / Container
         fill_h = resolve_color(node.get("fill"), theme_dict)
