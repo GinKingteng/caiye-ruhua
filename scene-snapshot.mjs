@@ -13,7 +13,7 @@ import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_HTML = 8 * 1024 * 1024;
 export const SCENES_PER_RP = 24; // 每份多页 .rp 里的场景页上限（另加 1 页初始页）；超出自动拆成多份，不限制用户勾选
-const SNAPSHOT_SCAN_VERSION = 3; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
+const SNAPSHOT_SCAN_VERSION = 4; // 扫描规则变化时递增，旧缓存自动重扫（新发现项追加在旧编号后面）
 // 「按操作还原」二级发现：只点开大概率只是展开界面、不会写数据/触发下载的入口。
 const NESTED_SAFE_RE = /(设置|配置|筛选|高级|更多|帮助|说明|关于|历史|详情|查看|展开|收起|新建|新增|添加|编辑|用户|账户|工作台|菜单|我的|通知|消息|预览|选择)/;
 const NESTED_SKIP_RE = /(删除|清空|重置|退出|注销|关闭|取消|返回|提交|保存|确定|确认|执行|重启|卸载|下载|上传|导入|导出|购买|支付|发布|应用|开始|停止|登录|注册|发送|分享)/;
@@ -539,6 +539,7 @@ export function mountScene(ctx) {
       // 点开「设置 / 筛选 / 详情…」这类只是展开界面的安全入口，再收集一层里面的可见操作。
       // 进入点击前先屏蔽 http(s)/ws(s) 请求，避免为了找画面而触发真实接口写入；危险动作不点也不收。
       const explore = actions.filter((a) => NESTED_SAFE_RE.test(a.label || '') && !NESTED_SKIP_RE.test(a.label || '')).slice(0, 8);
+      let deepExplored = 0;
       if (explore.length) {
         try { await page.send('Network.enable'); } catch (e) {}
         for (const a of explore) {
@@ -560,6 +561,34 @@ export function mountScene(ctx) {
                 if (NESTED_SKIP_RE.test(it.label || '')) continue;
                 add(it.label, 'action', '「' + a.label + '」里', [{ selector: a.path, label: a.label }, { selector: it.path, label: it.label }], it.sig || '', it.context);
               }
+              // 再深一层：设置 → 高级选项 → 开发者选项这类两级入口里的操作也值得保留。
+              // 仍然只点安全入口、危险动作不点不收集、全程屏蔽网络写入，并限制总探索次数避免长尾。
+              const deepItems = (res.items || []).filter(it => it.kind !== 'tab' && NESTED_SAFE_RE.test(it.label || '') && !NESTED_SKIP_RE.test(it.label || '')).slice(0, 3);
+              for (const it of deepItems) {
+                if (raw.length > 340 || deepExplored >= 6) break;
+                deepExplored++;
+                try {
+                  await page.navigate(url, 30000);
+                  await page.evaluate('document.fonts && document.fonts.ready').catch(() => {});
+                  await sleep(300);
+                  await warmupPage(page);
+                  await sleep(80);
+                  const r1 = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(a.path)},${JSON.stringify(a.label)})`);
+                  if (!r1 || !r1.ok) continue;
+                  await sleep(220);
+                  const r2 = await page.evaluate(`(${inPageClick.toString()})(${JSON.stringify(it.path)},${JSON.stringify(it.label)})`);
+                  if (!r2 || !r2.ok) continue;
+                  await sleep(240);
+                  await warmupPage(page);
+                  await sleep(80);
+                  const res3 = await page.evaluate(`(${inPageCollect.toString()})()`);
+                  for (const it3 of (res3.items || [])) {
+                    if (it3.kind === 'tab') continue;
+                    if (NESTED_SKIP_RE.test(it3.label || '')) continue;
+                    add(it3.label, 'action', '「' + a.label + '」→「' + it.label + '」里', [{ selector: a.path, label: a.label }, { selector: it.path, label: it.label }, { selector: it3.path, label: it3.label }], it3.sig || '', it3.context);
+                  }
+                } catch (e) {}
+              }
             }
           } catch (e) {}
           finally { try { await page.send('Network.setBlockedURLs', { urls: [] }); } catch (e) {} }
@@ -567,7 +596,7 @@ export function mountScene(ctx) {
         try { await page.send('Network.setBlockedURLs', { urls: [] }); } catch (e) {}
       }
       const fin = finalize();
-      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, nested: explore.length, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
+      return { title: base.title || title0 || '页面', candidates: fin.cands, stats: { tabs: tabs.length, actions: actions.length, nested: explore.length, deep: deepExplored, raw: fin.rawCount, collapsed: fin.collapsed, total: fin.cands.length, scannedAt: new Date().toISOString() } };
     } finally {
       try { if (page) await page.close(); } catch {}
       try { if (b) await b.close(); } catch {}

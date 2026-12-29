@@ -15,7 +15,7 @@ const TOKEN = 'snapshot-nested-token';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 
-test('按操作还原：安全二层操作可被发现，危险动作被排除，扫描时不发网络请求', { timeout: 90000 }, async () => {
+test('按操作还原：安全二/三层操作可被发现，危险动作被排除，扫描时不发网络请求', { timeout: 90000 }, async () => {
   const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-snapshot-nested-'));
   let hits = 0;
   const hitSrv = http.createServer((req, res) => { hits++; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); });
@@ -51,8 +51,8 @@ test('按操作还原：安全二层操作可被发现，危险动作被排除�
     const HTML = `<!doctype html><meta charset="utf-8"><title>二级操作测试</title>
 <style>body{padding:20px;font:16px sans-serif}.modal{position:fixed;inset:0;background:rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center}.box{background:#fff;padding:24px;border-radius:12px;width:360px}</style>
 <button id="openSet">设置</button>
-<div id="dlg" class="modal" hidden><div class="box"><h2>设置面板</h2><button id="advOpt">高级选项</button><button id="save">保存</button><button id="del">删除</button><button id="closeDlg">关闭</button></div></div>
-<script>document.getElementById('openSet').onclick=()=>{dlg.hidden=false; fetch('http://127.0.0.1:${hitPort}/side-effect').catch(()=>{});}; document.getElementById('closeDlg').onclick=()=>{dlg.hidden=true;};</script>`;
+<div id="dlg" class="modal" hidden><div class="box"><h2>设置面板</h2><button id="advOpt">高级选项</button><button id="save">保存</button><button id="del">删除</button><button id="closeDlg">关闭</button><div id="advBox" hidden><button id="devOpt">开发者选项</button><button id="applyOpt">应用</button></div></div></div>
+<script>document.getElementById('openSet').onclick=()=>{dlg.hidden=false; fetch('http://127.0.0.1:${hitPort}/side-effect').catch(()=>{});}; document.getElementById('advOpt').onclick=()=>{advBox.hidden=false;}; document.getElementById('closeDlg').onclick=()=>{dlg.hidden=true;};</script>`;
     const created = await api('POST', '/api/tasks', {
       htmlBase64: Buffer.from(HTML).toString('base64'), name: 'nested-test.html', kind: 'web', subkind: 'scene', method: 'snapshot', deferArtifact: true,
     });
@@ -64,7 +64,10 @@ test('按操作还原：安全二层操作可被发现，危险动作被排除�
     const nested = states.find((s) => s.label === '高级选项');
     assert.ok(nested, '应发现设置面板里的高级选项：' + JSON.stringify(states.map((s) => s.label)));
     assert.deepEqual((nested.steps || []).map((x) => x.label), ['设置', '高级选项']);
-    for (const bad of ['保存', '删除', '关闭']) {
+    const deep = states.find((s) => s.label === '开发者选项');
+    assert.ok(deep, '应发现两层入口里的开发者选项：' + JSON.stringify(states.map((s) => s.label)));
+    assert.deepEqual((deep.steps || []).map((x) => x.label), ['设置', '高级选项', '开发者选项']);
+    for (const bad of ['保存', '删除', '关闭', '应用']) {
       assert.ok(!states.some((s) => s.label === bad), '不应自动收集危险按钮：' + bad);
     }
     assert.equal(hits, 0, '扫描阶段的点击不应触发真实网络请求');
