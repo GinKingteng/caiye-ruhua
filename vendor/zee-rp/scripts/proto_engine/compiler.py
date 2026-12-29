@@ -2298,7 +2298,8 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
                     entry = compile_stage(state["tree"], state_tag, canvas, device=state.get("device"), prefix=state_prefix,
                                           kind="panel-state", parent_scene=tag, panel=dp["name"], state=state["name"],
                                           host_background=dp.get("hostBackground"))
-                    states.append({**entry, "name": state["name"], "prefix": state.get("prefix", state_tag)})
+                    states.append({**entry, "name": state["name"], "label": state.get("label") or state["name"],
+                                   "prefix": state.get("prefix", state_tag)})
                 panels.append({k: dp[k] for k in ("name", "x", "y", "w", "h")} | {"states": states})
             for rep in emitted.get("repeaters", []):
                 row = compile_stage(rep["template"], f"{tag}__{rep['name']}__item", {"w": rep["w"], "h": rep["rowHeight"]},

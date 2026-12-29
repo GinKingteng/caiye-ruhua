@@ -1532,6 +1532,12 @@ async function extractInBrowserDom() {
         const allPanels = [];
         for (const e of entries) for (const p of e.panels) if (!allPanels.includes(p)) allPanels.push(p);
         const groupButtons = entries.map(e => ixId(e.btn));
+        // 可读命名：面板名取页签组（role=tablist 或同容器的 aria-label/title），状态名取页签按钮文字
+        let groupLabel = '';
+        try {
+          const gbox = (entries[0].btn.closest && entries[0].btn.closest('[role="tablist"]')) || entries[0].btn.parentElement;
+          groupLabel = gbox ? String(gbox.getAttribute('aria-label') || gbox.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 24) : '';
+        } catch (e) {}
         for (const e of entries) {
           const own = e.panels.map(ixId);
           const others = allPanels.filter(p => !e.panels.includes(p)).map(ixId);
@@ -1542,6 +1548,8 @@ async function extractInBrowserDom() {
             groupButtonIds: groupButtons.filter(id => id !== e.btn.id),
             selected: expanded,
             initiallyHidden: !expanded,
+            triggerLabel: String(e.btn.textContent || e.btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 20),
+            groupLabel,
           });
         }
       }
@@ -1634,6 +1642,11 @@ async function extractInBrowserDom() {
             tabGroups.get(anchor).push({ btn: items[i].el, panels: own[i].map(b => blocks[b]), _jsTab: true, _active: i === activeIdx });
           }
           const groupButtons = items.map(x => ixId(x.el));
+          let jsGroupLabel = '';
+          try {
+            const gbox = (items[0].el.closest && items[0].el.closest('[role="tablist"]')) || container;
+            jsGroupLabel = gbox ? jNorm(gbox.getAttribute('aria-label') || gbox.getAttribute('title') || '') : '';
+          } catch (e) {}
           for (let i = 0; i < items.length; i++) {
             const ownIds = own[i].map(b => ixId(blocks[b]));
             const others = changedIdx.filter(b => own[i].indexOf(b) < 0).map(b => ixId(blocks[b]));
@@ -1644,6 +1657,8 @@ async function extractInBrowserDom() {
               selected: i === activeIdx,
               initiallyHidden: i !== activeIdx,
               _jsTab: true,
+              triggerLabel: items[i].txt,
+              groupLabel: String(jsGroupLabel || '').slice(0, 24),
             });
           }
           jGroupsDone++;
@@ -3747,10 +3762,11 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   // 按「控件类型/标签语义 + 文本」给中文名，重名加序号；表格组名（cur.name）优先。
   if (!out.name) {
     const TAG_CN = { NAV:'导航', ASIDE:'侧边栏', HEADER:'页头', FOOTER:'页脚', MAIN:'主内容', SECTION:'区块', ARTICLE:'文章', FORM:'表单', TABLE:'表格', THEAD:'表头', TBODY:'表体', TR:'表格行', TD:'单元格', TH:'表头格', UL:'列表', OL:'列表', LI:'列表项', DL:'描述列表', FIGURE:'图片区', FIGCAPTION:'图注', DIALOG:'弹窗', LABEL:'标签', BUTTON:'按钮', A:'链接', INPUT:'输入框', SELECT:'下拉框', TEXTAREA:'多行文本', IMG:'图片', SVG:'图标', CANVAS:'图形', VIDEO:'视频', DETAILS:'折叠面板', SUMMARY:'折叠标题', P:'文字', SPAN:'文字', H1:'标题', H2:'标题', H3:'标题' };
-    const KIND_CN = { label:'文字', image:'图片', vector:'图形', divider:'分割线', table:'表格', row:'表格行', cell:'单元格', checkbox:'复选框', radio:'单选框' };
+    const KIND_CN = { label:'文字', image:'图片', vector:'图形', divider:'分割线', table:'表格', row:'表格行', cell:'单元格', checkbox:'复选框', radio:'单选框', button:'按钮', input:'输入框', textarea:'多行文本', combobox:'下拉框', listbox:'列表框' };
     const trimName = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 10);
     let nm = '';
     if (cur.kind === 'label') nm = trimName(cur.text);
+    else if (cur.kind === 'button') nm = trimName(cur.text) || '按钮';
     else if (cur.kind === 'image') { const a = String(cur.alt || ''); nm = (a && a !== 'CANVAS_HIT' && a !== 'emoji-icon' && !a.startsWith('http')) ? trimName(a) : '图片'; }
     else if (cur.kind === 'box' || cur.kind === 'vector') {
       const t = (cur.tag || '').toUpperCase();
@@ -4079,11 +4095,35 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       while (state.usedIds?.has(panelId)) panelId = `panel_${all[0].id}_${k++}`;
       state.usedIds?.add(panelId);
 
+      // 可读命名：面板名 = 页签组名（采集到的 aria-label/title，缺省取前几个页签名拼接）；
+      // 状态名 = 各页签的按钮文字（缺省回退「状态N」），同名追加序号。
+      // 名称会进入 .rp 的元件名，以及物化阶段按「页名__面板名__状态名」拼的状态文件名：
+      // 斜杠等路径字符会让文件名变成不存在的子目录（编译 E_SOURCE_IO），这里统一清掉。
+      const cleanName = (v) => String(v || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const tabTextOf = (e) => {
+        const raw = e.triggerLabel || (nodeOf(e.triggerId) || {}).text || '';
+        return cleanName(raw).slice(0, 20);
+      };
+      let panelName = cleanName(entries.find(e => e.groupLabel)?.groupLabel || '').slice(0, 24)
+        || entries.map(tabTextOf).filter(Boolean).slice(0, 3).join('、').slice(0, 24) || '页签面板';
+      const usedPanelNames = state.usedPanelNames || (state.usedPanelNames = new Set());
+      let panelNameN = 2;
+      while (usedPanelNames.has(panelName)) panelName = `${panelName} ${panelNameN++}`;
+      usedPanelNames.add(panelName);
+      const usedStateNames = new Set();
+      const stateNameOf = (e, i) => {
+        const base = tabTextOf(e) || `状态${i + 1}`;
+        let nm = base, n = 2;
+        while (usedStateNames.has(nm)) nm = `${base} ${n++}`;
+        usedStateNames.add(nm);
+        return nm;
+      };
+
       const states = [];
       entries.forEach((e, i) => {
         const stateId = `s${i + 1}`;
         const kids = (e.targetIds ?? []).map(nodeOf);
-        states.push({ id: stateId, name: `状态${i + 1}`, root: {
+        states.push({ id: stateId, name: stateNameOf(e, i), root: {
           // 状态内容坐标相对动态面板左上角，根容器必须用 stack：默认 column 会把带显式 x/y 的子项当页面绝对坐标，
           // 导致整个面板状态内容渲染到页面 (0,0) 并压住页头/卡片（overlays/02 多视图页的根因）。
           id: `${panelId}_${stateId}_root`, type: 'box', layout: 'stack', x: 0, y: 0, w, h,
@@ -4105,10 +4145,10 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const at = parent.children.indexOf(all[0]);
       parent.children = parent.children.filter(ch => !all.includes(ch));
       parent.children.splice(at < 0 ? parent.children.length : at, 0, {
-        id: panelId, type: 'dynamic-panel', name: panelId, x: minX, y: minY, w, h, states,
+        id: panelId, type: 'dynamic-panel', name: panelName, x: minX, y: minY, w, h, states,
       });
-      report.items.push({ kind: 'tabs-panel', panel: panelId, states: states.map(s => s.id),
-        targets: all.map(n => n.id) });
+      report.items.push({ kind: 'tabs-panel', panel: panelId, name: panelName, states: states.map(s => s.id),
+        stateNames: states.map(s => s.name), targets: all.map(n => n.id) });
     }
   }
   // ── R12：探针浮层 → 命名动态面板（原生 DynamicPanel，默认隐藏）──────────────

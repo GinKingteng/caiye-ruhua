@@ -1171,8 +1171,408 @@ function cleanBase(name) {
   return String(name || '页面').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\n\r\t]/g, ' ').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 14) || '页面';
 }
 
+// ---------------------------------------------------------------------------
+// 交互摘要：从 rp1 文本 + 导入报告汇总出稳定的 interactionSummary 字段
+// （pages / actions / interactiveWidgets / states / warnings 为稳定字段，其余为附加信息）。
+// 只做文本层统计，不读 .rp；口径见 tests/interaction-summary.test.mjs 的样例。
+// ---------------------------------------------------------------------------
+const _RP1_EVENTS = new Set(['click', 'dblclick', 'doubleclick', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousehover', 'mousemove', 'mousedown', 'mouseup', 'contextmenu', 'change', 'input', 'focus', 'blur', 'select', 'selectionchange', 'selectedchange', 'itemload', 'load', 'pageload', 'keyup', 'keydown', 'drag', 'dragdrop', 'dragstart', 'drop', 'scroll', 'scrolldown', 'scrollup', 'swipeup', 'swipedown', 'swipeleft', 'swiperight', 'swipe', 'tap', 'longclick', 'pinch', 'rotate', 'touchstart', 'touchmove', 'touchend', 'statechange', 'adaptiveviewchange', 'resize', 'show', 'hide', 'move']);
+const _RP1_ACTIONS = ['bring-to-front', 'close-current', 'data-add', 'data-clear-filter', 'data-clear-sort', 'data-delete', 'data-filter', 'data-page', 'data-sort', 'data-update', 'disable', 'enable', 'focus', 'hide', 'link', 'move', 'open-link', 'raise-event', 'rotate', 'scroll-to', 'send-to-back', 'set-adaptive-view', 'set-check', 'set-image', 'set-opacity', 'set-option', 'set-panel-state', 'set-selected', 'set-size', 'set-text', 'set-variable', 'show', 'toggle', 'wait', 'goto', 'navigate', 'setPanelState'];
+
+function _rp1JsonBracketEnd(s, start) {
+  const open = s[start];
+  if (open !== '[' && open !== '{') return -1;
+  const close = open === '[' ? ']' : '}';
+  let depth = 0;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') {
+      i++;
+      while (i < s.length) { if (s[i] === '\\') { i += 2; continue; } if (s[i] === '"') break; i++; }
+      continue;
+    }
+    if (c === open) depth++;
+    else if (c === close) { depth--; if (depth === 0) return i + 1; }
+  }
+  return -1;
+}
+
+/**
+ * 统计 rp1 文本里的交互：pages / actions / interactiveWidgets / states / events / actionsByType。
+ * - actions：动作块里的动作行 + 内联事件属性里的动作（字符串按 ; 分段，JSON 按 type 字段）。
+ * - interactiveWidgets：带内联事件属性（+click=… / +on.click=…）或后跟事件块（+on.click:）的声明行数。
+ * - states：`:state` 行数（动态面板状态）。
+ */
+export function summarizeRp1Interactions(rp1Text) {
+  const lines = String(rp1Text || '').replace(/\r\n?/g, '\n').split('\n');
+  const actionRe = new RegExp('^(' + _RP1_ACTIONS.slice().sort((a, b) => b.length - a.length).join('|') + ')(?:\\s|$)');
+  const out = { pages: 0, actions: 0, interactiveWidgets: 0, states: 0, events: {}, actionsByType: {} };
+  const declStack = [];
+  const eventDecls = new Set();
+  let lineNo = 0;
+  const addAction = (t) => { if (!t) return; out.actions++; out.actionsByType[t] = (out.actionsByType[t] || 0) + 1; };
+  const addEvent = (e) => { if (e) out.events[e] = (out.events[e] || 0) + 1; };
+  const countInlineActions = (raw) => {
+    if (raw == null) return;
+    const s = String(raw).trim();
+    if (s.startsWith('"')) {
+      let txt = s.slice(1, -1);
+      try { const j = JSON.parse(s); if (typeof j === 'string') txt = j; } catch { /* keep raw */ }
+      for (const seg of txt.split(';')) {
+        const w = seg.trim().split(/\s+/)[0] || '';
+        if (actionRe.test(w)) addAction(w);
+      }
+      return;
+    }
+    if (s.startsWith('[') || s.startsWith('{')) {
+      try {
+        const j = JSON.parse(s);
+        const walk = (v) => {
+          if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+          if (v && typeof v === 'object') {
+            if (typeof v.type === 'string') addAction(v.type);
+            for (const k of Object.keys(v)) if (k !== 'type') walk(v[k]);
+          }
+        };
+        walk(j);
+      } catch { /* 不合法 JSON 时忽略 */ }
+      return;
+    }
+    const w = s.split(/\s+/)[0] || '';
+    if (actionRe.test(w)) addAction(w);
+  };
+  for (const rawLine of lines) {
+    lineNo++;
+    const line = rawLine.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    if (/^page\s+#?/.test(line)) { out.pages++; declStack.length = 0; continue; }
+    if (/^\s*:state\s/.test(line)) { out.states++; continue; }
+    if (/^\s*(#|\/\/)/.test(line)) continue;
+    const dm = /^(\s+)@?([A-Za-z][A-Za-z0-9_-]*)\s+#?([A-Za-z0-9_.-]+)\s+(\[|"|name=|\+)/.exec(line);
+    if (dm) {
+      const indent = dm[1].length;
+      while (declStack.length && declStack[declStack.length - 1].indent >= indent) declStack.pop();
+      declStack.push({ indent, idx: lineNo });
+      // 行内事件属性 +click="…" / +on.click=[…] / +mouseover=…
+      const attrRe = /\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)=/g;
+      let am;
+      while ((am = attrRe.exec(line))) {
+        const evRaw = am[1];
+        const ev = evRaw.replace(/^on\./, '');
+        if (!_RP1_EVENTS.has(ev) && !_RP1_EVENTS.has(evRaw)) continue;
+        const vs = am.index + am[0].length;
+        let val = null, vend = vs;
+        const c0 = line[vs];
+        if (c0 === '"') {
+          let j = vs + 1;
+          while (j < line.length) { if (line[j] === '\\') { j += 2; continue; } if (line[j] === '"') break; j++; }
+          val = line.slice(vs, j + 1); vend = j + 1;
+        } else if (c0 === '[' || c0 === '{') {
+          const e = _rp1JsonBracketEnd(line, vs);
+          if (e > 0) { val = line.slice(vs, e); vend = e; }
+        } else {
+          let j = vs; while (j < line.length && !/\s/.test(line[j])) j++;
+          val = line.slice(vs, j); vend = j;
+        }
+        if (val != null && val !== '') { addEvent(ev); eventDecls.add(lineNo); countInlineActions(val); }
+        attrRe.lastIndex = Math.max(attrRe.lastIndex, vend);
+      }
+      continue;
+    }
+    if (/^\s*\+/.test(line)) {
+      const hm = /^\s*\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*):\s*$/.exec(line);
+      if (hm) {
+        const ev = hm[1].replace(/^on\./, '');
+        if (_RP1_EVENTS.has(ev) || _RP1_EVENTS.has(hm[1])) {
+          addEvent(ev);
+          if (declStack.length) eventDecls.add(declStack[declStack.length - 1].idx);
+        }
+      }
+      continue;
+    }
+    if (/^\s*:/.test(line)) continue;
+    const trimmed = line.trim();
+    const wm = /^([A-Za-z][A-Za-z0-9_-]*)(?:\s|$)/.exec(trimmed);
+    if (wm && actionRe.test(wm[1])) addAction(wm[1]);
+  }
+  out.interactiveWidgets = eventDecls.size;
+  return out;
+}
+
+/**
+ * 组装 interactionSummary：rp1 文本统计 + 合并校验 warning +（可选）导入报告。
+ * 稳定字段：schemaVersion, pages, actions, interactiveWidgets, states, warnings, warningsCount。
+ */
+export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null } = {}) {
+  const stats = summarizeRp1Interactions(rp1Text);
+  const warnings = (mergeWarnings || []).map((w) => (typeof w === 'string' ? w : ((w && w.message) || String(w)))).filter(Boolean);
+  const out = {
+    schemaVersion: 1,
+    pages: stats.pages,
+    actions: stats.actions,
+    interactiveWidgets: stats.interactiveWidgets,
+    states: stats.states,
+    events: stats.events,
+    actionsByType: stats.actionsByType,
+    warnings,
+    warningsCount: warnings.length,
+    droppedActions: warnings.length,
+  };
+  if (Array.isArray(importSummaries) && importSummaries.length) {
+    let detected = 0, converted = 0, dropped = 0, skipped = 0;
+    const skippedByKind = {};
+    const droppedItems = [];
+    for (const sm of importSummaries) {
+      if (!sm) continue;
+      const br = sm.behaviorReport || {};
+      const ir = sm.interactionReport || {};
+      detected += Number(br.detected) || 0; detected += Number(ir.detected) || 0;
+      converted += Number(br.converted) || 0; converted += Number(ir.converted) || 0;
+      dropped += Number(br.dropped) || 0; dropped += Number(ir.dropped) || 0;
+      for (const it of [...(br.items || []), ...(ir.items || [])]) {
+        if (!it || typeof it !== 'object') continue;
+        if (it.status === 'dropped' || it.status === 'panel-skipped' || it.skipped) {
+          const k = String(it.kind || it.trigger || 'dropped');
+          skippedByKind[k] = (skippedByKind[k] || 0) + 1;
+          if (droppedItems.length < 20) droppedItems.push({ kind: k, reason: String(it.reason || it.source || '').slice(0, 160) });
+        }
+      }
+      const sk = Array.isArray(sm.interactionsSkipped) ? sm.interactionsSkipped : [];
+      skipped += sk.length;
+      for (const s of sk) {
+        const k = String((s && s.kind) || 'skipped');
+        skippedByKind[k] = (skippedByKind[k] || 0) + 1;
+      }
+    }
+    out.detected = detected;
+    out.converted = converted;
+    out.dropped = dropped;
+    out.skipped = skipped;
+    out.skippedByKind = skippedByKind;
+    if (droppedItems.length) out.droppedItems = droppedItems;
+  }
+  if (layout) out.layout = layout;
+  if (capture) { out.statesCaptured = Number(capture.captured) || 0; out.statesFailed = Number(capture.failed) || 0; }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 合并后 rp1 引用校验（E_CONVERT 的防御层）
+// 多页场景快照由「每个画面一份 rp1」的文本拼成，合并会改页号、给 #html_* 换前缀、丢掉
+// 跨页动作。只要有一个动作仍指向本页不存在的目标，编译阶段就会抛
+// `Expected exactly one widget "xxx" in page "yyy", found 0` 并整单失败（只报第一处）。
+// 这里在合并后按页扫一遍：
+//   - 动作里的 target=<id>（show/hide/toggle/set-text/...）目标不在本页 → 丢弃该动作；
+//   - goto page_N（含内联 +click="goto page_N" 与 JSON 事件里的 link）页面不存在 → 丢弃；
+//   - 丢弃的动作以 `wait 0` 占位（语义上的空动作，保持动作块/分支缩进可解析）；
+//   - 每个丢弃都回传一条 warning（页面/行号/最近元件/引用名），其它健康引用原样保留。
+// 条件里引用的元件（when 表达式）不在这里处理：当前 HTML 导入路径不产出带条件的交互；
+// 后续若产出，需在编译前的 ix-gate 里补同样校验。
+// ---------------------------------------------------------------------------
+function _rp1StripQuoted(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') {
+      i++;
+      while (i < s.length) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === '"') break;
+        i++;
+      }
+      out += '""';
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+function _rp1ScanRefs(text, ids, pageNoOf) {
+  // target="x" 先归一成 target=x，其余引号内容（文本参数里可能出现的 target= 字样）剔除，避免误判
+  let t = String(text || '').replace(/\btarget="([^"]*)"/g, 'target=$1');
+  t = _rp1StripQuoted(t);
+  const bad = [];
+  let m;
+  const tre = /\btarget=(@?)([A-Za-z_][A-Za-z0-9_.-]*)/g;
+  while ((m = tre.exec(t))) {
+    const ref = m[2];
+    if (!ref.startsWith('$') && !ids.has(ref)) bad.push({ kind: 'target', ref });
+  }
+  const gre = /\bgoto\s+#?(page_\d+)\b/g;
+  while ((m = gre.exec(t))) {
+    if (!pageNoOf.has(m[1])) bad.push({ kind: 'goto', ref: m[1] });
+  }
+  return bad;
+}
+
+function _rp1PruneActionString(str, ids, pageNoOf) {
+  const bad = _rp1ScanRefs(str, ids, pageNoOf);
+  if (!bad.length) return { changed: false, s: str, bad: [] };
+  // 动作串（如 +click="goto page_2"）按 ; 分段，坏的那段丢弃，好的保留；全坏则为空（属性整体摘掉）
+  const segs = String(str).split(';').map((x) => x.trim()).filter(Boolean);
+  const kept = segs.filter((seg) => _rp1ScanRefs(seg, ids, pageNoOf).length === 0);
+  return { changed: true, s: kept.join('; '), bad };
+}
+
+function _rp1PruneJsonActions(value, ids, pageNoOf) {
+  const bad = [];
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk).filter((x) => x !== undefined);
+    if (!v || typeof v !== 'object') return v;
+    if (typeof v.type === 'string') {
+      const refs = [];
+      if (typeof v.target === 'string') refs.push({ kind: 'target', target: v.target });
+      if (typeof v.page === 'string') refs.push({ kind: 'goto', target: v.page });
+      const hit = refs.filter((r) => r.kind === 'target'
+        ? (!r.target.startsWith('$') && !ids.has(r.target.replace(/^@/, '')))
+        : (!pageNoOf.has(r.target.replace(/^#/, '')) && !/^[a-z]+:\/\//i.test(r.target)));
+      if (hit.length) { bad.push(...hit.map((r) => ({ kind: r.kind, ref: r.target }))); return undefined; }
+    }
+    const out = {};
+    for (const [k, vv] of Object.entries(v)) out[k] = walk(vv);
+    return out;
+  };
+  const next = walk(value);
+  const empty = (next === undefined) || (Array.isArray(next) && !next.length)
+    || (next && typeof next === 'object' && !Array.isArray(next) && !Object.keys(next).length);
+  return { changed: bad.length > 0, value: empty ? undefined : next, bad };
+}
+
+function _rp1ReadJsonValue(line, start) {
+  // 从 start 处读一个 JSON 数组/对象（跳过字符串里的括号），返回 [raw, end]；失败返回 null
+  const open = line[start];
+  if (open !== '[' && open !== '{') return null;
+  const close = open === '[' ? ']' : '}';
+  let depth = 0;
+  for (let i = start; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      i++;
+      while (i < line.length) { if (line[i] === '\\') { i += 2; continue; } if (line[i] === '"') break; i++; }
+      continue;
+    }
+    if (c === open) depth++;
+    else if (c === close) { depth--; if (depth === 0) return [line.slice(start, i + 1), i + 1]; }
+  }
+  return null;
+}
+
+/**
+ * 合并后逐页校验 rp1 引用。返回 { text, warnings }，不改入参。
+ * warning: { page, pageName, line, widget, kind:'target'|'goto', ref, message }
+ */
+export function pruneRp1DanglingRefs(text) {
+  const src = String(text || '').replace(/\r\n?/g, '\n');
+  const lines = src.split('\n');
+  const warnings = [];
+  const pageHeads = [];
+  lines.forEach((l, i) => {
+    const m = /^page\s+#?([A-Za-z0-9_-]+)\b/.exec(l);
+    if (m) pageHeads.push({ i, id: m[1], name: (/name="([^"]*)"/.exec(l) || [])[1] || m[1] });
+  });
+  const pageNoOf = new Map(pageHeads.map((p, i) => [p.id, i + 1]));
+  const out = lines.slice();
+  const declRe = /^(\s+)@?([A-Za-z][A-Za-z0-9_-]*)\s+#?([A-Za-z0-9_.-]+)\s+(\[|\"|name=|\+)/;
+  let touched = 0;
+  for (let pi = 0; pi < pageHeads.length; pi++) {
+    const ph = pageHeads[pi];
+    const start = ph.i, end = pi + 1 < pageHeads.length ? pageHeads[pi + 1].i : lines.length;
+    const ids = new Set();
+    for (let li = start + 1; li < end; li++) {
+      const l = lines[li];
+      if (!l || /^\s*$/.test(l) || /^\s*(\+|:|#|\/\/)/.test(l)) continue;
+      const m = /^\s+[A-Za-z][A-Za-z0-9_-]*\s+#?([A-Za-z0-9_.-]+)\s+(\[|\"|name=)/.exec(l);
+      if (m) ids.add(m[1]);
+      else {
+        const m2 = /^\s+[A-Za-z][A-Za-z0-9_-]*\s+#?([A-Za-z][A-Za-z0-9_-]*)\s+\[\d/.exec(l);
+        if (m2) ids.add(m2[1]);
+      }
+    }
+    // 容器栈（按缩进）：给 warning 定位所属元件
+    const stack = [];
+    const warn = (li, kind, ref, widget, what) => {
+      const pg = pi + 1;
+      const msg = `第 ${pg} 页「${ph.name}」${widget ? '元件 ' + widget + ' ' : ''}：${what} 引用了不存在的${kind === 'goto' ? '页面' : '目标'} ${ref}，已丢弃对应动作`;
+      warnings.push({ page: pg, pageName: ph.name, line: li + 1, widget: widget || '', kind, ref, message: msg });
+      touched++;
+    };
+    for (let li = start + 1; li < end; li++) {
+      const line = lines[li];
+      if (!line || /^\s*$/.test(line) || /^\s*(#|\/\/)/.test(line)) continue;
+      const dm = declRe.exec(line);
+      if (dm) {
+        const indent = dm[1].length;
+        while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+        stack.push({ indent, id: dm[3] });
+        // 行内事件属性：+click="goto page_2" / +on.click=[{...}] / +on.click=show target=x
+        const attrRe = /(\+[A-Za-z][A-Za-z0-9_.-]*)=/g;
+        let am;
+        let newLine = line;
+        const edits = [];
+        while ((am = attrRe.exec(line))) {
+          const attrStart = am.index;
+          const valStart = attrStart + am[0].length;
+          let valRaw = null, valEnd = valStart, parsed = null, isJson = false, isStr = false;
+          const c0 = line[valStart];
+          if (c0 === '"') {
+            let j = valStart + 1;
+            while (j < line.length) { if (line[j] === '\\') { j += 2; continue; } if (line[j] === '"') break; j++; }
+            valRaw = line.slice(valStart, j + 1); valEnd = j + 1; isStr = true;
+            try { parsed = JSON.parse(valRaw); } catch { parsed = null; }
+          } else if (c0 === '[' || c0 === '{') {
+            const j = _rp1ReadJsonValue(line, valStart);
+            if (j) { valRaw = j[0]; valEnd = j[1]; isJson = true; try { parsed = JSON.parse(valRaw); } catch { parsed = null; } }
+          } else {
+            let j = valStart; while (j < line.length && !/\s/.test(line[j])) j++;
+            valRaw = line.slice(valStart, j); valEnd = j;
+          }
+          if (valRaw == null) continue;
+          if (isStr && typeof parsed === 'string') {
+            const r = _rp1PruneActionString(parsed, ids, pageNoOf);
+            if (r.changed) {
+              for (const b of r.bad) warn(li, b.kind, b.ref, stack[stack.length - 1].id, '内联事件');
+              edits.push({ start: attrStart, end: valEnd, rep: r.s ? `${am[1]}=${JSON.stringify(r.s)}` : '' });
+            }
+          } else if (isJson && parsed !== null) {
+            const r = _rp1PruneJsonActions(parsed, ids, pageNoOf);
+            if (r.changed) {
+              for (const b of r.bad) warn(li, b.kind, b.ref, stack[stack.length - 1].id, '内联事件');
+              edits.push({ start: attrStart, end: valEnd, rep: r.value === undefined ? '' : `${am[1]}=${JSON.stringify(r.value)}` });
+            }
+          } else if (!isStr && !isJson && valRaw && /target=|goto|link/.test(valRaw)) {
+            // 裸值事件（少见）：交给字符串修剪
+            const r = _rp1PruneActionString(valRaw, ids, pageNoOf);
+            if (r.changed) {
+              for (const b of r.bad) warn(li, b.kind, b.ref, stack[stack.length - 1].id, '内联事件');
+              edits.push({ start: attrStart, end: valEnd, rep: r.s ? `${am[1]}=${r.s}` : '' });
+            }
+          }
+          attrRe.lastIndex = Math.max(attrRe.lastIndex, valEnd);
+        }
+        if (edits.length) {
+          edits.sort((a, b) => b.start - a.start);
+          for (const e of edits) newLine = newLine.slice(0, e.start) + e.rep + newLine.slice(e.end);
+          out[li] = newLine.replace(/\s+$/, '');
+        }
+        continue;
+      }
+      // 非声明行：动作行或条件头。只处理含 target=/goto 的行，其余跳过（缩进/元数据行不动）
+      if (/^\s*(\+|:|\/\/)/.test(line)) continue;
+      if (!/target=|goto\s|link\s/.test(line)) continue;
+      const bad = _rp1ScanRefs(line, ids, pageNoOf);
+      if (!bad.length) continue;
+      const ind = (/^\s*/.exec(line) || [''])[0];
+      for (const b of bad) warn(li, b.kind, b.ref, stack.length ? stack[stack.length - 1].id : '', '动作');
+      out[li] = `${ind}wait 0`;
+    }
+    // 页面末尾：把被改动的行回写（上面已改 out[li]）
+  }
+  return { text: out.join('\n'), warnings, removedCount: touched };
+}
+
 // 把若干静态页 rp1 合并成一份可跳转 spec
-export function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
+export function mergePagesRp1(pages, specName, { stripNavAll = false, warnings: warnSink = null } = {}) {
   // 分块：取头部到首个 page 之前
   let head = '';
   const pageChunks = [];
@@ -1224,7 +1624,10 @@ export function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
     }
     outs.push(c);
   });
-  return header + outs.join('\n');
+  // 合并后逐页校验引用：目标不存在就丢弃动作并记 warning，绝不带着 dangling 引用进编译
+  const checked = pruneRp1DanglingRefs(header + outs.join('\n'));
+  if (Array.isArray(warnSink)) warnSink.push(...checked.warnings);
+  return checked.text;
 }
 
 /**
@@ -1232,7 +1635,7 @@ export function mergePagesRp1(pages, specName, { stripNavAll = false } = {}) {
  * 每个状态保留自己的布局与样式，只改顶层位置、重命名局部 id（避免多份页面 id 冲突），
  * 并去掉跳到其它页面的动作（平铺页只有一页，没有可跳的目标）。纯本地文本合并，不调模型。
  */
-export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad = 28, titleH = 44 } = {}) {
+export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad = 28, titleH = 44, warnings: warnSink = null } = {}) {
   if (!Array.isArray(pages) || !pages.length) throw new Error('没有可平铺的页面');
   let head = '';
   const chunks = [];
@@ -1294,7 +1697,9 @@ export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad 
     }
     yRow += rowH[r] + titleH + gap;
   }
-  return header + out.join('\n') + '\n';
+  const checked = pruneRp1DanglingRefs(header + out.join('\n') + '\n');
+  if (Array.isArray(warnSink)) warnSink.push(...checked.warnings);
+  return checked.text;
 }
 
 export function planSceneOutputs(baseState, selectedStates, modes, base, perFile = SCENES_PER_RP) {
@@ -1906,9 +2311,11 @@ export function mountScene(ctx) {
           jobDetail(jobId, `整理第 ${pi + 1}/${plans.length} 份：${s.label}`);
         });
         let merged;
+        const mergeWarnings = [];
         try {
-          merged = mergePagesRp1(plan.states, plan.title, { stripNavAll: plan.kind === 'whole' });
+          merged = mergePagesRp1(plan.states, plan.title, { stripNavAll: plan.kind === 'whole', warnings: mergeWarnings });
         } catch (e) { throw new Error(`整理「${plan.title}」失败：${e.message}`); }
+        const interactionSummary = buildInteractionSummary({ rp1Text: merged, mergeWarnings, layout: 'collection' });
         const specPath = join(dir, `spec-${pi + 1}.rp1`);
         writeFileSync(specPath, merged, 'utf8');
         stageOf(jobId, 'compile');
@@ -1933,6 +2340,8 @@ export function mountScene(ctx) {
           rpBytes: built.rpBytes || 0,
           rpVersionUsed: built.rpVersionUsed || 11,
           rpWarning: built.rpWarning || '',
+          interactionSummary,
+          warnings: mergeWarnings.map((w) => w.message || String(w)),
           jobOutId: outId,
         });
         doneN++;
@@ -2396,9 +2805,14 @@ export function mountScene(ctx) {
       const msg = '所选画面都没能采集：' + failures.map((f) => '「' + f.label + '」' + f.error).join('；');
       throw Object.assign(new Error(msg), { code: 'E_SNAPSHOT_CAPTURE_FAILED' });
     }
+    const mergeWarnings = [];
     const merged = flatLayout
-      ? mergeFlatPagesRp1([baseState, ...selectedStates], `平铺-${baseName}`)
-      : mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false });
+      ? mergeFlatPagesRp1([baseState, ...selectedStates], `平铺-${baseName}`, { warnings: mergeWarnings })
+      : mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false, warnings: mergeWarnings });
+    const interactionSummary = buildInteractionSummary({
+      rp1Text: merged, mergeWarnings, layout: flatLayout ? 'flat' : 'collection',
+      capture: { captured: captured.length, failed: failures.length },
+    });
     const specPath = join(meta.dir, `task-${safeId(artifact.id)}.rp1`);
     writeFileSync(specPath, merged, 'utf8');
     progress('compile', 3, 4, flatLayout
@@ -2438,8 +2852,10 @@ export function mountScene(ctx) {
       rpVersionUsed: built.rpVersionUsed || rpVersion || 11,
       rpWarning: built.rpWarning || '',
       elapsedMs: Date.now() - t0,
-      warnings: failedStates.map((f) => '「' + f.label + '」未能采集：' + f.error),
+      interactionSummary,
+      warnings: [...mergeWarnings.map((w) => w.message || String(w)), ...failedStates.map((f) => '「' + f.label + '」未能采集：' + f.error)],
       artifactPatch: {
+        interactionSummary,
         snapshot: {
           ...snap,
           stateLabels: selectedStates.map((s) => s.label),

@@ -2205,6 +2205,7 @@ class Frontend:
             if not isinstance(states, list) or not states:
                 fail("E_STATE", ptr(path, "states"), "Panel requires nonempty states")
             values["states"], names = [], set()
+            label_seen = set()
             for i, state in enumerate(states):
                 sp = ptr(ptr(path, "states"), i)
                 if not isinstance(state, dict):
@@ -2218,7 +2219,14 @@ class Frontend:
                 if not isinstance(state.get("root"), dict):
                     fail("E_STATE", ptr(sp, "root"), f"Panel state '{sid}' requires a 'root' node object or 'children' array")
                 names.add(sid)
-                values["states"].append({"name": sid, "prefix": values["name"] + "-" + sid,
+                # name 是状态 id（set-panel-state / 运行期按它引用），label 是可读状态名（Axure 面板里的状态名）；
+                # 下游拿 label 写 PanelState 的显示名，缺省回退 id；同面板内重名追加序号（PanelState 按显示名定位）。
+                label = str(state.get("name") or sid)
+                base_label, li = label, 2
+                while label in label_seen:
+                    label = f"{base_label} {li}"; li += 1
+                label_seen.add(label)
+                values["states"].append({"name": sid, "label": label, "prefix": values["name"] + "-" + sid,
                     "root": self.node(state.get("root"), logical + "/" + sid, env,
                                       ptr(sp, "root"), stack, panel_depth + 1)})
             self.symbols[logical]["states"] = sorted(names)
@@ -2247,15 +2255,24 @@ class Frontend:
         # 可读优先：HTML 导入的节点带中文 name（「订单管理」「表格行」），
         # 直接作为元件名写进 Axure 图层面板；native 名（txt-html_label_3）只在重名时兜底。
         readable = re.sub(r"[\r\n]+", " ", str(source.get("name") or "")).strip()
-        if readable and readable not in self._used_native_names:
-            self._used_native_names.add(readable)
+        # 原生名（图层面板里的元件名）的唯一性只在同一页内成立：Axure 的元件名按页解析，
+        # 物化层 layout.py 也是按页 unique_emit_name；若这里按整份文档去重，第 2 页起同名
+        # 元件会拿到 grp-<id> 之类的内部名，而 OnLoad「初始隐藏」等自动动作仍按符号名引用，
+        # 与物化后的名字分叉 → 多页快照报 "Expected exactly one widget ... found 0"。
+        if not hasattr(self, "_used_native_names"):
+            self._used_native_names = set()
+        _native_page = logical.split("/", 1)[0]
+        def _native_used(nm):
+            return (_native_page, nm) in self._used_native_names
+        def _native_take(nm):
+            self._used_native_names.add((_native_page, nm))
+        if readable and not _native_used(readable):
+            _native_take(readable)
             _pending_readable = readable
         else:
             _pending_readable = None
         raw_parts = [p for p in logical.split("/") if p != "root"]
         path_parts = [re.sub(r"[^A-Za-z0-9_-]", "-", p) for p in raw_parts]
-        if not hasattr(self, "_used_native_names"):
-            self._used_native_names = set()
         if "[" in logical:
             # Repeat-expanded rows must keep deterministic, row-order-independent native names.
             repeat_parts = [
@@ -2277,14 +2294,14 @@ class Frontend:
         if _pending_readable is not None:
             name = _pending_readable
         else:
-            name = next((c for c in candidates if c not in self._used_native_names), None)
+            name = next((c for c in candidates if not _native_used(c)), None)
         if name is None:
             base = candidates[-1]
             n_idx = 2
-            while f"{base}-{n_idx}" in self._used_native_names:
+            while _native_used(f"{base}-{n_idx}"):
                 n_idx += 1
             name = f"{base}-{n_idx}"
-        self._used_native_names.add(name)
+        _native_take(name)
         if "name" in source:
             self.typecheck(source["name"], "text", ptr(path, "name"))
         display = re.sub(r"[\r\n]+", " ", source.get("name", "")).strip() or name

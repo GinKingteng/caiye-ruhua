@@ -91,7 +91,9 @@ test('共识 v3.1 任务 API：建/查/列/幂等/流转/版本/产物/源/预�
     const d1 = await api('GET', '/api/tasks/t_api_1');
     assert.equal(d1.status, 200, d1.text);
     assert.equal(d1.json.ok, true);
-    assert.deepEqual(Object.keys(d1.json).sort(), ['activeJobIds', 'activeJobs', 'artifacts', 'drafts', 'ok', 'task', 'versions'].sort());
+    // interactionSummary 为新增字段（交互语义透出，见 tests/hover-hidden-group.test.mjs）：无产物摘要时为 null，不破坏旧字段
+    assert.deepEqual(Object.keys(d1.json).sort(), ['activeJobIds', 'activeJobs', 'artifacts', 'drafts', 'interactionSummary', 'ok', 'task', 'versions'].sort());
+    assert.equal(d1.json.interactionSummary, null);
     assert.equal(d1.json.task.id, 't_api_1');
     assert.equal(d1.json.task.kind, 'web');
     assert.equal(d1.json.versions.length, 1);
