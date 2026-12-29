@@ -1271,3 +1271,52 @@ body.m0-shotzoom-open{overflow:hidden}
 
 /* 删除按钮自身被键盘聚焦时也要可见（原来只在任务行 hover/focus 时显示） */
 .m0-task .m0-del:focus{opacity:1}
+
+
+/* ==========================================================================
+   2026-12-29 16:55 · 页码条移到右栏顶部，做成一眼可点的页签
+   选中=白底+蓝边+蓝字+轻阴影；页面多时左右箭头翻页 + 横向滚轮；右侧显示「第 x / n 页」
+   ========================================================================== */
+.m0-pane-right .m0-single,.m0-pane-right .m0-ab,.m0-pane-right .m0-sc-op{order:2}
+.m0-pane-right #m0PageBar{order:1}
+.m0-pane-right #m0PageBar:empty{display:none!important}
+.m0-pagebar{
+  height:44px;min-height:44px;padding:0 10px;gap:6px;align-items:center;
+  border-top:0;border-bottom:1px solid var(--hair);background:transparent;overflow:visible;
+}
+.m0-pgrow{display:flex;align-items:center;gap:6px;width:100%;min-width:0}
+.m0-pgscroll{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:4px 2px}
+.m0-pgscroll::-webkit-scrollbar{display:none}
+.m0-pg{
+  display:inline-flex;align-items:center;gap:4px;flex:none;height:28px;max-width:190px;padding:0 10px;
+  border-radius:8px;border:1px solid transparent;background:transparent;color:var(--ink2);
+  font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative;
+  transition:background .14s,color .14s,border-color .14s,box-shadow .14s;
+}
+.m0-pg:hover{background:var(--sunken);color:var(--ink)}
+.m0-pg.on{background:var(--card);color:var(--brand);border-color:var(--brand-b);box-shadow:0 1px 2px rgba(16,24,40,.08);font-weight:600}
+.m0-pg.on::after{display:none}
+.m0-pg:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.m0-pgsc{flex:none;width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--ink2);border:1px solid var(--line);background:var(--card);font-size:14px;line-height:1;cursor:pointer}
+.m0-pgsc:hover{background:var(--card2);color:var(--ink)}
+.m0-pgsc:disabled{opacity:.35;cursor:default}
+.m0-pgsc[hidden]{display:none!important}
+.m0-pgpos{flex:none;font-size:11.5px;color:var(--muted);white-space:nowrap;padding-left:2px}
+
+
+/* ==========================================================================
+   2026-12-29 17:05 · 右栏控制区：标题 → 产物 → 页面 → 内容（都控制右边的 Axure 原型）
+   ========================================================================== */
+.m0-pane-right #m0RhdSingle{order:0}
+.m0-pane-right #m0ArtBar{order:1}
+.m0-pane-right #m0PageBar{order:2}
+.m0-pane-right .m0-single,.m0-pane-right .m0-ab,.m0-pane-right .m0-sc-op{order:3}
+.m0-pane-right #m0ArtBar{
+  display:flex;align-items:center;gap:6px;flex:none;
+  height:44px;min-height:44px;padding:0 10px;border-bottom:1px solid var(--hair);
+  background:transparent;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;
+}
+.m0-pane-right #m0ArtBar[hidden]{display:none!important}
+.m0-pane-right #m0ArtBar::-webkit-scrollbar{display:none}
+.m0-pane-right #m0ArtBar .m0-art{height:28px}
+.m0-arttag,.m0-pgtag{flex:none;font-size:11.5px;color:var(--muted);margin-right:2px;white-space:nowrap}

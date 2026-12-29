@@ -1769,7 +1769,34 @@ function renderPageBar() {
       h += `${(n > 1 || abMode) ? '<span class="m0-pgs-sep"></span>' : ''}<span class="m0-pgs"><span class="m0-pgs-cap"><i class="m0-abtag b">B</i><span class="m0-pgs-nm" title="${esc(artLabel(b))}">${esc(artLabel(b))}</span></span><span class="m0-pglist">${bList}</span></span>`;
     }
   }
-  bar.innerHTML = h;
+  if (!h) { bar.innerHTML = ''; return; }
+  const pos = (!abMode && n > 1) ? `<span class="m0-pgpos">第 ${v.page || 1} / ${n} 页</span>` : '';
+  bar.innerHTML = `<div class="m0-pgrow">`
+    + `<span class="m0-pgtag">页面</span>`
+    + `<button type="button" class="m0-pgsc" id="m0PgPrev" data-dir="prev" aria-label="向前翻页" title="向前翻页">‹</button>`
+    + `<div class="m0-pgscroll" id="m0PgScroll">${h}</div>`
+    + `<button type="button" class="m0-pgsc" id="m0PgNext" data-dir="next" aria-label="向后翻页" title="向后翻页">›</button>`
+    + pos + `</div>`;
+  // 初始滚动到当前页；箭头显隐跟随是否溢出（页多时出现）；竖向滚轮也能横向滑
+  try {
+    const sc = E('m0PgScroll');
+    if (sc) {
+      const on = sc.querySelector('.m0-pg.on');
+      if (on) sc.scrollLeft = Math.max(0, on.offsetLeft - Math.round(sc.clientWidth / 2) + Math.round(on.offsetWidth / 2));
+      sc.addEventListener('scroll', () => { try { updatePageBarArrows(); } catch (e) {} }, { passive: true });
+      sc.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { sc.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+    }
+    updatePageBarArrows();
+    requestAnimationFrame(() => { try { updatePageBarArrows(); } catch (e) {} });
+  } catch (e) {}
+}
+function updatePageBarArrows() {
+  const sc = E('m0PgScroll'); const prev = E('m0PgPrev'); const next = E('m0PgNext');
+  if (!sc || !prev || !next) return;
+  const over = sc.scrollWidth > sc.clientWidth + 2;
+  prev.hidden = !over; next.hidden = !over;
+  prev.disabled = sc.scrollLeft <= 2;
+  next.disabled = sc.scrollLeft >= sc.scrollWidth - sc.clientWidth - 2;
 }
 function renderArtBar() {
   const bar = E('m0ArtBar'); if (!bar) return;
@@ -1779,7 +1806,7 @@ function renderArtBar() {
   const need = arts.length > 1 || rts.length > 0;
   bar.hidden = !need;
   if (!need) { bar.innerHTML = ''; return; }
-  let h = '';
+  let h = '<span class="m0-arttag">产物</span>';
   if (arts.length) {
     // 只有多个不同来源的产物并排时才显示「按操作还原 / AI 增强」类型标签；同类产物只留名称与页数，减少噪音
     const showType = new Set(arts.map((a) => artType(a).text)).size > 1;
@@ -2346,6 +2373,8 @@ function bindResultDom() {
   E('m0ZoomIn').addEventListener('click', () => zoomStep(0.1));
   E('m0ZoomOut').addEventListener('click', () => zoomStep(-0.1));
   E('m0ZoomVal').addEventListener('click', () => zoomStep(0));
+  const _pgbar = E('m0PageBar'); if (_pgbar) _pgbar.addEventListener('click', (e) => { const b = e.target.closest('.m0-pgsc'); if (!b) return; const sc = E('m0PgScroll'); if (!sc) return; sc.scrollBy({ left: (b.dataset.dir === 'prev' ? -1 : 1) * Math.max(180, Math.round(sc.clientWidth * 0.7)), behavior: 'smooth' }); });
+  window.addEventListener('resize', () => { try { updatePageBarArrows(); } catch (e) {} });
   const _rzo = E('m0RZoomOut'); if (_rzo) _rzo.addEventListener('click', () => rzoomStep(-0.1));
   const _rzi = E('m0RZoomIn'); if (_rzi) _rzi.addEventListener('click', () => rzoomStep(0.1));
   const _rzv = E('m0RZoomVal'); if (_rzv) _rzv.addEventListener('click', () => rzoomStep(0));
@@ -2487,6 +2516,8 @@ async function bootShell() {
   window.__M0_SHELL__ = true;
   document.body.classList.add('m0');
   buildFileDom(); buildAiDom(); buildCheckDom(); buildResultDom();
+  // 产物切换只控制右边的 Axure 原型：把它放进右栏顶部控制区（右栏标题 → 产物 → 页面 → 内容）
+  try { const _ab = E('m0ArtBar'), _rp = E('m0PaneRight'), _pg = E('m0PageBar'); if (_ab && _rp && _pg && _ab.parentElement !== _rp) _rp.insertBefore(_ab, _pg); } catch (e) {}
   moveLegacyNodes();
   // 旧全局钩子 → M0 路由
   window.__openWorkspace = (kind) => { if (S.leaveCheck) return; ourWorkspace(kind); };
