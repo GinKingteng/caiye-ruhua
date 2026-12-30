@@ -2278,6 +2278,18 @@ def _compile_spec_bundle(spec_data, out_dir, theme_override=None, base_dir=None,
                 pieces = adaptive_overrides.setdefault(shape["name"], {})
                 for view_id, geometry in owner_views.items():
                     pieces.setdefault(view_id, geometry.copy())
+        # 页面级样式元数据 → native-scene 写 Axure:PageStyle（页面填充色 / 页面对齐）。
+        #   background：根容器填充色（HTML 导入即 body/html 的计算背景色；默认白不写，旧产物零变化）
+        #   align=left：web/doc 页面写 DOA 26 空 map（官方导出 body 的 margin-left/right 由 auto 变 0），
+        #               窄页面不再被 Axure 默认的居中排版推离左侧；手机原型保持默认居中展示
+        _page_style = {}
+        _screen_bg = str(em_main.get("screenBgHex") or "").strip().upper()
+        if _screen_bg and _screen_bg not in ("#FFFFFF", "#FFFFFFFF", "WHITE", "TRANSPARENT"):
+            _page_style["background"] = em_main.get("screenBgHex")
+        if p_domain != "mobile":
+            _page_style["align"] = "left"
+        if _page_style:
+            em_main["axvg"]["pageStyle"] = _page_style
         p_axvg_path = os.path.join(out_dir, f"{p_slug}.axvg.json")
         p_spec_path = os.path.join(out_dir, f"{p_slug}.spec.json")
         with open(p_axvg_path, "w", encoding="utf-8") as f:

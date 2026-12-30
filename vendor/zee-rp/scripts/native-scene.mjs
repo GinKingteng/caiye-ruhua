@@ -45,6 +45,36 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
     created.push(n); graph.objects.set(id, n); return n;
   };
 
+  // 页面级样式（Axure:PageStyle）：页面填充色、页面对齐、页面尺寸。
+  // 编码取自 Axure RP 11 自带 Training/*.rp 里真实 PageStyle 的 PropList：
+  //   DOA 7   = fill（与元件同一套 paint 编码：{ 'fill-type': 'solid', 'fill-color': ARGB }）
+  //   DOA 26  = 页面对齐；空 map = near/left（不写时官方导出 body{width:Npx; margin-left:auto; margin-right:auto} 居中）
+  //   DOA 105 = 页面尺寸 { Width, Height }（Height 0 = 自动）
+  // 官方导出 HTML 的 data.js 里分别落成 page.style.fill / pageAlignment('near'|'center') / size。
+  // 只有 scene.pageStyle 明确给了字段才写：没有该字段的产物与旧行为完全一致。
+  const pageStyle = scene && scene.pageStyle;
+  if (pageStyle && (pageStyle.background || pageStyle.align === 'left' || Number(pageStyle.width) > 0)) {
+    const pageStyleObj = graph.objects.get(field(page.body, 'page-style')?.value);
+    const pl = pageStyleObj && field(pageStyleObj.body, 'PropList');
+    if (pl && Array.isArray(pl.items)) {
+      const putPageProp = (key, value) => {
+        const item = map({ DOAName: int(0xc0000000 + key), Value: value });
+        const idx = pl.items.findIndex(p => (field(p, 'DOAName')?.value & 0x3fffffff) === key);
+        if (idx >= 0) pl.items[idx] = item; else pl.items.push(item);
+      };
+      if (pageStyle.background) {
+        const h = String(pageStyle.background).replace('#', '');
+        if (/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(h)) {
+          const rrggbb = parseInt(h.slice(0, 6), 16) >>> 0;
+          const alpha = h.length === 8 ? parseInt(h.slice(6, 8), 16) : 0xff;
+          putPageProp(7, map({ 'fill-type': str('solid'), 'fill-color': int(((alpha << 24) | rrggbb) >>> 0) }));
+        }
+      }
+      if (pageStyle.align === 'left') putPageProp(26, map({}));
+      if (Number(pageStyle.width) > 0) putPageProp(105, map({ Width: f64(Number(pageStyle.width)), Height: f64(Number(pageStyle.height) || 0) }));
+    }
+  }
+
   // Keep the complete unchecked defaults: sparse styles can render but break the editor.
   const doc = [...docGraph.objects.values()].find(o => o.className === 'Axure:DesignDocument');
   const sheet = docGraph.objects.get(field(doc.body, 'StyleSheet').value);
@@ -128,6 +158,23 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
       put(80, int(0)); // no phantom border sides
       put(7, item.gradient ? paintGradient(item.gradient, firstFill) : paint(fillColor));
       put(8, paint(strokeColor));
+      // 原生阴影效果（Axure Style DOA 72 外阴影 / 73 内阴影）：
+      // 值结构取自 Training/*.rp 的 Style PropList：{ On, OffsetX, OffsetY, BlurRadius, Color(ARGB), Spread }；
+      // 官方导出 HTML 的 data.js 把它落成 outerShadow / innerShadow（on/offsetX/offsetY/blurRadius/spread/color）。
+      // CSS box-shadow 可一次多投；Axure 原生每个类型只有一个槽位，编译侧（_native_fx_only）已保证
+      // 只把「外/内各至多一条」的阴影交给原生，其余仍走栅格光效层。
+      const fx = (item.effects ?? []).filter(e => e && e.enabled !== false && (e.type === 1 || e.shadowType !== undefined));
+      for (const [shadowType, key] of [[0, 72], [1, 73]]) {
+        const e = fx.find(x => (Number(x.shadowType) || 0) === shadowType);
+        if (!e) continue;
+        const c = e.color || {};
+        const ch = v => Math.max(0, Math.min(255, Math.round(Number(v) || 0)));
+        const argb = ((ch((c.a ?? 1) * 255) << 24) | (ch((c.r ?? 0) * 255) << 16) | (ch((c.g ?? 0) * 255) << 8) | ch((c.b ?? 0) * 255)) >>> 0;
+        put(key, map({
+          On: bool(true), OffsetX: f64(Number(e.offset?.x) || 0), OffsetY: f64(Number(e.offset?.y) || 0),
+          BlurRadius: f64(Number(e.blur) || 0), Color: int(argb), Spread: f64(Number(e.spread) || 0),
+        }));
+      }
       put(15, f64(item.strokes?.length ? item.strokeThickness : 0));
       put(10, int(item.textAlignment ?? 0));
       // DOA 11..14 = 文本内边距 left/top/right/bottom（默认样式里是 2；Axure 打开后的编辑态也读这组键）。
@@ -262,8 +309,8 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
   function emit(item) {
     const fail = detail => { throw new Error(`Native scene ${item.name ?? item.id}: ${detail}`); };
     if (![0, 1, 2].includes(item.itemType)) fail(`unsupported itemType ${item.itemType}`);
-    if (item.textRotation || item.effects?.length || item.textShadows?.length || item.isMask || item.flippedHorizontal || item.flippedVertical)
-      fail('unsupported transform, effect or path'); // 2D rotation 已支持：DOA 50 (0xC0000000+50=3221225522，官方库 Menu Carat 180°/探针 15° 实证)
+    if (item.textRotation || item.textShadows?.length || item.isMask || item.flippedHorizontal || item.flippedVertical)
+      fail('unsupported transform, effect or path'); // 2D rotation 已支持：DOA 50 (0xC0000000+50=3221225522，官方库 Menu Carat 180°/探针 15° 实证)；effects 见 style() 的 DOA 72/73
     const r = item.rect;
     if (!r || ![r.location?.x, r.location?.y, r.size?.width, r.size?.height].every(Number.isFinite)) fail('invalid rectangle');
     const group = item.itemType !== 1;
