@@ -29,7 +29,7 @@ try {
   const m0src = fs.readFileSync(DIR + 'public/m0.js', 'utf8');
   ck('m0.js 选择入口统一走 pickHtmlFile 并在点击前清 __pickKind', m0src.includes('function pickHtmlFile') && m0src.includes("window.__pickKind = ''"), null);
   const sw = fs.readFileSync(DIR + 'mac/ProtoStudio.swift', 'utf8');
-  ck('Swift 仅在 allowsDirectories 为真时才进入纯目录模式', /if kind == "proto-dir" && parameters\.allowsDirectories \{/.test(sw), null);
+  ck('Swift 仅在 allowsDirectories 为真时才进入纯目录模式', /let canPickDirectory = parameters\.allowsDirectories/.test(sw) && /if canPickDirectory \{/.test(sw) && /panel\.canChooseFiles = !canPickDirectory/.test(sw), null);
   // 设置页：长文案已清理，控件仍在，保存按钮可达
   await ev(`document.getElementById('btnSet').click()`); await sleep(900);
   await ev(`document.querySelector('.set-nav button[data-sec="model"]')?.click()`); await sleep(350);
