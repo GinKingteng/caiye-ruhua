@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>富文本行内多 span 夹具</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #ffffff; color: #111111; }
+  .page { position: relative; width: 1000px; height: 640px; padding: 24px; background: #ffffff; font-family: Arial, "PingFang SC", sans-serif; }
+  .para { position: absolute; left: 24px; margin: 0; padding: 0; font-size: 15px; line-height: 26px; color: #222222; }
+  #rt-mixed { top: 24px; width: 560px; }
+  #rt-ellipsis { top: 140px; width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #rt-clamp { top: 200px; width: 420px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  #rt-prewrap { top: 320px; width: 420px; white-space: pre-wrap; }
+  #rt-va { top: 500px; width: 520px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="page" id="ri-page">
+
+  <!-- 1) 多 span 段落：颜色/加粗/斜体/下划线/字号/字距，自然换行成 2 行以上 -->
+  <p class="para" id="rt-mixed">这是一段<span style="color:#c0392b;">红色强调</span>文字，接着是<span style="font-weight:700;">加粗重点</span>和<span style="font-style:italic;">斜体注释</span>，还有<span style="text-decoration:underline;">下划线链接</span>以及<span style="font-size:20px;">大号字</span>和<span style="letter-spacing:2px;">宽字距</span>，最后回到普通正文并自然换行成两行。</p>
+
+  <!-- 2) 单行省略号：多 span + nowrap + ellipsis -->
+  <p class="para" id="rt-ellipsis"><span style="color:#1d4ed8;">链接前段</span><span style="font-weight:700;"> 加粗中段</span> 这是一段足够长、在 300 像素宽度内会被截断并显示省略号的富文本内容<span style="font-style:italic;">斜体尾部</span></p>
+
+  <!-- 3) line-clamp: 2：多 span 且超过两行 -->
+  <p class="para" id="rt-clamp"><span style="color:#0f766e;">多行截断</span>段落<span style="font-weight:700;">带加粗片段</span>，文本需要足够长才能在四百二十像素宽的两行里放不下，从而触发两行截断并显示省略号，结尾的片段应该被裁掉<span style="text-decoration:line-through;">删除线尾部</span>。</p>
+
+  <!-- 4) white-space: pre-wrap：保留换行与连续空格 -->
+  <p class="para" id="rt-prewrap">第一行<span style="color:#9333ea;">紫色片段</span>保留前导空格
+    第二行  连续三个空格<span style="font-weight:700;">加粗</span>后继续
+第三行 tail with  two spaces</p>
+
+  <!-- 5) vertical-align：基线/上标/下标混排 -->
+  <p class="para" id="rt-va">基线文字<span style="vertical-align:super;font-size:11px;">上标</span>与<span style="vertical-align:sub;font-size:11px;">下标</span>及<span style="vertical-align:middle;">居中</span>混排</p>
+
+</div>
+</body>
+</html>

@@ -2738,21 +2738,26 @@ async function extractInBrowserDom() {
             for (const ch of node.childNodes) out += visibleText(ch);
             return out;
           };
+          // white-space: pre*：保留原始换行与连续空格（span 文本不折叠/不裁剪），
+          // 否则 pre-wrap 段落的 spans 与段落 text 的视觉行对不上，富文本合并会退化成单行。
+          const preserveWs = /^pre/.test(String(cs.whiteSpace || '').toLowerCase());
+          const normSpanWs = s => preserveWs ? String(s).replace(/\r\n?/g, '\n') : String(s).replace(/\s+/g, ' ');
           const rawSpans = [...el.childNodes].map(child => {
             if (child.nodeType === Node.ELEMENT_NODE) {
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
-              const _vtxt = applyTextTransform(visibleText(child).replace(/\s+/g, ' '), ccs.textTransform);
-              return { text: emojiPieces.length ? _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _vtxt, fontSize: roundFontSize(parseFloat(ccs.fontSize) || fontSize),
+              const _vtxt = applyTextTransform(normSpanWs(visibleText(child)), ccs.textTransform);
+              return { text: emojiPieces.length ? (preserveWs ? _vtxt.replace(EMOJI_GLOBAL, '') : _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _vtxt, fontSize: roundFontSize(parseFloat(ccs.fontSize) || fontSize),
                 fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000', ...spanStyleAttrs(ccs) };
             }
-            const _ntxt = applyTextTransform((child.nodeValue || '').replace(/\s+/g, ' '), cs.textTransform);
-            return { text: emojiPieces.length ? _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart() : _ntxt, fontSize: roundFontSize(parseFloat(cs.fontSize) || fontSize),
+            const _ntxt = applyTextTransform(normSpanWs(child.nodeValue || ''), cs.textTransform);
+            return { text: emojiPieces.length ? (preserveWs ? _ntxt.replace(EMOJI_GLOBAL, '') : _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _ntxt, fontSize: roundFontSize(parseFloat(cs.fontSize) || fontSize),
               fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000', ...spanStyleAttrs(cs) };
           }).filter(span => span && span.text);
           const spans = [];
           let pendingSpace = '';
           for (const span of rawSpans) {
+            if (preserveWs) { spans.push(span); continue; }
             if (!span.text.trim()) {
               if (spans.length) pendingSpace = ' ';
               continue;
@@ -2793,13 +2798,16 @@ async function extractInBrowserDom() {
           // 回退字体会更宽：SVG <text> 尤其明显（10px 标签可宽约 1.2em），HTML 标签也会宽
           // 约 0.4~0.6em。按字号留出余量，否则转换后文字墨迹超出声明盒子会在右缘被裁。
           const textWidthPad = el.ownerSVGElement ? Math.ceil(fontSize * 1.5) : Math.ceil(fontSize * 0.6);
-          const extraW = !isPara ? Math.max(w + textWidthPad, Math.ceil(ink.width + padL + padR + 2 + textWidthPad)) : w;
+          // text-overflow:ellipsis（单行省略）必须保持源容器宽：撑宽到整行墨迹宽会让
+          // Axure 的省略号永远没有触发条件（保留全文+Trimming 也不生效时就成了溢出）。
+          const isEllipsisClip = String(textAttrs.textOverflow || '').toLowerCase() === 'ellipsis';
+          const extraW = (!isPara && !isEllipsisClip) ? Math.max(w + textWidthPad, Math.ceil(ink.width + padL + padR + 2 + textWidthPad)) : w;
           const parentRect = el.parentElement?.getBoundingClientRect?.();
           const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24);
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
           const lineHeightFinal = lineHeight ?? (lt.lineStep ? Math.round(lt.lineStep * 10) / 10 : undefined);
           const adjAbsX = extraW > w && flushRight ? Math.max(Math.round(parentRect.left + sx), absX - (extraW - w)) : absX;
-          const cleanSpans = spans.map(sp => ({ ...sp, text: emojiPieces.length ? sp.text.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim() : sp.text })).filter(sp => sp.text);
+          const cleanSpans = spans.map(sp => ({ ...sp, text: emojiPieces.length ? (preserveWs ? sp.text.replace(EMOJI_GLOBAL, '') : sp.text.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trim()) : sp.text })).filter(sp => sp.text);
           const labelNode = {
             ...base,
             absX: adjAbsX,
