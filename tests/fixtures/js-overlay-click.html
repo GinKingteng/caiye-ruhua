@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>JS 点击显示隐藏浮层（第三轮 A 包夹具）</title>
+<style>
+  body{margin:0;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#1f2937}
+  header{display:flex;gap:12px;align-items:center;padding:16px 24px;border-bottom:1px solid #e5e7eb}
+  main{padding:16px 24px}
+  button{font:inherit;padding:6px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer}
+  .cards{display:flex;gap:12px;margin-bottom:24px}
+  .card{display:block;width:240px;padding:16px;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer;background:#f8fafc}
+  .card h3{margin:0 0 8px;font-size:15px}
+  .job{border:1px solid #e2e8f0;border-radius:10px;padding:16px}
+  .job-detail{margin-top:12px;padding:12px;border:1px dashed #cbd5e1}
+  .job-detail[hidden]{display:none}
+  /* 规则弹窗：hidden 属性 + 内部遮罩 data-close-rule */
+  .modal-wrap{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:32px}
+  .modal-wrap[hidden]{display:none}
+  .modal-mask{position:absolute;inset:0;background:rgba(15,23,42,.62)}
+  .modal{position:relative;display:flex;flex-direction:column;width:min(560px,100%);max-height:80vh;overflow:hidden;background:#fff;border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.4)}
+  .modal-head{display:flex;justify-content:space-between;align-items:flex-start;padding:18px 22px;border-bottom:1px solid #eef2f7}
+  .modal-body{padding:16px 22px;overflow:auto}
+  .modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 22px;border-top:1px solid #eef2f7}
+  /* 任务详情：.hidden class + 根遮罩 .mask（含 .modal） */
+  .hidden{display:none!important}
+  .mask{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:32px;background:rgba(15,23,42,.45)}
+  .mask .modal{width:520px}
+  /* 订单详情：opacity:0 + pointer-events:none，独立遮罩 #orderMask */
+  .order-mask{position:fixed;inset:0;z-index:55;background:rgba(15,23,42,.45);opacity:0;pointer-events:none;transition:opacity .1s}
+  .order-mask.show{opacity:1;pointer-events:auto}
+  .detail{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) scale(.97);width:520px;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.28);z-index:60;opacity:0;pointer-events:none;transition:opacity .1s}
+  .detail.show{opacity:1;pointer-events:auto}
+  .detail-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #eef2f7}
+  .detail-body{padding:14px 18px}
+  .detail-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #eef2f7}
+  /* 退出登录：.overlay[hidden] 根遮罩 + 内层 .modal[role=dialog] */
+  .overlay{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.5)}
+  .overlay[hidden]{display:none}
+  .overlay .modal{width:300px;padding:20px}
+  .modal-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:6px 14px;border-radius:6px;opacity:0}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <button type="button" class="nav-link" data-open-rule>到店须知</button>
+  <button type="button" id="openRules">使用规则</button>
+  <button type="button" id="openLogout">退出登录</button>
+  <button type="button" id="openOrder">查看订单</button>
+</header>
+<main>
+  <div class="cards" id="cards">
+    <article class="card" data-id="t1" onclick="openDetail('t1')">
+      <h3>任务一：补充进度提示与跳过入口</h3>
+      <p>负责人 林夏 · 中优先级</p>
+    </article>
+    <article class="card" data-id="t2" onclick="openDetail('t2')">
+      <h3>任务二：错误码文案与重试入口</h3>
+      <p>负责人 陈一鸣 · 高优先级</p>
+    </article>
+    <article class="card" data-id="t3" onclick="openDetail('t3')">
+      <h3>任务三：注册转化漏斗埋点方案</h3>
+      <p>负责人 苏澈 · 中优先级</p>
+    </article>
+  </div>
+
+  <div class="job">
+    <div class="job-main">
+      <h3>高级前端工程师</h3>
+      <button class="toggle-btn" type="button" id="jobToggle" data-toggle="job-1" aria-expanded="false" aria-controls="job-1">
+        <span class="toggle-text">查看详情</span>
+      </button>
+    </div>
+    <div class="job-detail" id="job-1" hidden>
+      <div class="detail-block">
+        <h4>职位描述</h4>
+        <p>负责数据看板与工作流产品的架构演进与体验优化，服务超过 8000 家企业客户。</p>
+      </div>
+      <div class="detail-block">
+        <h4>岗位职责</h4>
+        <ul>
+          <li>负责核心 SaaS 产品的前端架构设计与业务开发，保障性能与可维护性；</li>
+          <li>参与设计系统与组件库建设，推动多产品线复用。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- 规则弹窗：hidden 属性，多入口 addEventListener（data 属性），三种关闭 -->
+<div class="modal-wrap" id="ruleModal" hidden aria-label="规则须知">
+  <div class="modal-mask" data-close-rule></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ruleTitle">
+    <div class="modal-head">
+      <div>
+        <p class="kicker">到店须知</p>
+        <h2 id="ruleTitle">到店与预约须知</h2>
+      </div>
+      <button type="button" class="modal-x" data-close-rule aria-label="关闭弹窗">×</button>
+    </div>
+    <div class="modal-body">
+      <p>第一条：预约成功后请按时到店，如需改期请提前两小时联系门店。</p>
+      <p>第二条：包场需提前三天确认人数与设备需求，并支付定金。</p>
+      <p>第三条：本店保留对活动时间的最终调整权，调整会提前通知。</p>
+      <p>第四条：请勿携带宠物进入手冲体验区。</p>
+      <p>第五条：迟到超过三十分钟视为放弃本次预约。</p>
+    </div>
+    <div class="modal-foot">
+      <span>最近更新：2026-12-30</span>
+      <button type="button" class="btn" data-close-rule>我知道了</button>
+    </div>
+  </div>
+</div>
+
+<!-- 任务详情：.mask.hidden 根遮罩，卡片整块 onclick -->
+<div class="mask hidden" id="detailMask" aria-hidden="true" aria-label="任务详情">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="任务详情">
+    <div class="modal-head">
+      <div>
+        <h2 id="dTitle">任务标题</h2>
+      </div>
+      <button class="icon-btn" type="button" aria-label="关闭详情" onclick="closeModals()">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p>状态：<b id="dStatus">待办</b></p>
+      <p>任务描述：<span id="dDesc">初始描述</span></p>
+      <h4>子任务</h4>
+      <ul id="dSubs"></ul>
+      <h4>活动记录</h4>
+      <ul id="dActs"></ul>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="closeModals()">关闭</button>
+      <button class="btn primary" type="button">标记为已完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 订单详情：opacity:0 + pointer-events:none；独立遮罩 #orderMask -->
+<div class="order-mask" id="orderMask"></div>
+<div class="detail" id="orderDetail" role="dialog" aria-modal="true" aria-label="订单详情">
+  <div class="detail-head">
+    <div>
+      <h3>订单详情</h3>
+      <div>订单号 <b id="oNo">QT000</b></div>
+    </div>
+    <button class="icon-x" id="dCloseX" type="button" aria-label="关闭">✕</button>
+  </div>
+  <div class="detail-body">
+    <h4>商品明细</h4>
+    <p id="oItem">商品名称</p>
+    <h4>收货信息</h4>
+    <p id="oAddr">收货地址</p>
+    <h4>订单备注</h4>
+    <p id="oRemark">备注</p>
+    <p>实付金额 <b id="oTotal">¥0.00</b></p>
+  </div>
+  <div class="detail-foot">
+    <button class="btn" id="dCloseBtn" type="button">关闭</button>
+    <button class="btn primary" type="button">立即发货</button>
+  </div>
+</div>
+
+<!-- 退出登录：.overlay[hidden] 根遮罩 + 内层 .modal[role=dialog] -->
+<div class="overlay" id="logoutOverlay" hidden aria-label="退出登录确认">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+    <h3 class="modal-title" id="logoutTitle">退出登录</h3>
+    <p class="modal-text">退出后需重新登录才能查看订单与会员权益，确定要退出当前账号吗？</p>
+    <div class="modal-actions">
+      <button type="button" class="modal-btn danger" id="confirmLogout">确认退出</button>
+      <button type="button" class="modal-btn cancel" id="cancelLogout">取消</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+  var $ = function (s, root) { return (root || document).querySelector(s); };
+  var $$ = function (s, root) { return Array.prototype.slice.call((root || document).querySelectorAll(s)); };
+
+  /* ── 规则弹窗：4 个 data-open-rule 入口（文字不含弹窗/打开/详情等关键词）+ 1 个 id 含 open 的入口 ── */
+  var rule = document.getElementById('ruleModal');
+  function openRule(e) { if (e) e.preventDefault(); rule.hidden = false; }
+  function closeRule() { rule.hidden = true; }
+  $$('[data-open-rule]').forEach(function (el) { el.addEventListener('click', openRule); });
+  $('#openRules').addEventListener('click', openRule);
+  $$('[data-close-rule]').forEach(function (el) { el.addEventListener('click', closeRule); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !rule.hidden) closeRule(); });
+
+  /* ── 任务详情：卡片整块 inline onclick（无元素 id 引用，函数里按 data-id 填内容）── */
+  var TASKS = {
+    t1: { title: '任务一：补充进度提示与跳过入口', status: '待办', desc: '给新用户引导第 3 步补上进度提示与跳过按钮。',
+      subs: [{ t: '拆分任务并指定负责人', d: true }, { t: '补充跳过按钮', d: false }],
+      acts: [{ who: '林', text: '林夏 创建了任务', time: '10:50' }] },
+    t2: { title: '任务二：错误码文案与重试入口', status: '进行中', desc: '支付失败页补齐 4 类错误码的提示文案与重试按钮。',
+      subs: [{ t: '梳理错误码', d: true }], acts: [{ who: '陈', text: '陈一鸣 更新了状态', time: '11:20' }] },
+    t3: { title: '任务三：注册转化漏斗埋点方案', status: '已完成', desc: '补充邀请队友关键事件的埋点方案。',
+      subs: [{ t: '方案评审', d: true }], acts: [{ who: '苏', text: '苏澈 标记为已完成', time: '15:02' }] }
+  };
+  function openDetail(id) {
+    var t = TASKS[id];
+    if (!t) return;
+    $('#dTitle').textContent = t.title;
+    $('#dStatus').textContent = t.status;
+    $('#dDesc').textContent = t.desc;
+    var subs = $('#dSubs');
+    subs.innerHTML = '';
+    t.subs.forEach(function (s) { subs.insertAdjacentHTML('beforeend', '<li class="' + (s.d ? 'done' : '') + '">' + s.t + '</li>'); });
+    var acts = $('#dActs');
+    acts.innerHTML = '';
+    t.acts.forEach(function (a) { acts.insertAdjacentHTML('beforeend', '<li>' + a.text + ' · ' + a.time + '</li>'); });
+    var mask = document.getElementById('detailMask');
+    mask.classList.remove('hidden');
+    mask.setAttribute('aria-hidden', 'false');
+  }
+  function closeModals() {
+    ['detailMask'].forEach(function (id) {
+      var m = document.getElementById(id);
+      if (m) { m.classList.add('hidden'); m.setAttribute('aria-hidden', 'true'); }
+    });
+  }
+  document.getElementById('detailMask').addEventListener('click', function (e) {
+    if (e.target === this) closeModals();
+  });
+
+  /* ── 订单详情：opacity:0 → class show；关闭时内容按行填充（文本变化，不应被当成切页）── */
+  var openId = null;
+  var ORDERS = {
+    1: { no: 'QT261230091', item: '白桃乌龙冷萃茶 12 瓶装', addr: '浙江省杭州市西湖区文三路 128 号', remark: '请放快递柜，谢谢。', total: '¥129.90' },
+    2: { no: 'QT261230092', item: '暖光护眼台灯', addr: '上海市浦东新区张江路 88 弄', remark: '工作日送达。', total: '¥199.00' }
+  };
+  function openOrder(id) {
+    var o = ORDERS[id];
+    openId = id;
+    $('#oNo').textContent = o.no;
+    $('#oItem').textContent = o.item;
+    $('#oAddr').textContent = o.addr;
+    $('#oRemark').textContent = o.remark;
+    $('#oTotal').textContent = o.total;
+    $('#orderMask').classList.add('show');
+    $('#orderDetail').classList.add('show');
+  }
+  function closeOrder() {
+    openId = null;
+    $('#orderMask').classList.remove('show');
+    $('#orderDetail').classList.remove('show');
+  }
+  $('#openOrder').addEventListener('click', function () { if (openId === null) openOrder('1'); });
+  $('#dCloseX').addEventListener('click', closeOrder);
+  $('#dCloseBtn').addEventListener('click', closeOrder);
+  $('#orderMask').addEventListener('click', closeOrder);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openId !== null) closeOrder(); });
+
+  /* ── 退出登录：hidden 属性；确认 / 取消 / 遮罩三种关闭 ── */
+  var overlay = document.getElementById('logoutOverlay');
+  function closeLogout() { overlay.hidden = true; }
+  $('#openLogout').addEventListener('click', function () { overlay.hidden = false; });
+  $('#cancelLogout').addEventListener('click', closeLogout);
+  $('#confirmLogout').addEventListener('click', function () { closeLogout(); });
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) closeLogout(); });
+
+  /* ── 职位详情：查看详情按钮切换 hidden（toggle），文字随状态变化 ── */
+  $$('.toggle-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var detail = document.getElementById(btn.getAttribute('data-toggle'));
+      var willOpen = detail.hidden;
+      detail.hidden = !willOpen;
+      btn.setAttribute('aria-expanded', String(willOpen));
+      btn.querySelector('.toggle-text').textContent = willOpen ? '收起详情' : '查看详情';
+    });
+  });
+</script>
+</body>
+</html>
