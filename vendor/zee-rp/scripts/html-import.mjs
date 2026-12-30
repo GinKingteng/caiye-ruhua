@@ -2375,6 +2375,7 @@ async function extractInBrowserDom() {
           try { l = (el.labels && el.labels[0]) || (el.id ? form.querySelector('label[for="' + zfEsc(el.id) + '"]') : null) || el.closest('label'); } catch (e) { l = el.closest('label'); }
           return l ? zfText(l).replace(/\s*[*＊]\s*$/, '').slice(0, 40) : '';
         };
+        const zfErrSelectors = '.field-err,.error-msg,.error,.err,.form-err,.form-error,[role="alert"],[data-form-error]';
         const zfErrorEl = (form, el) => {
           for (const id of String(el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)) {
             const e = document.getElementById(id);
@@ -2384,8 +2385,138 @@ async function extractInBrowserDom() {
             let e = null;
             try { e = form.querySelector('[data-error-for="' + zfEsc(el.id) + '"]') || document.querySelector('[data-error-for="' + zfEsc(el.id) + '"]'); } catch (err) {}
             if (e && e !== el) return e;
+            // id 约定：err-<id> / <id>-err / <id>-error / <id>Error / error-<id>
+            const cands = ['err-' + el.id, el.id + '-err', el.id + '-error', el.id + 'Error', 'error-' + el.id];
+            for (const cid of cands) {
+              const c = document.getElementById(cid);
+              if (c && c !== el && !c.contains(el) && form.contains(c)) return c;
+            }
+          }
+          // 邻近规则：字段容器（.field / [data-field] / .form-group ...）里的错误提示块
+          let scope = null;
+          try {
+            scope = el.closest('.field,.form-group,.form-item,.form-field,.form-row,.agree-field,.control-group,[data-field]');
+          } catch (err) { scope = null; }
+          if (scope && scope !== form && form.contains(scope)) {
+            const c = [...scope.querySelectorAll(zfErrSelectors)]
+              .find(e => e !== el && !e.contains(el) && !el.contains(e) && !/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.tagName));
+            if (c) return c;
           }
           return null;
+        };
+        // JS 表单提交模式的保守静态规则提取：只识别内联脚本里最常见的写法（不执行脚本、不猜业务）：
+        //   var x = document.getElementById('id') / form.elements.id / $('#id')   （元素变量）
+        //   var v = <控件>.value[.trim()][.replace(...)]、var c = <控件>.checked
+        //   if (!v) / !v.trim() / v === '' / !控件.checked / 控件.value.trim() === ''
+        //   /^...$/.test(v) 且 pattern 能被原生条件表达（email 形状交给 type=email）
+        //   v.length < N / > N；以及 { id: 'x', test: function (v) { ... } } 检查表。
+        // 仅在 novalidate / onsubmit / submit 监听存在时才启用，避免误伤普通展示表单。
+        const zfScriptText = (() => {
+          try {
+            let out = '';
+            for (const s of document.scripts) {
+              if (s.src || !s.textContent) continue;
+              out += s.textContent + '\n';
+              if (out.length > 600000) break;
+            }
+            return out;
+          } catch (e) { return ''; }
+        })();
+        const zfJsRules = (form, controls) => {
+          const rules = new Map();
+          const src = zfScriptText;
+          if (!src) return rules;
+          if (!(form.hasAttribute('novalidate') || form.hasAttribute('onsubmit')
+            || /addEventListener\(\s*['"]submit['"]|\.onsubmit\s*=/.test(src))) return rules;
+          const ids = new Set(controls.map(el => el.id).filter(Boolean));
+          const setRule = (id, patch) => {
+            if (!id || !ids.has(id)) return;
+            const r = rules.get(id) || {};
+            for (const k of Object.keys(patch)) if (patch[k] !== undefined && r[k] === undefined) r[k] = patch[k];
+            rules.set(id, r);
+          };
+          const elemVars = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:document\.getElementById\(\s*['"]([\w:-]+)['"]\s*\)|\$\(\s*['"]#([\w:-]+)['"]\s*\)|document\.querySelector\(\s*['"]#([\w:-]+)['"]\s*\))\s*;/g)) {
+            const id = m[2] || m[3] || m[4];
+            if (id && ids.has(id)) elemVars.set(m[1], id);
+          }
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\.)?elements\s*\.\s*([A-Za-z_$][\w$]*)\s*;/g)) {
+            if (ids.has(m[2])) elemVars.set(m[1], m[2]);
+          }
+          const valVarOf = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(document\.getElementById\(\s*['"][\w:-]+['"]\s*\)|(?:[A-Za-z_$][\w$]*\.)?elements\s*\.\s*[A-Za-z_$][\w$]*|\$\(\s*['"]#[\w:-]+['"]\s*\)|[A-Za-z_$][\w$]*)\.value\s*(?:\.trim\(\))?\s*(?:\.replace\([^;]*?\))?\s*;/g)) {
+            const ex = m[2].trim();
+            let id = null, mm;
+            if ((mm = /getElementById\(\s*['"]([\w:-]+)['"]/.exec(ex))) id = mm[1];
+            else if ((mm = /\$\(\s*['"]#([\w:-]+)['"]/.exec(ex))) id = mm[1];
+            else if ((mm = /elements\s*\.\s*([A-Za-z_$][\w$]*)$/.exec(ex))) id = mm[1];
+            else if (elemVars.has(ex)) id = elemVars.get(ex);
+            if (id && ids.has(id)) valVarOf.set(m[1], id);
+          }
+          const checkVarOf = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.checked\s*;/g)) {
+            if (elemVars.has(m[2])) checkVarOf.set(m[1], elemVars.get(m[2]));
+          }
+          const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          for (const [v, id] of elemVars) {
+            const ev = escRe(v);
+            if (new RegExp('!\\s*' + ev + '\\s*\\.checked').test(src)) setRule(id, { required: true });
+            if (new RegExp('!\\s*' + ev + '\\s*\\.value\\b|' + ev + '\\.value\\.trim\\(\\)\\s*===\\s*[\'"]{2}').test(src)) setRule(id, { required: true });
+            const lm = new RegExp(ev + '\\.value(?:\\.trim\\(\\))?\\.length\\s*(<=|>=|<|>)\\s*(\\d+)').exec(src);
+            if (lm) {
+              const n = Number(lm[2]);
+              if (lm[1] === '<' || lm[1] === '>=') setRule(id, { minLength: lm[1] === '<' ? n : n });
+              if (lm[1] === '>' || lm[1] === '<=') setRule(id, { maxLength: lm[1] === '>' ? n : n });
+            }
+          }
+          for (const [v, id] of valVarOf) {
+            const ev = escRe(v);
+            if (new RegExp('!\\s*' + ev + '(?![\\w$.])|!\\s*' + ev + '\\s*\\.trim\\(\\)|' + ev + '\\s*\\.trim\\(\\)\\s*===\\s*[\'"]{2}|' + ev + '\\s*===\\s*[\'"]{2}|' + ev + '\\.length\\s*===\\s*0').test(src)) setRule(id, { required: true });
+            for (const lm of src.matchAll(new RegExp(ev + '(?:\\.trim\\(\\))?\\.length\\s*(<=|>=|<|>)\\s*(\\d+)', 'g'))) {
+              const n = Number(lm[2]);
+              if (lm[1] === '<' || lm[1] === '>=') setRule(id, { minLength: lm[1] === '<' ? n : n });
+              if (lm[1] === '>' || lm[1] === '<=') setRule(id, { maxLength: lm[1] === '>' ? n : n });
+            }
+          }
+          for (const [v, id] of checkVarOf) {
+            if (new RegExp('!\\s*' + escRe(v) + '\\b').test(src)) setRule(id, { required: true });
+          }
+          // 直接写 form.elements.ID.value / document.getElementById('ID').value / ID.checked 的情形
+          for (const id of ids) {
+            const ev = escRe(id);
+            if (new RegExp('!\\s*(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.checked|!\\s*document\\.getElementById\\(\\s*[\'"]' + ev + '[\'"]\\s*\\)\\.checked').test(src)) setRule(id, { required: true });
+            if (new RegExp('!\\s*(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.value\\b|(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.value\\.trim\\(\\)\\s*===\\s*[\'"]{2}').test(src)) setRule(id, { required: true });
+          }
+          // 正则校验：/^...$/.test(v) 或 /^...$/.test(form.elements.x.value)
+          const regexTest = /\/((?:\\.|[^\/\\\n])+)\/([gimsuy]*)\s*\.\s*test\(\s*([^)]+)\)/g;
+          for (const m of src.matchAll(regexTest)) {
+            const pat = m[1];
+            if (!pat.startsWith('^') || !pat.endsWith('$')) continue;
+            const arg = String(m[3] || '').trim();
+            let id = null, mm;
+            if (valVarOf.has(arg)) id = valVarOf.get(arg);
+            else if (elemVars.has(arg)) id = elemVars.get(arg);
+            else if ((mm = /elements\s*\.\s*([A-Za-z_$][\w$]*)\s*\.value/.exec(arg))) id = mm[1];
+            else if ((mm = /getElementById\(\s*['"]([\w:-]+)['"]\s*\)\s*\.value/.exec(arg))) id = mm[1];
+            if (!id || !ids.has(id)) continue;
+            setRule(id, { pattern: pat });
+          }
+          // 检查表：{ id: 'x', test: function (v) { ... } }
+          const checkFn = /id\s*:\s*['"]([\w:-]+)['"]\s*,\s*test\s*:\s*function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{([^}]*)\}/g;
+          for (const m of src.matchAll(checkFn)) {
+            const id = m[1], v = escRe(m[2]), body = m[3];
+            if (!ids.has(id)) continue;
+            if (new RegExp('!\\s*' + v + '\\s*\\b|' + v + '\\s*!==\\s*[\'"]{2}|' + v + '\\.trim\\(\\)\\s*!==\\s*[\'"]{2}|' + v + '\\.trim\\(\\)\\s*\\|\\|').test(body) || /\.length\s*(>=|>|!==)/.test(body)) setRule(id, { required: true });
+            const lm = new RegExp(v + '(?:\\.trim\\(\\))?\\.length\\s*(>=|>|<=|<)\\s*(\\d+)').exec(body);
+            if (lm) {
+              const n = Number(lm[2]);
+              if (lm[1] === '>=' || lm[1] === '>') setRule(id, { minLength: lm[1] === '>=' ? n : n + 1 });
+              if (lm[1] === '<=' || lm[1] === '<') setRule(id, { maxLength: lm[1] === '<=' ? n : n - 1 });
+            }
+            const rm = /\/((?:\\.|[^\/\\\n])+)\/[gimsuy]*\s*\.\s*test\(\s*[^)]*\)/.exec(body);
+            if (rm && rm[1].startsWith('^') && rm[1].endsWith('$')) setRule(id, { pattern: rm[1] });
+          }
+          return rules;
         };
         for (const form of [...document.querySelectorAll('form')]) {
           const controls = [...form.querySelectorAll('input,textarea,select')].filter(el => {
@@ -2395,6 +2526,7 @@ async function extractInBrowserDom() {
           const submits = [...form.querySelectorAll('button[type="submit"],button:not([type]),input[type="submit"]')]
             .filter(el => !el.disabled && (el.tagName !== 'BUTTON' || String(el.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
           if (!controls.length || !submits.length) continue;
+          const zfRules = zfJsRules(form, controls);
           const fields = [];
           for (const el of controls) {
             if (el.disabled) continue;
@@ -2408,6 +2540,13 @@ async function extractInBrowserDom() {
             const errEl = zfErrorEl(form, el);
             if (errEl && !ixVisible(errEl)) ixShow(errEl);
             const f = { domId: cid, kind, type: ttype, label: zfLabel(form, el), required: !!el.required };
+            const jr = el.id ? zfRules.get(el.id) : null;
+            if (jr) {
+              if (jr.required) { f.required = true; f.requiredInferred = true; }
+              if (jr.minLength && !f.minLength) f.minLength = jr.minLength;
+              if (jr.maxLength && !f.maxLength) f.maxLength = jr.maxLength;
+              if (jr.pattern && !f.pattern && ttype !== 'email' && ttype !== 'url') { f.pattern = jr.pattern; f.patternInferred = true; }
+            }
             const pat = el.getAttribute('pattern');
             if (pat) f.pattern = String(pat).slice(0, 200);
             const min = el.getAttribute('min'), max = el.getAttribute('max');
@@ -2421,20 +2560,41 @@ async function extractInBrowserDom() {
             fields.push(f);
           }
           if (!fields.length) continue;
+          // 表单级错误块（如 u5 #fErr.form-err）：只在其所属字段唯一（唯一必填且未挂字段级错误）时才挂上
+          const formErrEl = form.querySelector('.form-err,.form-error,[data-form-error],.error-summary');
+          if (formErrEl) {
+            if (!ixVisible(formErrEl)) ixShow(formErrEl);
+            const orphans = fields.filter(f => f.required && !f.errorDomId);
+            if (orphans.length === 1) {
+              orphans[0].errorDomId = ixId(formErrEl);
+              orphans[0].errorText = zfText(formErrEl).slice(0, 100);
+              orphans[0].formLevelError = true;
+            }
+          }
           let okEl = null;
           try {
             if (form.id) okEl = document.querySelector('[data-success-for="' + zfEsc(form.id) + '"]');
             if (!okEl) okEl = form.querySelector('[data-form-success],.form-success,.success-message,[role="status"]');
+            if (!okEl) {
+              // 表单后面的邻近兄弟（u3 .success / u6 .form-success）
+              let sib = form.nextElementSibling;
+              for (let i = 0; sib && i < 3; i++, sib = sib.nextElementSibling) {
+                if (sib.matches('[data-form-success],.form-success,.success,.success-message,[id*="success" i],[role="status"]')) { okEl = sib; break; }
+              }
+            }
           } catch (e) {}
           if (okEl && !ixVisible(okEl)) ixShow(okEl);
           const targetIds = [];
-          for (const f of fields) if (f.errorDomId) targetIds.push(f.errorDomId);
+          // 错误提示文案为空（脚本运行时写入）的占位 span 没有尺寸、不会入稿；不要把它放进目标列表，
+          // 否则 applyImportedInteractions 的「目标元件缺失」判断会把整个表单交互丢弃。
+          for (const f of fields) if (f.errorDomId && String(f.errorText || '').trim()) targetIds.push(f.errorDomId);
           let successDomId = null;
           if (okEl) { successDomId = ixId(okEl); targetIds.push(successDomId); }
           for (const b of submits) {
             ixInteractions.push({
               kind: 'form', event: 'click', triggerId: ixId(b), targetIds: targetIds.slice(), successDomId,
               submitDomId: ixId(b), formDomId: form.id ? ixId(form) : null,
+              successInsideForm: !!(okEl && form.contains(okEl)),
               fields: fields.map(f => ({ ...f })), initiallyHidden: targetIds.length > 0,
             });
           }
@@ -5191,8 +5351,13 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     if (!fields.length) return null;
     const errNodes = fields.map(f => (f.errorDomId ? nodeOf(f.errorDomId) : null));
     const successNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
+    const formNode = ix.formDomId ? nodeOf(ix.formDomId) : null;
     const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id, duration: 0 }));
     const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id, duration: 0 }] : [];
+    // 成功块在表单外时才隐藏表单容器（成功块在表单内会被一起藏掉，u1 源页本身也保留表单）；
+    // 没有可编辑表单容器就不猜，改为如实 warning。
+    const canHideForm = !!(successNode && !ix.successInsideForm);
+    const hideForm = canHideForm && formNode ? [{ type: 'hide', target: formNode.id, duration: 0 }] : [];
     const cases = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
@@ -5206,7 +5371,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       if (en) acts.push({ type: 'show', target: en.id, duration: 0 });
       if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
       acts.push(...hideSuccess);
-      if (!en) reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby），未生成 show 动作`);
+      if (!en && f.errorDomId && !String(f.errorText || '').trim()) {
+        reportWarnings.push(`表单控件「${f.label || f.domId}」的错误提示文案由脚本运行时写入（静态采集为空，未入稿），未生成 show 动作，该分支只保留 focus`);
+      } else if (!en) {
+        reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby / 邻近 .field-err/.error），未生成 show 动作`);
+      }
       if (!en && !acts.length) return;
       let cond = when;
       if (!f.required && f.kind !== 'checkbox' && f.kind !== 'radio') cond = astAnd(presentAst(f), when);
@@ -5251,8 +5420,13 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
     }
     // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
-    cases.push({ label: '校验通过：隐藏错误提示并显示成功提示', else: true, actions: [...hideAllErrors, ...(successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [])] });
-    if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for），合法分支只隐藏错误提示`);
+    const successActs = successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [];
+    const okLabel = canHideForm && hideForm.length
+      ? '校验通过：隐藏错误提示、隐藏表单并显示成功提示'
+      : '校验通过：隐藏错误提示并显示成功提示';
+    cases.push({ label: okLabel, else: true, actions: [...hideAllErrors, ...successActs, ...hideForm] });
+    if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for / .form-success / .success / 邻近兄弟），合法分支只隐藏错误提示`);
+    else if (canHideForm && !formNode) reportWarnings.push(`表单「${ix.formDomId || ''}」没有对应的可编辑容器元件，合法分支未生成隐藏表单动作`);
     return cases;
   };
   // ── 表单校验交互处理（kind='form'）──────────────────────────────────────────

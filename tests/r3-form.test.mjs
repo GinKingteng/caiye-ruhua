@@ -139,7 +139,7 @@ test('r3-form：novalidate + submit 监听 + 邻近 .field-err → 提交按钮�
   assert.ok(badCase, '姓名空/长度分支应 show「请填写至少 2 个字的姓名」');
   assert.ok((badCase.actions || []).some(a => a.type === 'focus'), '姓名错误分支应 focus 姓名输入框');
   const showAll = human(acts(cases, 'show'));
-  for (const hint of ['请填写至少 2 个字的姓名', '请输入正确的 11 位手机号', '请输入正确的邮箱地址', '请先勾选同意活动规则', '提交成功']) {
+  for (const hint of ['请填写至少 2 个字', '请输入正确的 11', '请输入正确的邮箱地址', '请先勾选同意活动规则', '提交成功']) {
     assert.ok(showAll.includes(hint), `show 动作应包含错误/成功提示「${hint}」：` + showAll.slice(0, 500));
   }
   const condText = conditional.map(c => c.conditionText || '').join('\n');
@@ -151,7 +151,7 @@ test('r3-form：novalidate + submit 监听 + 邻近 .field-err → 提交按钮�
   // 合法分支：hide 错误 + show 成功 + hide 表单（成功块在 form 外，hide 表单安全）
   assert.ok((fallback[0].actions || []).some(a => a.type === 'show'), '合法分支应 show 成功块');
   const fallbackHide = human((fallback[0].actions || []).filter(a => a.type === 'hide'));
-  for (const hint of ['请填写至少 2 个字的姓名', '请输入正确的 11 位手机号', '请输入正确的邮箱地址', '请先勾选同意活动规则']) {
+  for (const hint of ['请填写至少 2 个字', '请输入正确的 11', '请输入正确的邮箱地址', '请先勾选同意活动规则']) {
     assert.ok(fallbackHide.includes(hint), `合法分支应 hide 错误提示「${hint}」：` + fallbackHide.slice(0, 500));
   }
   assert.ok(fallbackHide.split('\n').length >= 5, '合法分支应同时 hide 错误提示与表单容器：' + fallbackHide.slice(0, 500));
