@@ -243,7 +243,9 @@ async function probeDynamicOverlays() {
       return n;
     };
     const initialHref = String(location.href);
-    const initialTok = tokOf();
+    // let：确认类关闭（u10「确认退出」）会改页面文案（昵称→未登录），基线与 URL 不变的文本变化
+    // 按「副作用」刷新基线，而不是把整次探针当切页丢掉。
+    let initialTok = tokOf();
     const drifted = (tag) => {
       const now = tokOf();
       const added = onlyIn(now, initialTok);
@@ -295,6 +297,10 @@ async function probeDynamicOverlays() {
       if (!el || seen.has(el) || !vis(el)) continue;
       seen.add(el);
       if (el.closest('[class*="toast"],[class*="tooltip"]')) continue;
+      // 单元格整行 tr[onclick] 不给行本身记交互：原生表格/中继器会把行物化成「表格行 N」模板，
+      // 行级 show 绑定时找不到该元件（Expected exactly one widget 表格行 2, found 0，u5 列表页直接 500）。
+      // 行内按钮（td button，如 u4 的「查看」）仍保留为候选。
+      if (el.tagName === 'TR') continue;
       let label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
       // 整块可点的卡片/表格行（u5 article[onclick]）文本远超 48 字：截断而不是丢弃
       if (label.length > 48) label = label.slice(0, 48);
@@ -504,7 +510,14 @@ async function probeDynamicOverlays() {
         closerList = closerList.slice(0, 6);
         maskList = findMasks(opened, ov.masks);
       }
-      for (const c of closerList) {
+      // 确认类关闭（确认/确定/完成/好的/我知道了…）放最后实测：u10「确认退出」会把页面文案改成未登录。
+      // 先测安全关闭与遮罩，二次采集才能拿到正常状态下的浮层内容；只有确实产生文本副作用才标 sideEffect，
+      // 调用方据此跳过二次采集、沿用初始产物（弹窗隐藏内容第二轮已入产物）。
+      const confirmRe = /^(确认|确定|完成|好的|明白了?|了解|我知道了|知道了|ok|done|got it|confirm)/i;
+      const isConfirmLabel = (c) => confirmRe.test(String(c.textContent || '').trim() || String(c.getAttribute('aria-label') || ''));
+      const safeClosers = closerList.filter(c => !isConfirmLabel(c));
+      const confirmClosers = closerList.filter(c => isConfirmLabel(c));
+      for (const c of safeClosers) {
         if (out.dirty) break;
         if (!(await reopen())) break;
         const ok = await clickCloses(c);
@@ -526,6 +539,24 @@ async function probeDynamicOverlays() {
           out.notes.push('mask-no-hide:' + (m.id || clsOf(m).slice(0, 16)));
           if (!hidden()) await dismissEscape();
           if (hidden() && drifted('mask ' + tid)) break;
+        }
+      }
+      for (const c of confirmClosers) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(c);
+        if (ok) {
+          recordHide(c);
+          const nowTok = tokOf();
+          if (String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001')) {
+            initialTok = nowTok;
+            out.sideEffect = true;
+            out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
+          }
+        } else {
+          out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('closer ' + tid)) break;
         }
       }
       // 兜底：以上都没关掉时，按 Esc / 旧 closeContainer 再试；仍失败才标 dirty
@@ -6432,7 +6463,7 @@ export async function importHtmlToRp1Spec(input, {
           if (pr.meta) for (const ix of pr.interactions) ix.meta = pr.meta;
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
-          if (pr.prepared) {
+          if (pr.prepared && !pr.sideEffect) {
             // 探针点击/聚焦后可能残留 activeElement（如 tabindex=0 的 ? 图标带 :focus .tipbox{display:block}），
             // 直接二次采集会把原本隐藏的 tooltip 文本并进图标。采集前主动失焦。
             await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
@@ -6441,6 +6472,10 @@ export async function importHtmlToRp1Spec(input, {
               rich.interactions = [...(rich.interactions || []), ...pr.interactions];
               extracted = rich;
             } else if (process.env.ZEE_DEBUG) console.error('[dbg] rich extract empty');
+          } else if (pr.sideEffect) {
+            // 确认类关闭带页面副作用（u10 确认退出：昵称变「未登录」）：不二次采集，避免把副作用状态采进产物；
+            // 把探针交互并入初始产物（弹窗隐藏内容已在第二轮入稿，节点/目标可解析）。
+            extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
           }
         }
       } catch (e) {
