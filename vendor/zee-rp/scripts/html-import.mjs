@@ -3703,6 +3703,12 @@ async function extractInBrowserDom() {
           const normSpanWs = s => preserveWs ? String(s).replace(/\r\n?/g, '\n') : String(s).replace(/\s+/g, ' ');
           const rawSpans = [...el.childNodes].map(child => {
             if (child.nodeType === Node.ELEMENT_NODE) {
+              // 显式 <br> 必须在富文本 runs 里留下换行：多 run 段落交给 layout 的
+              // _wrap_spans_paragraphs 按 span 文本里的 "\n" 分段（只放在 node.text 里的换行
+              // 在存在 spans 时被忽略，u2/u6 的 h1 会挤成一行、两端被裁）。
+              if ((child.tagName || '').toUpperCase() === 'BR') {
+                return { text: '\n', fontSize, fontWeight, color: color || '#000000', ...spanStyleAttrs(cs) };
+              }
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
               const _vtxt = applyTextTransform(normSpanWs(visibleText(child)), ccs.textTransform);
@@ -3716,6 +3722,13 @@ async function extractInBrowserDom() {
           const spans = [];
           let pendingSpace = '';
           for (const span of rawSpans) {
+            // <br> 的换行：挂到前一个 run 的文本尾部（首行即 <br> 时保留一个独立换行 run）
+            if (span.text === '\n') {
+              if (spans.length) spans[spans.length - 1] = { ...spans[spans.length - 1], text: spans[spans.length - 1].text + '\n' };
+              else spans.push(span);
+              pendingSpace = '';
+              continue;
+            }
             if (preserveWs) { spans.push(span); continue; }
             if (!span.text.trim()) {
               if (spans.length) pendingSpace = ' ';

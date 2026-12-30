@@ -162,6 +162,7 @@ test('渐变文字：不再发射为渐变填充矩形，文字取渐变首色�
   const h1 = texts.find(it => textOf(it).includes('隐藏费用'));
   assert.ok(h1, '找不到含「隐藏费用」的文本元件');
   assert.ok(textOf(h1).includes('随团队成长的价格'), '标题被拆成两件（渐变字未与同段文字合并）：' + JSON.stringify(textOf(h1)));
+  assert.ok((h1.text.paragraphs || []).length >= 2, '显式 <br> 的换行丢了，标题被挤成一行：' + JSON.stringify(textOf(h1)));
   const emRun = runsOf(h1).find(r => (r.text || '').includes('隐藏费用'));
   assert.ok(emRun, '「隐藏费用」不在多 run 文本里');
   assert.ok(nearColor(colorOfRun(emRun), '#2F5BEA'), '「隐藏费用」run 颜色不是渐变首色 #2F5BEA：' + JSON.stringify(colorOfRun(emRun)));
