@@ -1,0 +1,18 @@
+{
+  "fixture": "hover-ix.html",
+  "note": "按操作还原 · 交互版夹具：CSS :hover 下拉菜单（订单管理 → 订单列表 / 售后工单）。源意图见 HTML 内 expect-source-intent 注释。",
+  "intent": [
+    { "trigger": "#nav-order", "event": "hover", "target": "#sub-order", "effect": "mouseover 显示下拉菜单，mouseout 隐藏" }
+  ],
+  "sceneOptions": { "ix": true },
+  "expect": {
+    "selectedKinds": ["hover"],
+    "pages": 2,
+    "ixEvents": ["OnMouseOver", "OnMouseOut"],
+    "actions": [
+      { "event": "OnMouseOver", "type": "show", "target": "#sub-order" },
+      { "event": "OnMouseOut", "type": "hide", "target": "#sub-order" }
+    ],
+    "defaultOff": { "forbiddenEvents": ["OnMouseOver", "OnMouseOut", "OnFocus", "OnLostFocus", "OnTextChange"] }
+  }
+}

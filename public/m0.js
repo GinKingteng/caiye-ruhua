@@ -1977,7 +1977,11 @@ function renderShots() {
       const warnN = Number(ix.warningsCount || (Array.isArray(ix.warnings) ? ix.warnings.length : 0)) || 0;
       const ixTxt = L(' · 交互 ' + (Number(ix.actions) || 0) + ' 个动作 / ' + (Number(ix.interactiveWidgets) || 0) + ' 个交互元件' + (warnN ? ' · ' + warnN + ' 条交互告警' : ''),
         ' · ' + (Number(ix.actions) || 0) + ' interaction actions / ' + (Number(ix.interactiveWidgets) || 0) + ' interactive widgets' + (warnN ? ' · ' + warnN + ' interaction warnings' : ''));
-      h = (h || '') + ixTxt;
+      // M1 交互版：结果页头部直接标出「交互版」，并把交互版的降级提示（未写成原生交互的状态）直接显示出来，不只藏在 tooltip 里。
+      const ixOn = (swA && swA.options && swA.options.ix === true) || !!(ix.ix && ix.ix.enabled);
+      const ixNotes = (warnN && Array.isArray(ix.warnings)) ? ix.warnings.filter((w) => /^交互版[:：]/.test(String(w))) : [];
+      const noteTxt = ixNotes.length ? L(' · 提示：' + ixNotes.slice(0, 2).join('；') + (ixNotes.length > 2 ? '…' : ''), ' · Notes: ' + ixNotes.slice(0, 2).join('; ') + (ixNotes.length > 2 ? '…' : '')) : '';
+      h = (h || '') + ixTxt + (ixOn ? L(' · 交互版', ' · Interactive') : '') + noteTxt;
       if (warnN && Array.isArray(ix.warnings) && ix.warnings.length) hintEl.title = ix.warnings.join('\n');
     }
     hintEl.textContent = h;

@@ -1,0 +1,19 @@
+{
+  "fixture": "focus-ix.html",
+  "note": "按操作还原 · 交互版夹具：聚焦搜索框出现建议框（+ 边框高亮），失焦隐藏。源意图见 HTML 内 expect-source-intent 注释。",
+  "intent": [
+    { "trigger": "#search", "event": "focus", "target": "#suggest", "effect": "focus 显示建议框，blur 隐藏" },
+    { "trigger": "#search", "event": "focus", "effect": "边框高亮/阴影只在聚焦画面页固化，原生交互只覆盖可显隐的目标" }
+  ],
+  "sceneOptions": { "ix": true },
+  "expect": {
+    "selectedKinds": ["input/focus"],
+    "pages": 2,
+    "ixEvents": ["OnFocus", "OnLostFocus"],
+    "actions": [
+      { "event": "OnFocus", "type": "show", "target": "#suggest" },
+      { "event": "OnLostFocus", "type": "hide", "target": "#suggest" }
+    ],
+    "defaultOff": { "forbiddenEvents": ["OnMouseOver", "OnMouseOut", "OnFocus", "OnLostFocus", "OnTextChange"] }
+  }
+}

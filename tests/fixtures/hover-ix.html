@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>悬停下拉（交互版）</title>
+<style>
+body{margin:0;padding:24px;font:14px "PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa;color:#1f2937}
+.nav{display:flex;gap:12px;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:12px 16px;width:420px}
+.menu-item{position:relative;padding:10px 12px;cursor:pointer;border-radius:8px;color:#374151}
+.menu-item:hover{color:#1a56db}
+.submenu{display:none;position:absolute;left:0;top:44px;min-width:170px;margin:0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 10px 24px rgba(0,0,0,.14);z-index:5}
+.menu-item:hover .submenu{display:block}
+.submenu li{padding:8px 10px;color:#374151}
+</style></head>
+<body>
+<!-- expect-source-intent: 悬停 #nav-order（订单管理）→ 显示 #sub-order（订单列表 / 售后工单）；移出后隐藏。交互版应写成 mouseover 显示 + mouseout 隐藏。 -->
+<div class="nav" id="nav">
+  <div class="menu-item" id="nav-order">订单管理
+    <ul class="submenu" id="sub-order"><li>订单列表</li><li>售后工单</li></ul>
+  </div>
+</div>
+</body></html>

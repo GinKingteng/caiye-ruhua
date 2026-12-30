@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { launchChrome } from './vendor/zee-rp/studio/cdp.mjs';
+import { applySceneInteractions, sceneIxEnabled } from './lib/scene-ix.mjs';
 import { importHtmlToRp1Spec } from './vendor/zee-rp/scripts/html-import.mjs';
 import { buildSnapshotGroups } from './lib/snapshot-groups.mjs';
 
@@ -1303,7 +1304,7 @@ export function summarizeRp1Interactions(rp1Text) {
  * 组装 interactionSummary：rp1 文本统计 + 合并校验 warning +（可选）导入报告。
  * 稳定字段：schemaVersion, pages, actions, interactiveWidgets, states, warnings, warningsCount。
  */
-export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null } = {}) {
+export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null, ix = null } = {}) {
   const stats = summarizeRp1Interactions(rp1Text);
   const warnings = (mergeWarnings || []).map((w) => (typeof w === 'string' ? w : ((w && w.message) || String(w)))).filter(Boolean);
   const out = {
@@ -1353,6 +1354,8 @@ export function buildInteractionSummary({ rp1Text = '', importSummaries = [], me
   }
   if (layout) out.layout = layout;
   if (capture) { out.statesCaptured = Number(capture.captured) || 0; out.statesFailed = Number(capture.failed) || 0; }
+  // M1 交互版报告：开启时带 {enabled, applied, skipped, interactions[]}；默认关不写（旧产物摘要不变）。
+  if (ix && typeof ix === 'object') out.ix = ix;
   return out;
 }
 
@@ -2192,7 +2195,7 @@ export function mountScene(ctx) {
     const src = join(dir, 'source.html');
     const url = pathToFileURL(src).href;
     const states = [{ key: '__base__', label: '初始页面', steps: [] }];
-    for (const c of selectedCands) states.push({ key: c.id, label: c.label, steps: c.steps || [] });
+    for (const c of selectedCands) states.push({ key: c.id, label: c.label, steps: c.steps || [], kind: c.kind || '', trigger: c.trigger || '', exampleText: c.exampleText || '' });
     // 所有可见标记：顶层控件在所有状态可点；二级控件只在所属前缀状态下出现
     // 悬停/输入候选的触发元素不是点击跳转入口，不标成导航链接
     const marks = [];
@@ -2236,6 +2239,18 @@ export function mountScene(ctx) {
           await sleep(useNewSteps ? 160 : 260);
           // 点击类保持原有滚动预热；悬停/输入状态回放后不再滚动（避免浮层/提示被滚走）
           if (!useNewSteps) { await warmupPage(page); await sleep(100); }
+          // M1：交互版要把事件绑定到 rp1 里的元件（#id 来自 DOM id）；选择器是 nth-of-type 路径，
+          // 所以在回放后的页面里查一次触发元素，带上它的稳定 id（没有 id 的场景后面会降级 + warning）。
+          let triggerId = '';
+          {
+            const stepsArr = Array.isArray(states[i].steps) ? states[i].steps : [];
+            const lastStep = stepsArr[stepsArr.length - 1] || {};
+            if (lastStep.action && lastStep.action !== 'click' && lastStep.selector) {
+              try {
+                triggerId = await page.evaluate(`(() => { try { const el = document.querySelector(${JSON.stringify(lastStep.selector)}); return el && el.id ? String(el.id) : ''; } catch (e) { return ''; } })()`);
+              } catch (e) { triggerId = ''; }
+            }
+          }
           const curSteps = states[i].steps.map(x => x.label);
           const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps, freezeValues, dropHoverRules })})`);
           const snapPath = join(dir, `snap-${states[i].key}.html`);
@@ -2257,7 +2272,7 @@ export function mountScene(ctx) {
           let rp1 = String(imp && imp.rp1Text || '');
           if (!rp1.includes('page #page_')) throw new Error(`「${states[i].label}」没有生成页面`);
           if (typeof sanitizeRp1 === 'function') { try { const s = sanitizeRp1(rp1); if (s && s.text) rp1 = s.text; } catch {} }
-          out.push({ key: states[i].key, label: states[i].label, steps: states[i].steps, rp1Text: rp1, summary: (imp && imp.summary) || null });
+          out.push({ key: states[i].key, label: states[i].label, steps: states[i].steps, rp1Text: rp1, summary: (imp && imp.summary) || null, kind: states[i].kind || '', trigger: states[i].trigger || '', exampleText: states[i].exampleText || '', triggerId });
           detail(`已采集 ${i + 1}/${states.length}：${states[i].label}`);
         } catch (e) {
           if (e && (e.canceled || e.code === 'E_CANCELED')) throw e;
@@ -2298,6 +2313,16 @@ export function mountScene(ctx) {
       throwIfCanceled(jobId);
       const baseState = captured[0];
       const selectedStates = captured.slice(1);
+      // M1 交互版（默认关）：已采集的 hover/focus/input 状态写成初始页的原生交互；无把握的保留画面页并 warning。
+      const ixOn = sceneIxEnabled(body);
+      const ixWarnings = [];
+      let ixReport = null;
+      if (ixOn) {
+        const ixRes = applySceneInteractions({ baseRp1Text: baseState.rp1Text, states: selectedStates });
+        if (ixRes.text !== baseState.rp1Text) baseState.rp1Text = ixRes.text;
+        ixWarnings.push(...ixRes.warnings);
+        ixReport = { enabled: true, applied: ixRes.applied, skipped: ixRes.warnings.length, interactions: ixRes.interactions };
+      }
       const cfg = loadConfig();
       const outputs = [];
       j.outputs = outputs;
@@ -2315,7 +2340,7 @@ export function mountScene(ctx) {
         try {
           merged = mergePagesRp1(plan.states, plan.title, { stripNavAll: plan.kind === 'whole', warnings: mergeWarnings });
         } catch (e) { throw new Error(`整理「${plan.title}」失败：${e.message}`); }
-        const interactionSummary = buildInteractionSummary({ rp1Text: merged, mergeWarnings, layout: 'collection' });
+        const interactionSummary = buildInteractionSummary({ rp1Text: merged, mergeWarnings: [...mergeWarnings, ...ixWarnings], layout: 'collection', ix: ixReport });
         const specPath = join(dir, `spec-${pi + 1}.rp1`);
         writeFileSync(specPath, merged, 'utf8');
         stageOf(jobId, 'compile');
@@ -2341,7 +2366,7 @@ export function mountScene(ctx) {
           rpVersionUsed: built.rpVersionUsed || 11,
           rpWarning: built.rpWarning || '',
           interactionSummary,
-          warnings: mergeWarnings.map((w) => w.message || String(w)),
+          warnings: [...mergeWarnings.map((w) => w.message || String(w)), ...ixWarnings],
           jobOutId: outId,
         });
         doneN++;
@@ -2806,12 +2831,23 @@ export function mountScene(ctx) {
       throw Object.assign(new Error(msg), { code: 'E_SNAPSHOT_CAPTURE_FAILED' });
     }
     const mergeWarnings = [];
+    // M1 交互版（默认关）：已采集的 hover/focus/input 状态写成初始页的原生交互；无把握的保留画面页并 warning。
+    const ixOn = sceneIxEnabled(artifact.options) || !!(artifact.snapshot && artifact.snapshot.ix === true);
+    const ixWarnings = [];
+    let ixReport = null;
+    if (ixOn) {
+      const ixRes = applySceneInteractions({ baseRp1Text: baseState.rp1Text, states: selectedStates });
+      if (ixRes.text !== baseState.rp1Text) baseState.rp1Text = ixRes.text;
+      ixWarnings.push(...ixRes.warnings);
+      ixReport = { enabled: true, applied: ixRes.applied, skipped: ixRes.warnings.length, interactions: ixRes.interactions };
+    }
     const merged = flatLayout
       ? mergeFlatPagesRp1([baseState, ...selectedStates], `平铺-${baseName}`, { warnings: mergeWarnings })
       : mergePagesRp1([baseState, ...selectedStates], `合集-${baseName}`, { stripNavAll: false, warnings: mergeWarnings });
     const interactionSummary = buildInteractionSummary({
-      rp1Text: merged, mergeWarnings, layout: flatLayout ? 'flat' : 'collection',
+      rp1Text: merged, mergeWarnings: [...mergeWarnings, ...ixWarnings], layout: flatLayout ? 'flat' : 'collection',
       capture: { captured: captured.length, failed: failures.length },
+      ix: ixReport,
     });
     const specPath = join(meta.dir, `task-${safeId(artifact.id)}.rp1`);
     writeFileSync(specPath, merged, 'utf8');
@@ -2853,7 +2889,7 @@ export function mountScene(ctx) {
       rpWarning: built.rpWarning || '',
       elapsedMs: Date.now() - t0,
       interactionSummary,
-      warnings: [...mergeWarnings.map((w) => w.message || String(w)), ...failedStates.map((f) => '「' + f.label + '」未能采集：' + f.error)],
+      warnings: [...mergeWarnings.map((w) => w.message || String(w)), ...ixWarnings, ...failedStates.map((f) => '「' + f.label + '」未能采集：' + f.error)],
       artifactPatch: {
         interactionSummary,
         snapshot: {
