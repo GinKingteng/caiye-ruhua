@@ -143,3 +143,43 @@ test('官方预览默认视口为 1440×900，且 M7b 显式传 1440 不被改�
   assert.match(m7b, /M7B_VIEWPORT\s*=\s*\{\s*width:\s*1440,\s*height:\s*900/, 'M7b 视口常量应保持 1440×900');
   assert.match(m7b, /'--viewport',\s*`\$\{M7B_VIEWPORT\.width\}x\$\{M7B_VIEWPORT\.height\}`/, 'M7b 应显式传 --viewport 1440x900');
 });
+
+// 可选：真实用户页回归（CI 无证据目录时 skip；本地设 CAIYE_EVIDENCE_DIR=.../2026-12-30-caiye-core 即可跑）
+const EVIDENCE_DIR = process.env.CAIYE_EVIDENCE_DIR || '';
+const realPage = (u) => path.join(EVIDENCE_DIR, 'user-trials', u, 'page.html');
+const HAS_REAL = !!EVIDENCE_DIR && ['u3', 'u5', 'u10'].every((u) => fs.existsSync(realPage(u)));
+
+async function postReal(u) {
+  const html = fs.readFileSync(realPage(u), 'utf8');
+  const jobId = 'r2real' + Math.random().toString(36).slice(2, 8);
+  const resp = await fetch(BASE + '/api/import-html', {
+    method: 'POST', headers: H,
+    body: JSON.stringify({ html, name: u + '-page.html', rpVersion: '11', jobId }),
+    signal: AbortSignal.timeout(300000),
+  });
+  const t = await resp.text();
+  let data; try { data = JSON.parse(t); } catch { data = { raw: t.slice(0, 300) }; }
+  return { status: resp.status, data };
+}
+
+test('真实用户页（可选）：u3/u5 交互丢失进 warnings，u10 按移动 430 出稿', { skip: !HAS_REAL, timeout: 900000 }, async () => {
+  for (const u of ['u3', 'u5']) {
+    const r = await postReal(u);
+    const d = r.data || {};
+    assert.equal(r.status, 200, u + ' ' + JSON.stringify(d).slice(0, 300));
+    assert.equal(d.ok, true, u + ' ' + JSON.stringify(d).slice(0, 300));
+    const sum = d.interactionSummary || {};
+    assert.ok(Number(sum.detected) > 0 && Number(sum.dropped) > 0, u + ' 应有丢弃交互：' + JSON.stringify(sum).slice(0, 300));
+    const w = droppedWarning(d.warnings);
+    assert.ok(w, u + ' warnings 应含交互还原提示：' + JSON.stringify(d.warnings));
+    assert.match(w, new RegExp(`检测到\\s*${sum.detected}\\s*个交互`), u);
+    assert.match(w, new RegExp(`${sum.dropped}\\s*个未转换`), u);
+  }
+  const r10 = await postReal('u10');
+  const d10 = r10.data || {};
+  assert.equal(r10.status, 200, 'u10 ' + JSON.stringify(d10).slice(0, 300));
+  assert.equal(d10.ok, true, 'u10 ' + JSON.stringify(d10).slice(0, 300));
+  assert.ok(d10.source && Number(d10.source.w) <= 480, 'u10 source.w 应 ≤480，实际 ' + JSON.stringify(d10.source));
+  assert.equal(Number(d10.source.w), 430, 'u10 应取 max-width 430');
+  assert.ok((d10.warnings || []).some((w) => /按移动端视口\s*430×812\s*出稿/.test(w)), 'u10 应有移动端出稿提示：' + JSON.stringify(d10.warnings));
+});
