@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>任务列表 · 行交互 / 展开 / 排序筛选分页</title>
+<style>
+  body { font: 14px "PingFang SC", "Microsoft YaHei", sans-serif; background: #f7f8fa; margin: 0; padding: 32px; color: #1f2a37; }
+  .card { background: #fff; border-radius: 12px; padding: 24px; width: 920px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .sub { color: #6b7280; font-size: 13px; margin-bottom: 14px; }
+  .filter-chips { display: flex; gap: 8px; margin-bottom: 12px; }
+  .chip { border: 1px solid #cbd5e1; background: #fff; border-radius: 999px; padding: 5px 14px; font-size: 12px; color: #334155; }
+  .chip.active { background: #e8f0fe; border-color: #93c5fd; color: #1d4ed8; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: #6b7280; padding: 8px 10px; background: #f9fafb; }
+  th button { border: 0; background: transparent; font: inherit; color: inherit; padding: 0; cursor: pointer; }
+  td { padding: 10px; border-top: 1px solid #eef0f3; font-size: 13px; }
+  .detail-row td { background: #f8fafc; color: #475569; font-size: 12px; padding: 10px 14px; }
+  .row-btn { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 10px; font-size: 12px; color: #334155; margin-right: 6px; }
+  .row-link { color: #2563eb; text-decoration: none; margin-right: 8px; }
+  .pagination { display: flex; gap: 6px; justify-content: flex-end; margin-top: 14px; }
+  .pagination button { border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; color: #334155; }
+  .pagination button.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+</style>
+</head>
+<body>
+  <div class="card" data-repeater="tasks">
+    <h1>任务列表</h1>
+    <div class="sub">行内按钮/链接、展开行、可排序表头、筛选 chips、分页器</div>
+    <div class="filter-chips" id="status-chips">
+      <button type="button" class="chip active" data-filter-column="状态" data-filter-value="">全部</button>
+      <button type="button" class="chip" data-filter-column="状态" data-filter-value="进行中">进行中</button>
+      <button type="button" class="chip" data-filter-column="状态" data-filter-value="已完成">已完成</button>
+    </div>
+    <table id="task-table" data-page-size="3">
+      <thead>
+        <tr>
+          <th><button type="button" class="sort-btn" data-sort="asc" data-sort-column="编号">编号</button></th>
+          <th><button type="button" class="sort-btn" data-sort="asc" data-sort-column="名称">名称</button></th>
+          <th>状态</th><th>负责人</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>T-001</td><td>巡检一号线</td><td>进行中</td><td>张伟</td>
+          <td>
+            <button type="button" class="row-btn" data-href="https://example.com/tasks/T-001">详情</button>
+            <a class="row-link" href="https://example.com/tasks/T-001/log">日志</a>
+            <button type="button" class="row-btn expand-btn" data-expand>展开</button>
+            <button type="button" class="row-btn" onclick="doExport('T-001')">导出</button>
+          </td>
+        </tr>
+        <tr class="detail-row" style="display:none"><td>明细：T-001 因等待物料到货延期一天。</td><td></td><td></td><td></td><td></td></tr>
+        <tr>
+          <td>T-002</td><td>更换二号变压器</td><td>已完成</td><td>李静</td>
+          <td>
+            <button type="button" class="row-btn" data-href="https://example.com/tasks/T-002">详情</button>
+            <a class="row-link" href="https://example.com/tasks/T-002/log">日志</a>
+            <button type="button" class="row-btn expand-btn" data-expand>展开</button>
+            <button type="button" class="row-btn" onclick="doExport('T-002')">导出</button>
+          </td>
+        </tr>
+        <tr class="detail-row" style="display:none"><td>明细：T-002 已完成验收并归档。</td><td></td><td></td><td></td><td></td></tr>
+        <tr>
+          <td>T-003</td><td>检修三号线</td><td>进行中</td><td>王强</td>
+          <td>
+            <button type="button" class="row-btn" data-href="https://example.com/tasks/T-003">详情</button>
+            <a class="row-link" href="https://example.com/tasks/T-003/log">日志</a>
+            <button type="button" class="row-btn expand-btn" data-expand>展开</button>
+            <button type="button" class="row-btn" onclick="doExport('T-003')">导出</button>
+          </td>
+        </tr>
+        <tr class="detail-row" style="display:none"><td>明细：T-003 正在协调停电窗口。</td><td></td><td></td><td></td><td></td></tr>
+        <tr>
+          <td>T-004</td><td>更新四号线台账</td><td>已完成</td><td>赵敏</td>
+          <td>
+            <button type="button" class="row-btn" data-href="https://example.com/tasks/T-004">详情</button>
+            <a class="row-link" href="https://example.com/tasks/T-004/log">日志</a>
+            <button type="button" class="row-btn expand-btn" data-expand>展开</button>
+            <button type="button" class="row-btn" onclick="doExport('T-004')">导出</button>
+          </td>
+        </tr>
+        <tr class="detail-row" style="display:none"><td>明细：T-004 台账已同步。</td><td></td><td></td><td></td><td></td></tr>
+        <tr>
+          <td>T-005</td><td>复核五号线图纸</td><td>进行中</td><td>周涛</td>
+          <td>
+            <button type="button" class="row-btn" data-href="https://example.com/tasks/T-005">详情</button>
+            <a class="row-link" href="https://example.com/tasks/T-005/log">日志</a>
+            <button type="button" class="row-btn expand-btn" data-expand>展开</button>
+            <button type="button" class="row-btn" onclick="doExport('T-005')">导出</button>
+          </td>
+        </tr>
+        <tr class="detail-row" style="display:none"><td>明细：T-005 待图纸会审后确认。</td><td></td><td></td><td></td><td></td></tr>
+      </tbody>
+    </table>
+    <nav class="pagination" id="task-pagination" data-pagination>
+      <button type="button" data-page="prev">上一页</button>
+      <button type="button" data-page="1" class="active">1</button>
+      <button type="button" data-page="2">2</button>
+      <button type="button" data-page="next">下一页</button>
+    </nav>
+  </div>
+</body>
+</html>
