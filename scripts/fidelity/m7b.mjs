@@ -1,13 +1,13 @@
-// M7b：Axure 官方渲染（.rp → Axure 官方 HTML → Chrome 1280×900 首屏）与源页首屏的像素差异。
+// M7b：Axure 官方渲染（.rp → Axure 官方 HTML → Chrome 1440×900 首屏）与源页首屏的像素差异。
 //
 // 与 M7a（源页截图 vs 引擎 Pillow 离线代理 01-preview.png）分开记录：
 //   M7a 只是代理值；M7b 才是「Axure 打开 .rp 后真实渲染」的判据。
 //   not-run / failed 绝不算 pass；未带 --m7b 时 audit-metrics 不调用本模块，旧门禁行为不变。
 //
 // 口径（与 scripts/fidelity/img.py compare 同口径）：
-//   · 源页：capture-ref.mjs 在 1280×900、dpr 1 下截首屏 ref.png（真实 Chrome）；
+//   · 源页：capture-ref.mjs 在 1440×900、dpr 1 下截首屏 ref.png（真实 Chrome）；
 //   · 产物：axure-official-preview.mjs 用 Axure 官方程序集无头导出官方 HTML，
-//     再用同一 Chrome（CDP）在 1280×900 下截「首屏页」的 -first.png；
+//     再用同一 Chrome（CDP）在 1440×900 下截「首屏页」的 -first.png；
 //   · 差异：逐像素 RGB 通道均值差 /255×100%，3×3 分块，整体 = 9 块均值再平均；mean 越低越好。
 //   · 「首屏页」= sitemap 根顺序的第一页。注意 axure-official-preview.mjs 的 listPages()
 //     用 stack.pop() 遍历 rootNodes，report.pages 的顺序是反转的（首屏页在最后），
@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureDir, runImg } from './lib.mjs';
 
 export const M7B_DIR = dirname(fileURLToPath(import.meta.url));
-export const M7B_VIEWPORT = { width: 1280, height: 900, dpr: 1 };
+export const M7B_VIEWPORT = { width: 1440, height: 900, dpr: 1 };
 export const M7B_GRID = 3;
 export const M7B_DEFAULT_THRESHOLD_PCT = 3;   // 首屏 3×3 均值差绝对阈值（%）——与 M7a 的 3% 初值同口径，实测值见报告
 export const M7B_PREV_TOL_PCT = 0.5;          // 与上一份 baseline 比允许的退化（pp），写进 gates.mjs
@@ -185,7 +185,7 @@ export async function measureM7b({ rpPath, srcHtml, workRoot, label }) {
     return failed('preview', 'E_NO_FIRST', '官方渲染报告里没有首屏页的 first 截图', { previewOut });
   }
 
-  // 3) 源页首屏截图 + 元素数据（与官方预览同视口 1280×900 dpr1）
+  // 3) 源页首屏截图 + 元素数据（与官方预览同视口 1440×900 dpr1）
   if (!srcHtml || !existsSync(srcHtml)) {
     return failed('source', 'E_NO_SOURCE', '找不到对应源页 import-*.html，M7b 无法对比', { previewOut });
   }
@@ -297,7 +297,7 @@ export function evaluateM7bGate(results, thresholdPct = m7bThresholdPct()) {
     : (notRun.length || unknown.length || samples.length === 0) ? 'UNVERIFIED' : 'PASS';
   return {
     generatedAt: new Date().toISOString(),
-    metric: 'M7b Axure 官方渲染首屏视觉差异（.rp → Axure 官方 HTML → Chrome 1280×900 vs 源页首屏；3×3 块均值，mean %，越低越好）',
+    metric: 'M7b Axure 官方渲染首屏视觉差异（.rp → Axure 官方 HTML → Chrome 1440×900 vs 源页首屏；3×3 块均值，mean %，越低越好）',
     thresholdPct,
     conclusion,
     ok: conclusion === 'PASS',

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 //     calibrated:false 的项在正式启用前必须复核，必要时调宽/收紧。
 //   · 指标缺失 / null / unknown / not-run 一律记「未验证（unverified）」，不算 PASS，整体也不得判通过。
 //   · M7a 是 Chrome 源页 vs 引擎 Pillow 离线预览（01-preview.png）的差异，不是 Axure 渲染真值。
-//   · M7b 是 Chrome 源页 vs Axure 官方 HTML 渲染（axure-official-preview.mjs 导出 + Chrome 1280×900 首屏）的差异，
+//   · M7b 是 Chrome 源页 vs Axure 官方 HTML 渲染（axure-official-preview.mjs 导出 + Chrome 1440×900 首屏）的差异，
 //     才是真实渲染判据。带 m7b:true 的指标行只在「任一侧存在 m7b 记录」时出现：旧 baseline（无 m7b）继续走旧的 51 项门禁，
 //     不被 M7b 拖成未验证；一旦任一侧带 m7b，缺测 / not-run / failed（mean=null）一律未验证，不算 pass。
 // ───────────────────────────────────────────────────────────────
@@ -29,7 +29,7 @@ export const GATES = {
     avgTextCoverage: { dir: 'higher', tol: 0.005, unit: 'ratio', label: 'M4 文字还原率均值（−0.5pp 容差）', calibrated: false },
     avgVisualDiff: { dir: 'lower', tol: 0.5, unit: 'percent', label: 'M7a 离线代理视觉差异均值（+0.5pp 容差）', calibrated: false, note: 'Pillow 代理预览，不是 Axure 渲染真值' },
     visualCount: { dir: 'higher', tol: 0, unit: 'count', label: '算出 M7a 的样本数（少 1 个即退化）', calibrated: true },
-    avgM7bMean: { dir: 'lower', tol: 0.5, unit: 'percent', label: 'M7b Axure 官方渲染首屏视觉差异均值（+0.5pp 容差）', calibrated: false, m7b: true, note: 'Axure 官方 HTML → Chrome 1280×900 首屏 vs 源页首屏；与 M7a 是两把尺，不可混比' },
+    avgM7bMean: { dir: 'lower', tol: 0.5, unit: 'percent', label: 'M7b Axure 官方渲染首屏视觉差异均值（+0.5pp 容差）', calibrated: false, m7b: true, note: 'Axure 官方 HTML → Chrome 1440×900 首屏 vs 源页首屏；与 M7a 是两把尺，不可混比' },
     totalLinks: { dir: 'higher', tol: 0, unit: 'count', label: 'M6 跳转/交互动作总数（不得减少）', calibrated: false },
     totalPages: { dir: 'higher', tol: 0, unit: 'count', label: '产物页数总数（M5，不得减少）', calibrated: true },
     maxElapsedMs: { dir: 'lower', tol: 15000, unit: 'ms', label: '最慢样本耗时（+15s 容差；负载抖动大，未校准）', calibrated: false },

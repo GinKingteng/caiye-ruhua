@@ -50,7 +50,7 @@ node scripts/fidelity/axure-official-preview.mjs \
      （**不打开 Axure GUI、不弹浏览器**）→ 校验 `start.html` 与 `data/document.js` 存在。
   4. 起本地静态 HTTP 服务（仅 127.0.0.1 随机端口），`launchChrome({headless:true,width,height,dpr})`，
      每页等 `$axure.internal(...).pageData.page && globalVariableProvider` 就绪 + `document.fonts.ready` + 300ms，
-     截 **首屏**（视口 `1280×900`，dpr 1）与 **整页**（宽 = `max(视口宽, 页面 scrollWidth)`，高 = 页面内容高；
+     截 **首屏**（视口 `1440×900`，dpr 1）与 **整页**（宽 = `max(视口宽, 页面 scrollWidth)`，高 = 页面内容高；
      高 > 16000 时分片成 `-full-0.png`、`-full-1.png` …，report 标 `full.segmented:true`）。
 - 产物（`--out` 下）：
   - `report.json`（与 stdout 同一份；含 `status`、`exitCode`、`rp{bytes,sha256,magic}`、`version`、
@@ -100,7 +100,7 @@ node scripts/fidelity/axure-official-preview.mjs \
 - Axure RP 9：`/Applications/Axure RP 9.app` **不存在**，也没有 mono → **usable=false**
   （导出阶段实测报 `E_ASSEMBLY_INSTALL: Axure RP9 assembly or executable missing: /Applications/Axure RP 9.app/Contents/Resources/Client.Mac.exe`）
 - **实测通过（RP11）**：`baseline-full.html` → `rpVersionUsed: 11`（258KB 级 `.rp`）→ 官方导出 **约 4.4s**，得到 5 页官方 HTML；
-  Chrome 1280×900 首屏 + 整页截图 5/5 成功（整页 1440×{900, 1304, 2465, 906, 900}）。
+  Chrome 1440×900 首屏 + 整页截图 5/5 成功（整页 1440×{900, 1304, 2465, 906, 900}）。
 - **实测 not-run（RP9）**：同一 fixture 选 9 生成的 `.rp` → 脚本输出 `status:"not-run"`、退出码 **2**（缺 Axure RP 9.app / mono / 字体）。
 - 官方渲染里能看到源页和 Pillow 预览看不到的缺陷（例如中继器模板残留 `{{Item.订单号}}` 占位文本），说明 M7b 尺子有效。
 
