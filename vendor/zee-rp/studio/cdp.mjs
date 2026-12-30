@@ -258,6 +258,9 @@ export async function launchChrome({ headless = true, width = 1440, height = 900
     `--window-size=${width},${height}`,
     `--force-device-scale-factor=${dpr}`,
     ...(headless ? ['--headless=new', '--hide-scrollbars'] : []),
+    // 受限沙箱（无审批的自动化/agent 环境）里 Chrome 自带沙箱初始化失败会让渲染进程崩溃：
+    // 只在显式开关下关掉，桌面外壳/正常本机行为不变。
+    ...(process.env.ZEE_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     'about:blank',
   ];
 
