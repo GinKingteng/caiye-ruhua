@@ -44,9 +44,21 @@ def is_inline_expr_text(value):
 
 
 def unescape_literal_text(value):
-    if isinstance(value, str) and value.startswith("\\="):
-        return "=" + value[2:]
+    if isinstance(value, str):
+        if value.startswith("\\="):
+            value = "=" + value[2:]
+        # 字面量里的 ${ 在 rp1 源里写成 \${，读回时还原（不进入模板表达式解析）。
+        if "\\${" in value:
+            value = value.replace("\\${", "${")
     return value
+
+
+_TEMPLATE_EXPR_RE = re.compile(r"(?<!\\)\$\{")
+
+
+def has_template_expression(value):
+    """是否存在未转义的 ${...} 模板表达式（\\${ 是字面量）。"""
+    return isinstance(value, str) and bool(_TEMPLATE_EXPR_RE.search(value))
 
 
 def _js_round(value):
@@ -1151,6 +1163,11 @@ def parse_template_string(text, path):
     i, n = 0, len(text)
     buf = []
     while i < n:
+        # 转义的字面量序列：\${ -> 字面 ${（不当作模板开标记）
+        if text[i] == "\\" and text.startswith("${", i + 1):
+            buf.append("${")
+            i += 3
+            continue
         if text[i] == "$" and i + 1 < n and text[i + 1] == "{":
             if buf:
                 pieces.append(sanitize_dingbats("".join(buf)))

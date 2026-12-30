@@ -1342,8 +1342,13 @@ def _rounded_mask(size, radii):
     tl, tr, br, bl = min(tl, lim), min(tr, lim), min(br, lim), min(bl, lim)
     m = Image.new("L", (W, H), 0)
     d = ImageDraw.Draw(m)
-    d.rectangle([tl, 0, W - 1 - tr, H - 1], fill=255)
-    d.rectangle([0, tl, W - 1, H - 1 - bl], fill=255)
+    # 小尺寸或胶囊形（radius = 短边一半）时，两条中间矩形会退化成 x1<x0 / y1<y0，
+    # Pillow 的 ImageDraw.rectangle 会直接抛 ValueError；空矩形跳过，四角圆弧照常填满。
+    def _fill_rect(x0, y0, x1, y1):
+        if x1 >= x0 and y1 >= y0:
+            d.rectangle([x0, y0, x1, y1], fill=255)
+    _fill_rect(tl, 0, W - 1 - tr, H - 1)
+    _fill_rect(0, tl, W - 1, H - 1 - bl)
     if tl > 0:
         d.pieslice([0, 0, 2 * tl - 1, 2 * tl - 1], 180, 270, fill=255)
     if tr > 0:
