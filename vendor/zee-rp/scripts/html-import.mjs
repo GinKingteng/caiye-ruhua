@@ -5721,6 +5721,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   // 弹窗遮罩若是一个包住卡片/表单的大容器（如 .overlay 内含 .modal），把 hide 绑在大容器上会让
   // 点击卡片内部也向上冒泡触发关闭（u5/u10 复测：点输入框/标题/文本整窗关闭）。此时改绑到该容器的
   // 整幅背景子形状（leaf 且面积≈容器，如 bg-...）：只有点遮罩空白处才命中它，点卡片内容不命中。
+  const maskBgNodes = [];   // 遮罩底形（新建）记录：交互处理末尾强制清 hidden，避免它随原容器被 OnLoad 隐藏导致遮罩消失
   const maskHostOf = (node) => {
     if (!node || !Array.isArray(node.children) || !node.children.length) return null;
     if (!(Number(node.w) > 0 && Number(node.h) > 0)) return null;
@@ -5744,10 +5745,33 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       delete node.fill;
       delete node.gradient;
       node.children.unshift(bg);
+      maskBgNodes.push(bg);
       try { if (state.parentOf) state.parentOf.set(bg.id, node); } catch (e) {}
       return bg;
     }
     return null;
+  };
+  // 行内展开/收起（probe-toggle，如 u7 查看详情）的隐藏目标如果嵌在卡片等容器里，展开后会被后续兄弟卡片盖住
+  // （Axure 不会随显隐重排，后绘制的卡片在上层）。把这类目标连同子树提升到页面顶层末尾（坐标换算成页面绝对坐标），
+  // 展开时它显示在所有内容之上——位置与收起态布局不变，也不会像展开态采集那样留出大片空白。
+  const liftToggleTarget = (n) => {
+    try {
+      const root = state.rootNode;
+      if (!root || !n || n === root) return;
+      const p = state.parentOf?.get(n.id);
+      if (!p || p === root) return;
+      for (let a = p; a && a !== root; a = state.parentOf?.get(a.id)) {
+        if (a.type === 'dynamic-panel' || a.type === 'panel') return;
+      }
+      let dx = 0, dy = 0;
+      for (let a = p; a && a !== root; a = state.parentOf?.get(a.id)) { dx += Number(a.x) || 0; dy += Number(a.y) || 0; }
+      if (Array.isArray(p.children)) p.children = p.children.filter(ch => ch !== n);
+      n.x = (Number(n.x) || 0) + dx;
+      n.y = (Number(n.y) || 0) + dy;
+      root.children = Array.isArray(root.children) ? root.children : [];
+      root.children.push(n);
+      state.parentOf?.set(n.id, root);
+    } catch (e) {}
   };
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
@@ -5883,6 +5907,23 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     // 没有可编辑表单容器就不猜，改为如实 warning。
     const canHideForm = !!(successNode && !ix.successInsideForm);
     const hideForm = canHideForm && formNode ? subtreeVis(formNode, 'hide') : [];
+    // 成功块在表单外时，源页是「隐藏表单→卡片收缩→成功块出现在原表单位置」。Axure 静态稿不会重排，
+    // 成功块若停在初始隐藏时的坐标（常在卡片/页脚下方），提交后会被遮住或滑出首屏（u3/u6 复测）。
+    // 把它移到表单容器的位置（同父坐标系换算），提交后成功提示出现在用户眼前。
+    if (successNode && formNode && !ix.successInsideForm) {
+      const absOf = (n) => {
+        let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), guard = 0;
+        while (p && p !== state.rootNode && guard++ < 40) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); }
+        return { x, y };
+      };
+      const fm = absOf(formNode), sm = absOf(successNode);
+      if (sm.y > fm.y + 2) {
+        const par = state.parentOf?.get(successNode.id) || state.rootNode;
+        const pa = absOf(par);
+        successNode.x = Math.round(fm.x - pa.x);
+        successNode.y = Math.round(fm.y - pa.y);
+      }
+    }
     const cases = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
@@ -6160,7 +6201,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         delete n.hidden;
         if (Array.isArray(n.children)) for (const ch of n.children) clearHiddenDeep(ch);
       };
-      for (const { copy } of copies) clearHiddenDeep(copy);
+      // 只有在浮层根采集时就是 hidden（整棵子树被隐藏块纳入逻辑打了 hidden）时，才把继承来的 hidden 清掉；
+      // 若浮层根采集时可见（探针已打开，如 u4 订单弹窗），子元件里的 hidden 是页面自身的条件隐藏
+      // （「立即发货」「该订单已取消」），必须保留，否则会一直显示并压住「关闭」。
+      const rootWasHidden = nodes.some(n => n && n.hidden === true);
+      if (rootWasHidden) for (const { copy } of copies) clearHiddenDeep(copy);
       for (const { old } of copies) {
         const par = state.parentOf?.get(old.id);
         if (par && Array.isArray(par.children)) par.children = par.children.filter(ch => ch !== old);
@@ -6275,6 +6320,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         // 目标已折成动态面板：一次 show 整个面板，并用 Axure 的 lightbox 显示方式 = 原生模态弹窗
         //（居中文档、自动遮罩、点击蒙层外可选关闭由 Axure 运行时处理；不再逐个显隐弹窗内部控件）。
         (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel, showType: 'lightbox', duration: 0 });
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'scroll-to', target: foldPanel, direction: 'vertical', duration: 0 });
         // 同一模态里未折进面板的其它目标（例如独立遮罩层）：一并 show（面板走 lightbox）
         for (const t of targets) {
           if (foldedNodePanel.get(t.id)) continue;
@@ -6315,10 +6361,18 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const addShow = (host, tid) => {
         const existing = Array.isArray(host.on && host.on[ev]) ? host.on[ev].find(a => a && a.type === 'show' && a.target === tid) : null;
         const isModalPanel = modalPanelIds.has(tid);
-        if (existing) { if (isModalPanel && !existing.showType) existing.showType = 'lightbox'; return; }
+        const ensureScroll = () => {
+          const list = Array.isArray(host.on && host.on[ev]) ? host.on[ev] : null;
+          if (list && list.some(a => a && a.type === 'scroll-to' && a.target === tid)) return;
+          push(host, ev, { type: 'scroll-to', target: tid, direction: 'vertical', duration: 0 });
+        };
+        if (existing) { if (isModalPanel && !existing.showType) existing.showType = 'lightbox'; if (isModalPanel) ensureScroll(); return; }
         const act = { type: 'show', target: tid, duration: 0 };
         if (isModalPanel) { act.showType = 'lightbox'; act.duration = 0; }
         push(host, ev, act);
+        // 灯箱面板在页面上的绝对位置不变：从页面下方（页脚等）触发时，先滚动到面板所在位置再显示，
+        // 否则面板在视口外看不到（u1/u10 复测：滚到设置区点「退出登录」/页脚打开须知看不到弹窗）。
+        if (isModalPanel) ensureScroll();
       };
       const addHide = (host, tid) => { if (!hasAction(host, 'hide', tid)) push(host, ev, { type: 'hide', target: tid, duration: 0 }); };
       // 目标若是探针浮层根且已折进动态面板 → 直接显隐面板；否则仍按原子树平铺显隐
@@ -6359,6 +6413,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       for (const id of ix.targetIds || []) {
         const n = nodeOf(id); if (!n) continue;
         if (hasPanelSwitch || panelByTarget.has(n.id) || foldedNodePanel.has(n.id)) continue;
+        liftToggleTarget(n);
         for (const t of subtreeOf([n])) {
           if (panelByTarget.has(t.id) || foldedNodePanel.has(t.id)) continue;
           push(trigger, ev, { type: 'toggle', target: t.id, duration: 0 });
@@ -6457,6 +6512,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
   }
   report.warnings = reportWarnings;
+  for (const bg of maskBgNodes) delete bg.hidden;
   return report;
 }
 

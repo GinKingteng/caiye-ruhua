@@ -6451,7 +6451,8 @@ function mergePages(pages, navs = {}) {
           const target = navToPage.get(nk);
           if (!target) return m0;
           // DSL 里事件要带 + 前缀（+click=...），link= 不是合法属性，会被忽略
-          navs.viewNavLinks = (Number(navs.viewNavLinks) || 0) + 1;
+          // 只把「跳到别的页面」算作多视图切换；目标就是当前页的是自链（u2 月付/年付各页按钮自跳），不算导航转换。
+          if (target !== `page_${idx + 1}`) navs.viewNavLinks = (Number(navs.viewNavLinks) || 0) + 1;
           return `${indent}${kind} #${wid} ${dims} ${rest} +click="goto ${target}"`;
         });
     }
