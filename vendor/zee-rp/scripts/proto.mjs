@@ -573,6 +573,12 @@ export function buildInteractiveRp(
         if (nativeRepeaters) {
           const repeaterResult = applyRepeaterTableModels(pageBuf, models, { rpVersion });
           pageBuf = repeaterResult.buffer;
+          // M2 行交互（展开条件显隐 / 排序 / 筛选 / 分页）：中继器与行模板元件物化后，
+          // 把合成交互并入本页待绑定列表（触发与目标名字都已存在于页图里）。
+          for (const r of repeaterResult.reports) {
+            if (!r.ok || !Array.isArray(r.planInteractions)) continue;
+            for (const ix of r.planInteractions) deferredInteractions.push({ pageName: targetPageName, ix });
+          }
           nativeRepeaterReports.push(...repeaterResult.reports.map(r => {
             const report = { ...r, page: targetPageName };
             if (!r.ok) {

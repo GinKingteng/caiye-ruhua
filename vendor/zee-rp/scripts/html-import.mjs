@@ -1430,24 +1430,82 @@ async function extractInBrowserDom() {
     // 直接读取 DOM 实测值，和 tableGeom 共用同一套边界，避免和 walk 生成的组坐标漂移。
     const nativeTableModels = [];
     const nativeTableSkipped = [];
-    const collectNativeTable = (tableEl, geom, name) => {
-      // 表格内含按钮/链接/表单控件时跳过原生 Table 替换，保留逐个元件以保住交互
-      const inter = tableEl.querySelector('button, a[href], input, select, textarea, [role="button"], [onclick]');
-      if (inter) {
-        nativeTableSkipped.push({ name, reason: 'interactive', tag: inter.tagName.toLowerCase(), text: String(inter.innerText || inter.value || inter.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 24) });
-        return;
+    let nativeTableCtlSeq = 0;
+    const ensureTableCtlId = el => {
+      if (!el) return null;
+      if (!el.id) el.id = `zi_tbl_ctl_${++nativeTableCtlSeq}`;
+      return el.id;
+    };
+    const tableCtlSelector = 'button, a[href], input, select, textarea, [role="button"], [onclick]';
+    const tableCtlKindOf = el => {
+      const t = String(el.tagName || '').toUpperCase();
+      if (t === 'A') return 'link';
+      if (t === 'BUTTON') return 'button';
+      if (t === 'SELECT') return 'select';
+      if (t === 'TEXTAREA') return 'textarea';
+      if (t === 'INPUT') {
+        const ty = String(el.type || 'text').toLowerCase();
+        if (ty === 'checkbox' || ty === 'radio') return ty;
+        return 'input';
       }
+      return 'button';
+    };
+    const tableCtlTextOf = el => {
+      const t = String(el.tagName || '').toUpperCase();
+      if (t === 'INPUT') return String(el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (t === 'SELECT') return String((el.options && el.options[el.selectedIndex] && el.options[el.selectedIndex].textContent) || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (t === 'TEXTAREA') return String(el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      return String(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    };
+    // 数据格文字：控件（按钮/链接/输入/下拉）不混进 DataSet，控件各自成为行模板内独立元件。
+    const tableCellDataText = cell => {
+      try {
+        const copy = cell.cloneNode(true);
+        copy.querySelectorAll(tableCtlSelector).forEach(node => node.remove());
+        return String(copy.textContent || '').replace(/\s+/g, ' ').trim();
+      } catch (e) {
+        return String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
+      }
+    };
+    const collectNativeTable = (tableEl, geom, name) => {
+      // 含按钮/链接/表单控件的表格不再整表跳过：控件收集进模型，稍后转成中继器行模板内的独立元件。
       const rowHeights = [], columnWidths = [];
       for (let r = 0; r < geom.rowCount; r++) rowHeights.push(geom.rowEdge[r + 1] - geom.rowEdge[r]);
       for (let c = 0; c < geom.cols; c++) columnWidths.push(geom.colEdge[c + 1] - geom.colEdge[c]);
-      if (!rowHeights.length || !columnWidths.length || rowHeights.some(h => !h || h < 1) || columnWidths.some(w => !w || w < 1)) return;
+      const domRows = [...(tableEl.rows || [])];
+      const rowHidden = domRows.map(tr => {
+        try {
+          const cs = getComputedStyle(tr);
+          const rr = tr.getBoundingClientRect();
+          return cs.display === 'none' || cs.visibility === 'hidden' || rr.height < 2;
+        } catch (e) { return false; }
+      });
+      // 隐藏行高度是 0（display:none 量不到）：临时显示量一次再恢复，供行展开模板使用。
+      const detailHeights = [];
+      for (let r = 0; r < domRows.length; r++) {
+        if (!rowHidden[r]) continue;
+        let h = 0;
+        try {
+          const tr = domRows[r];
+          const prevDisplay = tr.style.display;
+          const prevPriority = tr.style.getPropertyPriority('display');
+          tr.style.setProperty('display', 'table-row', 'important');
+          h = Math.round(tr.getBoundingClientRect().height || 0);
+          if (prevDisplay) tr.style.setProperty('display', prevDisplay, prevPriority || '');
+          else tr.style.removeProperty('display');
+        } catch (e) { h = 0; }
+        detailHeights.push({ row: r, height: Math.max(24, h || 30) });
+      }
+      if (!rowHeights.length || !columnWidths.length || rowHeights.some((h, i) => !rowHidden[i] && (!h || h < 1)) || columnWidths.some(w => !w || w < 1)) return;
       const cells = Array.from({ length: geom.rowCount }, () => Array(geom.cols).fill(''));
       const visualMerges = [];
       let hasMerges = false;
       let mergedCells = 0;
       for (const [cell, g] of geom.byCell) {
         const cs = getComputedStyle(cell);
-        const raw = String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim();
+        const raw = geom.headerRows[g.r]
+          ? String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim()
+          : tableCellDataText(cell);
         const style = {};
         const weight = parseInt(cs.fontWeight, 10);
         if (geom.headerRows[g.r] || (Number.isFinite(weight) && weight >= 600)) style.weight = 700;
@@ -1467,6 +1525,155 @@ async function extractInBrowserDom() {
           }
         }
       }
+      // 行内控件：按 DOM 实测几何（相对表格左上 / 所在行顶）与语义采集；排除表头（表头控件另行处理）。
+      const controls = [];
+      const tableWarnings = [];
+      for (const [cell, g] of geom.byCell) {
+        if (geom.headerRows[g.r]) continue;
+        if (rowHidden[g.r]) {
+          // 隐藏明细行里的控件不进入行模板，逐条记 warning（不静默丢）。
+          for (const el of cell.querySelectorAll(tableCtlSelector)) {
+            tableWarnings.push({ kind: 'detail-row-control', message: `表格「${name}」隐藏明细行（第 ${g.r + 1} 行）里的控件「${tableCtlTextOf(el)}」不会进入行模板，需要手动补`, row: g.r, col: g.c, control: tableCtlTextOf(el) });
+          }
+          continue;
+        }
+        const cellRect = cell.getBoundingClientRect();
+        const cellLeft = geom.colEdge[g.c];
+        const rowTop = geom.rowEdge[g.r];
+        for (const el of cell.querySelectorAll(tableCtlSelector)) {
+          try {
+            if (el.closest('table') !== tableEl) continue;
+            const parentCtl = el.parentElement && el.parentElement.closest(tableCtlSelector);
+            if (parentCtl && parentCtl !== el && cell.contains(parentCtl)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 1 || r.height < 1) continue;
+            const tag = String(el.tagName || '').toLowerCase();
+            const kind = tableCtlKindOf(el);
+            const href = tag === 'a' ? String(el.getAttribute('href') || '').trim() : '';
+            let hrefAbs = '';
+            if (href && !href.startsWith('#') && !/^javascript:/i.test(href)) {
+              try { hrefAbs = new URL(href, location.href).href; } catch (e) { hrefAbs = ''; }
+            }
+            const navAttr = String(el.getAttribute('data-href') || el.getAttribute('data-url') || '').trim();
+            // 行内按钮上的字面 location.href= 赋值：转为可还原的 open-link（每个控件单独记录）
+            let onclickNav = '';
+            const oc = String(el.getAttribute('onclick') || '').trim();
+            const navMatch = oc.match(/^(?:window\.)?location\.href\s*=\s*(['"])([^'"]+)\1\s*;?$/);
+            if (navMatch && !/^javascript:/i.test(navMatch[2])) onclickNav = navMatch[2];
+            let navAbs = '';
+            const navRaw = navAttr || onclickNav;
+            if (navRaw) {
+              try { navAbs = /^https?:|^mailto:|^tel:/i.test(navRaw) ? new URL(navRaw, location.href).href : ''; } catch (e) { navAbs = ''; }
+            }
+            const expand = el.hasAttribute('data-expand')
+              || /^(展开|收起)(行|明细)?$/.test(tableCtlTextOf(el))
+              || (el.hasAttribute('aria-expanded') && /展开|明细|收起/.test(tableCtlTextOf(el)));
+            controls.push({
+              domId: ensureTableCtlId(el), row: g.r, col: g.c, tag, kind,
+              text: tableCtlTextOf(el),
+              x: Math.round((r.left + sx) - geom.colEdge[0]),
+              y: Math.round((r.top + sy) - rowTop),
+              w: Math.max(2, Math.round(r.width)), h: Math.max(2, Math.round(r.height)),
+              ...(hrefAbs ? { href: hrefAbs } : {}),
+              ...(navAbs ? { navigate: navAbs } : {}),
+              ...(el.disabled ? { disabled: true } : {}),
+              ...(kind === 'input' || kind === 'textarea' ? {
+                inputType: String(el.type || 'text').toLowerCase(),
+                placeholder: String(el.getAttribute('placeholder') || ''),
+                value: String(el.value || ''),
+                ...(el.readOnly ? { readOnly: true } : {}),
+              } : {}),
+              ...(kind === 'checkbox' || kind === 'radio' ? { checked: Boolean(el.checked), ...(el.name ? { group: el.name } : {}) } : {}),
+              ...(kind === 'select' ? {
+                options: Array.from(el.options || []).map(o => String(o.textContent || '').trim()).filter(Boolean),
+                selectedIndex: el.selectedIndex >= 0 ? el.selectedIndex : 0,
+              } : {}),
+              ...(expand ? { expand: true } : {}),
+              ...(oc ? { onclick: oc.slice(0, 200) } : {}),
+              ...(el.hasAttribute('onchange') ? { onchange: String(el.getAttribute('onchange')).slice(0, 200) } : {}),
+            });
+          } catch (e) { /* 单个控件采集失败不阻断表格 */ }
+        }
+      }
+      // 表格同一区块（data-repeater 容器 / 最近三层只含此表的祖先）里的排序/筛选/分页控件。
+      const localScope = (() => {
+        const own = tableEl.closest('[data-repeater]');
+        if (own) return own;
+        let p = tableEl.parentElement;
+        for (let i = 0; i < 3 && p && p !== document.body; i++, p = p.parentElement) {
+          if (p.querySelectorAll('table').length === 1) return p;
+        }
+        return tableEl.parentElement || document.body;
+      })();
+      const sortControls = [];
+      for (const th of tableEl.querySelectorAll('th')) {
+        const gi = geom.byCell.get(th);
+        if (!gi || !geom.headerRows[gi.r]) continue;
+        const trigger = th.hasAttribute('data-sort') ? th : th.querySelector('[data-sort]');
+        if (!trigger) continue;
+        const attr = trigger.getAttribute('data-sort') || th.getAttribute('data-sort') || '';
+        const explicitCol = trigger.getAttribute('data-sort-column') || th.getAttribute('data-sort-column') || '';
+        const headerText = String(th.innerText || th.textContent || '').replace(/\s+/g, ' ').trim();
+        sortControls.push({
+          domId: ensureTableCtlId(trigger), col: gi.c,
+          columnHeader: headerText,
+          sortColumn: explicitCol || headerText,
+          direction: /desc/i.test(attr) ? 'desc' : 'asc',
+          text: tableCtlTextOf(trigger) || headerText,
+        });
+      }
+      const filterControls = [];
+      for (const el of localScope.querySelectorAll('[data-filter-column]')) {
+        if (el.closest('table') === tableEl || el.closest('table')) continue;
+        const text = tableCtlTextOf(el);
+        filterControls.push({
+          domId: ensureTableCtlId(el),
+          columnHeader: String(el.getAttribute('data-filter-column') || ''),
+          value: el.hasAttribute('data-filter-value') ? String(el.getAttribute('data-filter-value') || '') : '',
+          removeAll: !String(el.getAttribute('data-filter-value') || '').trim() || /^全部$/.test(text),
+          label: text,
+        });
+      }
+      const paginationControls = [];
+      const pgScopes = new Set([
+        ...localScope.querySelectorAll('[data-pagination], .pagination, nav[aria-label*="分页"], nav[aria-label*="pagination" i]'),
+        ...(tableEl.hasAttribute('data-pagination') ? [tableEl] : []),
+      ]);
+      for (const box of pgScopes) {
+        for (const el of box.querySelectorAll('[data-page], button, a')) {
+          if (el.closest('table')) continue;
+          const rawPage = el.getAttribute('data-page');
+          const label = tableCtlTextOf(el);
+          let pageType = 'value', page = '';
+          if (rawPage !== null) {
+            if (/^(prev|previous)$/i.test(rawPage)) pageType = 'previous';
+            else if (/^next$/i.test(rawPage)) pageType = 'next';
+            else if (/^\d+$/.test(rawPage.trim())) page = rawPage.trim();
+            else if (/prev|上一页/i.test(rawPage)) pageType = 'previous';
+            else if (/next|下一页/i.test(rawPage)) pageType = 'next';
+          }
+          if (!rawPage) {
+            if (/上一页|‹|«|prev/i.test(label)) pageType = 'previous';
+            else if (/下一页|›|»|next/i.test(label)) pageType = 'next';
+            else if (/^\d+$/.test(label.trim())) page = label.trim();
+          }
+          if (pageType === 'value' && !page) continue;
+          paginationControls.push({ domId: ensureTableCtlId(el), pageType, page: page || '1', label });
+        }
+      }
+      const declaredPageSize = Number(tableEl.getAttribute('data-page-size') || localScope.getAttribute?.('data-page-size') || 0);
+      const visibleDataRows = domRows.filter((tr, r) => !geom.headerRows[r] && !rowHidden[r]).length;
+      const pageSize = Number.isFinite(declaredPageSize) && declaredPageSize >= 1
+        ? Math.floor(declaredPageSize)
+        : (paginationControls.length && visibleDataRows > 0 ? visibleDataRows : null);
+      const interactive = controls.length > 0 || sortControls.length > 0 || filterControls.length > 0 || paginationControls.length > 0;
+      // 合并单元格 + 交互控件：中继器行模板无法表达合并外观，旧行为是整表按形状组还原（控件都在）。
+      // 不能落进 nativeTableModels——那样会继续走原生 Table 兜底，控件会被吞掉。
+      if (hasMerges && interactive) {
+        const firstCtl = controls[0];
+        nativeTableSkipped.push({ name, reason: 'interactive-merged', tag: (firstCtl && firstCtl.tag) || 'table', text: (firstCtl && firstCtl.text) || '' });
+        return;
+      }
       nativeTableModels.push({
         kind: 'table', name,
         x: geom.table.left, y: geom.table.top,
@@ -1477,6 +1684,16 @@ async function extractInBrowserDom() {
         mergedCells,
         // 表头行标记：Repeater 用它区分表头（提升为页级 Layer）与数据行（DataSet 行）
         headerRows: geom.headerRows,
+        // M2：行内控件与行交互信息（全部来自 DOM 实测；由 Node 侧按节点名补名与 URL 模板）
+        interactive,
+        rowHidden,
+        detailHeights,
+        controls,
+        sortControls,
+        filterControls,
+        paginationControls,
+        pageSize,
+        ...(tableWarnings.length ? { warnings: tableWarnings } : {}),
       });
     };
 
@@ -3496,6 +3713,16 @@ async function extractInBrowserDom() {
     }
   } catch (e) {}
 
+  // 原生表格/中继器采集：预分配 DOM id，保证控件（含表外 chips / 分页器 / 排序头）在
+  // normalizeImportedTree 里都能通过 domId 找到唯一可编辑元件。
+  if (typeof window !== 'undefined' && window.__ZI_NATIVE_TABLES__) {
+    try {
+      let ziTid = 0;
+      const assignId = el => { if (el && !el.id) el.id = `zi_tbl_${++ziTid}`; };
+      for (const el of document.querySelectorAll('table button, table a[href], table input:not([type="hidden"]), table select, table textarea, table [role="button"], table [onclick], table [data-sort], table [data-expand]')) assignId(el);
+      for (const el of document.querySelectorAll('[data-sort], [data-filter-column], [data-expand], [data-pagination] [data-page], .pagination [data-page], .pagination button, .pagination a')) assignId(el);
+    } catch (e) {}
+  }
   const rootTree = await walk(document.body, 0);
     // 兜底：walk 可能因祖先剪枝错过 canvas，这里单独补一次
     try {
@@ -4613,6 +4840,132 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
   return { detected: items.length, converted, dropped: items.length - converted, items };
 }
 
+// M2：把表格模型里的行内控件/排序/筛选/分页与 normalizeImportedTree 产出的可编辑节点对齐：
+//  · 节点名写回模型（native-repeater-table 用同名创建行模板元件，plan 交互按名绑定）；
+//  · 行内链接/按钮的 URL 中出现的当前行单元格值替换成 {{COL:N}} 占位（materialize 时再解析成
+//    [[Item.ColumnN]] 并带中继器作用域，官方导出 STO 才能编译成 item 表达式）；
+//  · 非首行同名控件保留自己的节点但不保留交互（行模板只有一个实例，重复触发会变成找不到目标）；
+//  · 还原不了的行内行为逐条写 model.warnings（原因 + 行/列 + 控件文字）。
+function annotateNativeTableModels(models, state) {
+  if (!Array.isArray(models)) return;
+  const cellText = cell => {
+    if (!cell) return '';
+    if (typeof cell === 'string') return cell.trim();
+    return (cell.runs || []).map(run => run.text ?? '').join('').trim();
+  };
+  const uniqueNames = names => {
+    const seen = new Map();
+    return names.map((name, index) => {
+      const base = name || `列 ${index + 1}`;
+      const count = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      return count === 1 ? base : `${base}${count}`;
+    });
+  };
+  const warn = (model, entry) => {
+    model.warnings ??= [];
+    model.warnings.push(entry);
+  };
+  for (const model of models) {
+    if (!model || !Array.isArray(model.cells) || !Array.isArray(model.columnWidths)) continue;
+    const headerFlags = Array.isArray(model.headerRows) && model.headerRows.length === model.cells.length
+      ? model.headerRows
+      : model.cells.map((_, r) => r === 0);
+    const headerCount = headerFlags.filter(Boolean).length;
+    const columnCount = model.columnWidths.length;
+    const headerRows = model.cells.slice(0, headerCount);
+    const rawNames = [];
+    for (let c = 0; c < columnCount; c++) {
+      let name = '';
+      for (let r = headerRows.length - 1; r >= 0 && !name; r--) name = cellText(headerRows[r][c]);
+      rawNames.push(name);
+    }
+    const displayNames = uniqueNames(rawNames);
+    model.displayNames = displayNames;
+    const rowHidden = Array.isArray(model.rowHidden) ? model.rowHidden : [];
+    // 首个可见数据行 = 行模板行（native-repeater-table 同样把 Dataset 建在它上面）。
+    let templateRow = -1;
+    for (let r = headerCount; r < model.cells.length; r++) {
+      if (headerFlags[r]) continue;
+      if (rowHidden[r]) continue;
+      templateRow = r;
+      break;
+    }
+    const rowValuesOf = r => (model.cells[r] || []).map(cellText);
+    const templateUrl = (url, rowValues) => {
+      let out = String(url ?? '');
+      const pairs = rowValues.map((value, index) => ({ value, index }))
+        .filter(p => p.value && p.value.length >= 2)
+        .sort((a, b) => b.value.length - a.value.length);
+      for (const { value, index } of pairs) {
+        if (!out.includes(value)) continue;
+        out = out.split(value).join(`{{COL:${index + 1}}}`);
+      }
+      return out;
+    };
+    const sig = ctl => `${ctl.col}|${ctl.kind}|${ctl.text || ''}|${ctl.tag}`;
+    const templateControls = (model.controls || []).filter(c => c.row === templateRow);
+    const templateSigs = new Set(templateControls.map(sig));
+    const duplicateNodes = [];
+    for (const ctl of model.controls || []) {
+      if (headerFlags[ctl.row]) continue;
+      if (rowHidden[ctl.row]) {
+        if (ctl.onclick || ctl.onchange) warn(model, { kind: 'detail-row-control', message: `表格「${model.name}」隐藏明细行里的控件「${ctl.text || ctl.tag}」的行为未还原（隐藏行内容只在展开时显示）`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
+        continue;
+      }
+      const node = ctl.domId ? state.nodesByDomId.get(String(ctl.domId)) : null;
+      if (!node) {
+        warn(model, { kind: 'row-control-missing-node', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的控件「${ctl.text || ctl.tag}」没有对应的可编辑元件，未纳入行模板`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
+        continue;
+      }
+      ctl.name = node.name;
+      if (ctl.row !== templateRow) {
+        if (!templateSigs.has(sig(ctl))) warn(model, { kind: 'row-control-variant', message: `表格「${model.name}」第 ${ctl.row + 1} 行的控件「${ctl.text || ctl.tag}」在首行没有对应控件，未纳入行模板`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
+        else if (node.on) duplicateNodes.push(node);
+        continue;
+      }
+      if (templateRow < 0) continue;
+      const rowValues = rowValuesOf(ctl.row);
+      const clickActions = Array.isArray(node.on?.click) ? node.on.click : null;
+      let hasLinkAction = false;
+      if (clickActions) {
+        for (const action of clickActions) {
+          if (!action || (action.type !== 'open-link' && action.type !== 'link')) continue;
+          if (typeof action.url === 'string') action.url = templateUrl(action.url, rowValues);
+          hasLinkAction = true;
+        }
+      }
+      const navUrl = ctl.navigate || (ctl.href || '');
+      if (navUrl && !hasLinkAction) {
+        node.on ??= {};
+        (node.on.click ??= []).push({ type: 'open-link', url: templateUrl(navUrl, rowValues), window: 'current' });
+        hasLinkAction = true;
+      }
+      const interactiveKinds = new Set(['input', 'select', 'textarea', 'checkbox', 'radio']);
+      if (interactiveKinds.has(ctl.kind)) {
+        if (ctl.onchange) warn(model, { kind: 'row-control-event', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的输入控件「${ctl.text || ctl.tag}」的 change/input 行为未还原（已保留为行模板内的独立控件）`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
+        continue;
+      }
+      if (!hasLinkAction && !ctl.expand) {
+        const reason = ctl.onclick ? `onclick="${String(ctl.onclick).slice(0, 80)}" 超出静态可还原范围` : '没有可识别的链接/跳转目标';
+        warn(model, { kind: 'row-control-action', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的控件「${ctl.text || ctl.tag}」点击行为未还原（${reason}），已保留为行模板内的独立按钮/控件，需要手动补交互`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag, tag: ctl.tag });
+      }
+    }
+    for (const node of duplicateNodes) {
+      // 同名模板控件只有一个实例；其余行同名控件被中继器删掉，清掉它们的交互避免悬空触发。
+      delete node.on;
+    }
+    // 排序/筛选/分页控件：补节点名（native-repeater-table 生成 plan 交互用）。
+    for (const [listName, list] of [['sortControls', model.sortControls], ['filterControls', model.filterControls], ['paginationControls', model.paginationControls]]) {
+      for (const item of list || []) {
+        const node = item.domId ? state.nodesByDomId.get(String(item.domId)) : null;
+        if (node) item.name = node.name;
+        else warn(model, { kind: `${listName}-missing-node`, message: `表格「${model.name}」的${listName === 'sortControls' ? '排序表头' : listName === 'filterControls' ? '筛选控件' : '分页控件'}「${item.text || item.label || item.columnHeader || ''}」没有对应的可编辑元件，未还原`, control: item.text || item.label || item.columnHeader || '' });
+      }
+    }
+  }
+}
+
 /**
  * R7 动态页面预热：滚动到底再回顶。
  *
@@ -4835,7 +5188,7 @@ export async function importHtmlToRp1Spec(input, {
       await page.evaluate('window.__ICON_VECTOR__ = true').catch(() => {});
     }
     // 原生 Table 模型采集开关：与页面提取同一次 evaluate 完成
-    if (nativeWidgets?.tables || nativeWidgets?.repeaters) await page.evaluate('window.__ZI_NATIVE_TABLES__ = true').catch(() => {});
+    if (nativeWidgets?.tables || nativeWidgets?.repeaters || nativeWidgets?.detectOnly) await page.evaluate('window.__ZI_NATIVE_TABLES__ = true').catch(() => {});
     // modals 开关（默认开，仅 11）：采集端在 aria 弹窗之外补「隐藏容器识别 / 遮罩点击 / data-dismiss 关闭」。
     // 关着时不设这个页面变量，采集结果与改动前逐字段一致。
     if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
@@ -4997,6 +5350,10 @@ export async function importHtmlToRp1Spec(input, {
     state.rootNode = rootNode;
     const interactionReport = applyImportedInteractions(extracted.interactions, state,
       { panels: !!(nativeWidgets && nativeWidgets.panels), modals: !!(nativeWidgets && nativeWidgets.modals) });
+    if (!(nativeWidgets && nativeWidgets.detectOnly)) {
+      try { annotateNativeTableModels(extracted.nativeTables, state); }
+      catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
+    }
     rootNode.fill = rootNode.fill || extracted.bodyFill || '#FFFFFF';
 
     const topSolidColor = map => [...map.entries()].find(([c]) => /^#[0-9A-Fa-f]{6}$/.test(c))?.[0];
@@ -5054,6 +5411,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       assets: state.savedAssets,
       summary: {
         behaviorReport, interactionReport, interactionsSkipped: extracted.interactionsSkipped || [], fitCanvas,
+        nativeTableInteractive: (Array.isArray(extracted.nativeTables) ? extracted.nativeTables : []).filter(t => t && t.interactive).length,
         semanticWidgets: Array.isArray(extracted.semanticWidgets) ? extracted.semanticWidgets : [],
         url: localHtmlPath ? basename(localHtmlPath) : targetUrl,
         title: extracted.title || null,

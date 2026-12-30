@@ -614,10 +614,55 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
           if (!pageGuidIndex) { guids.push(pageGuid); pageGuidIndex = guids.length; }
           pageTypeIndex = str('Axure:Page').value;
         }
+        // M2：中继器行模板里的链接 URL 可带当前行数据。html-import 用 {{COL:N}} 占位（materialize
+        // 后解析成 [[Item.<列名>]]），这里把 URL 的 StringLiteral 挂上中继器 DataSet 的列变量
+        // （Id=列变量 GUID，Name=Item.<列名>，repeater-scope=该中继器 DataSet），官方导出才会把它
+        // 编译成 item 表达式，运行时按当前行求值。
+        let targetLiteralNode = null;
+        if (spec.url !== undefined) {
+          let url = String(spec.url);
+          const ownerRepId = ctx.widget ? repeaterByWidgetId.get(ctx.widget.id) : undefined;
+          const ownerRep = ownerRepId ? graph.objects.get(ownerRepId) : null;
+          const ownerData = ownerRep ? graph.objects.get(field(ownerRep.body, 'Data')?.value) : null;
+          const ownerCols = (field(ownerData?.body ?? {}, 'columns')?.items ?? []).map(r => graph.objects.get(r.value));
+          if (!ownerRep && /\{\{COL:\d+\}\}/.test(url)) {
+            throw new Error('Link URL contains {{COL:N}} placeholder but the trigger is not inside a Repeater row template');
+          }
+          if (ownerRep) {
+            url = url.replace(/\{\{COL:(\d+)\}\}/g, (m, n) => {
+              const col = ownerCols[Number(n) - 1];
+              if (!col) throw new Error(`Link URL placeholder {{COL:${n}}} has no matching repeater column`);
+              return `[[Item.${field(col.body, 'name').text}]]`;
+            });
+          }
+          const itemTokens = [...url.matchAll(/\[\[Item\.([A-Za-z_][A-Za-z0-9_]*)\]\]/g)];
+          if (itemTokens.length && ownerRep) {
+            const stringLiteral = obj(newGuid(), 'Axure:Expr:StringLiteral', {
+              value: str(url), 'variable-identifiers': list([]),
+              'repeater-scope': ref(ownerData.id), TargetRepeaterScope: ref(nullId),
+            });
+            const seen = new Set();
+            for (const match of itemTokens) {
+              const colName = match[1];
+              if (seen.has(colName)) continue;
+              seen.add(colName);
+              const col = ownerCols.find(c => field(c.body, 'name')?.text === colName);
+              if (!col) throw new Error(`Link URL references unknown repeater column "${colName}"`);
+              const variable = obj(newGuid(), 'Axure:Expr:TextVariableIdentifier', {
+                Id: { tag: 0x11, value: field(col.body, 'variable-id').value },
+                Name: str(`Item.${colName}`), Expr: ref(stringLiteral.id), TargetOverride: bool(false),
+              });
+              field(stringLiteral.body, 'variable-identifiers').items.push(ref(variable.id));
+            }
+            targetLiteralNode = stringLiteral;
+          } else if (itemTokens.length) {
+            targetLiteralNode = null; // 非中继器场景保持字面量，不悄悄丢字符
+          }
+        }
         const target = obj(newGuid(), 'Axure:InteractionTarget', {
           'target-type': int(spec.page ? TARGET_TYPE.page : TARGET_TYPE.url),
           'target-page-id': { tag: 0x13, values: [pageTypeIndex, pageGuidIndex] },
-          'target-literal': ref(literal(spec.url ?? spec.page).id)
+          'target-literal': ref((targetLiteralNode ?? literal(spec.url ?? spec.page)).id)
         });
         return obj(newGuid(), 'Axure:InteractionLinkWindowAction',
           { Disabled: bool(false), target: ref(target.id), 'link-type': int(spec.window === 'new' ? 2 : 1) });

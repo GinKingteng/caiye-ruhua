@@ -326,9 +326,29 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           }
         }
         const headerRows = matrix.slice(0, headerCount);
-        const dataRows = matrix.slice(headerCount);
-        if (!dataRows.length) throw new Error('表格没有数据行，中继器无行可承载');
-        const rowsCount = dataRows.length;
+        const rowHidden = Array.isArray(model.rowHidden) ? model.rowHidden : matrix.map(() => false);
+        // 隐藏行（display:none）是「行展开」的明细行：不计为 DataSet 数据行，挂到前一个可见数据行上。
+        const mainRowIndices = [];
+        const detailRowsOf = new Map();
+        let lastMain = null;
+        for (let r = headerCount; r < matrix.length; r++) {
+          if (headerFlags[r]) continue;
+          if (rowHidden[r]) {
+            if (lastMain !== null) {
+              if (!detailRowsOf.has(lastMain)) detailRowsOf.set(lastMain, []);
+              detailRowsOf.get(lastMain).push(r);
+            }
+          } else {
+            mainRowIndices.push(r);
+            lastMain = r;
+          }
+        }
+        const dataRowIndices = mainRowIndices;
+        if (!dataRowIndices.length) throw new Error('表格没有数据行，中继器无行可承载');
+        const rowsCount = dataRowIndices.length;
+        const detailCountMax = Math.max(0, ...[...detailRowsOf.values()].map(rows => rows.length));
+        const detailHeightByRow = new Map((Array.isArray(model.detailHeights) ? model.detailHeights : []).map(d => [d.row, d.height]));
+        const detailTextOfRow = r => (matrix[r] || []).map(v => String(v ?? '').trim()).filter(Boolean).join(' ');
         const columnCount = model.columnWidths.length;
         const rawNames = [];
         for (let c = 0; c < columnCount; c++) {
@@ -350,6 +370,21 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           usedColumnNames.add(unique.toLowerCase());
           return unique;
         });
+        // 行展开需要两样额外数据：Expanded（当前行是否展开，默认 0）+ Detail1..K（隐藏明细行文本）。
+        const expandedColumn = detailCountMax > 0 ? (() => {
+          let name = 'Expanded';
+          for (let n = 2; usedColumnNames.has(name.toLowerCase()); n++) name = `Expanded_${n}`;
+          usedColumnNames.add(name.toLowerCase());
+          return name;
+        })() : null;
+        const detailColumnNames = [];
+        for (let k = 0; k < detailCountMax; k++) {
+          let name = `Detail${k + 1}`;
+          for (let n = 2; usedColumnNames.has(name.toLowerCase()); n++) name = `Detail${k + 1}_${n}`;
+          usedColumnNames.add(name.toLowerCase());
+          detailColumnNames.push(name);
+        }
+        if (expandedColumn) columnNames.push(expandedColumn, ...detailColumnNames);
         const width = model.columnWidths.reduce((a, b) => a + b, 0);
         const headerHeight = model.rowHeights.slice(0, headerCount).reduce((a, b) => a + b, 0);
         const dataHeight = model.rowHeights.slice(headerCount).reduce((a, b) => a + b, 0);
@@ -390,6 +425,45 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         let cloneBuf = readFileSync(cloned);
         let rec = pageRecord(cloneBuf);
         let graph = parsePayload(rec), strings = [...rec.strings];
+        const guids = graph.roots.find(n => n.tag === 0x1e).values;
+        let zeroIndex = guids.findIndex(v => /^0+$/.test(v));
+        if (zeroIndex < 0) { guids.push('0'.repeat(32)); zeroIndex = guids.length - 1; }
+        const nullRef = zeroIndex + 1;
+        // 设置任意 DOA 样式属性（中继器尺寸/分页等）：已有项改值，没有就追加。
+        const setPropNode = (owner, code, valueNode) => {
+          const styleObj = (owner.className === 'Axure:RepeaterStyle' || owner.className === 'Axure:Style')
+            ? owner : graph.objects.get(field(owner.body, 'MyStyle')?.value);
+          const props = field(styleObj?.body ?? {}, 'PropList')?.items;
+          if (!props) return;
+          const item = props.find(n => (field(n, 'DOAName')?.value & 0x3fffffff) === code);
+          if (item) { item.entries = item.entries.filter(([k]) => k.text !== 'Value'); item.entries.push([str(strings, 'Value'), valueNode]); return; }
+          props.push({ tag: 1, entries: [[str(strings, 'DOAName'), int(0xc0000000 | code)], [str(strings, 'Value'), valueNode]] });
+        };
+        const setGeometry = (widget, xv, yv, wv, hv) => {
+          setPropNode(widget, 101, { tag: 1, entries: [[str(strings, 'X'), { tag: 6, value: xv }], [str(strings, 'Y'), { tag: 6, value: yv }]] });
+          setPropNode(widget, 105, { tag: 1, entries: [[str(strings, 'Width'), { tag: 6, value: wv }], [str(strings, 'Height'), { tag: 6, value: hv }]] });
+        };
+        const setClosureParent = (createdList, parentId) => {
+          const walk = node => {
+            if (!node || typeof node !== 'object') return;
+            if (node.tag === 1 && node.entries) {
+              for (const [k, v] of node.entries) {
+                if (k?.text === 'parent-diagram-id' && v && typeof v.value === 'number') v.value = parentId;
+                walk(v);
+              }
+            } else if (node.tag === 2 && node.items) node.items.forEach(walk);
+          };
+          for (const obj of createdList) walk(obj.body);
+        };
+        const hideShape = shape => {
+          const vis = field(shape.body, 'VisibleFromSettings');
+          if (vis) vis.value = false;
+          else shape.body.entries.push([str(strings, 'VisibleFromSettings'), bool(false)]);
+        };
+        const modelWarnings = (Array.isArray(model.warnings) ? model.warnings : []).map(w =>
+          typeof w === 'string' ? w : (w?.message || JSON.stringify(w)));
+        const warnings = [...modelWarnings];
+        const planInteractions = [];
         const repeater = [...graph.objects.values()].find(o => o.className === 'Axure:DiagramObject:Repeater' && nameOf(o) === repName);
         if (!repeater) throw new Error(`克隆后的中继器 "${repName}" 不存在`);
         // 库模板中继器自带 OnBeforeItemLoad 交互（Item.Score/Last_Name/First_Name），克隆时必须清掉，
@@ -413,6 +487,8 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         const shapeIds = [];
         const listNode = field(base.body, 'diagram-objects');
         listNode.items = [];
+        const templateMainRow = dataRowIndices[0];
+        const templateDetailRowIndices = detailRowsOf.get(templateMainRow) || [];
         for (let c = 0; c < columnCount; c++) {
           const clone = cloneInto({ version: 11, srcGraph: graph, srcStrings: strings, dstGraph: graph, dstStrings: strings, closure: closureOf(graph, sourceShapeId), rootOldId: sourceShapeId });
           created.push(...clone.created);
@@ -442,7 +518,80 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           field(richDict, 'diagram-object-label').value = intern(strings, label2);
           listNode.items.push({ tag: 3, value: shape.id });
         }
+        // 行明细元件（默认隐藏）：每个隐藏明细行一列，文本由 OnBeforeItemLoad 绑定 DetailK。
+        const detailShapeIds = [];
+        const detailNames = [];
+        let detailY = rowHeight;
+        for (let k = 0; k < detailCountMax; k++) {
+          const clone = cloneInto({ version: 11, srcGraph: graph, srcStrings: strings, dstGraph: graph, dstStrings: strings, closure: closureOf(graph, sourceShapeId), rootOldId: sourceShapeId });
+          created.push(...clone.created);
+          const shape = graph.objects.get(clone.rootNewId);
+          const dh = detailHeightByRow.get(templateDetailRowIndices[k]) ?? 30;
+          setGeometry(shape, 0, detailY, width, dh);
+          const label2 = `${label}-明细${k + 1}`;
+          const nameNode = field(field(shape.body, 'name-block'), 'text');
+          nameNode.value = intern(strings, label2); nameNode.text = label2;
+          field(field(field(shape.body, 'name-block'), 'property-dictionary'), 'parent-diagram-id').value = baseId;
+          const rich = field(shape.body, 'RichTextBlock');
+          if (rich) {
+            const inline = field(field(field(rich, 'attributed-string'), 'Paragraphs').items[0], 'Inlines');
+            const textNode = field(inline.items[0], 'Text');
+            textNode.value = intern(strings, ''); textNode.text = '';
+            const richDict = field(rich, 'property-dictionary');
+            field(richDict, 'text-object-id').value = shape.id;
+            field(richDict, 'parent-diagram-id').value = baseId;
+            field(richDict, 'diagram-object-label').value = intern(strings, label2);
+          }
+          hideShape(shape);
+          detailShapeIds.push(shape.id);
+          detailNames.push(label2);
+          listNode.items.push({ tag: 3, value: shape.id });
+          detailY += dh;
+        }
+        // 行内控件：按节点名找原元件（按钮/链接在表格组里，输入/下拉是页面已物化的原生控件），
+        // 克隆进行模板并保留名字——plan 交互按同名绑定，控件因此可编辑、可点击。
+        const nativeKinds = new Set(['input', 'select', 'textarea', 'checkbox', 'radio']);
+        const sourceGroup = findLayer(graph, label);
+        const originalNativeIds = [];
+        if (sourceGroup) {
+          for (const ctl of model.controls || []) {
+            if (!nativeKinds.has(ctl.kind) || !ctl.name) continue;
+            for (const o of graph.objects.values()) {
+              if (o.className.startsWith('Axure:DiagramObject:') && nameOf(o) === ctl.name) originalNativeIds.push(o.id);
+            }
+          }
+        }
+        for (const ctl of model.controls || []) {
+          if (ctl.row !== templateMainRow || !ctl.name) continue;
+          try {
+            let src = null;
+            if (nativeKinds.has(ctl.kind)) {
+              src = [...graph.objects.values()].find(o => o.className.startsWith('Axure:DiagramObject:') && !o.className.endsWith(':Layer') && nameOf(o) === ctl.name) || null;
+              if (!src) { warnings.push(`表格「${label}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的行内控件「${ctl.text || ctl.tag}」没有找到已物化的原生控件，未纳入行模板`); continue; }
+            } else {
+              if (!sourceGroup) throw new Error('表格组不存在');
+              const refs = collectRefs(graph, sourceGroup.id);
+              for (const id of refs) {
+                const o = graph.objects.get(id);
+                if (!o || !o.className.startsWith('Axure:DiagramObject:') || nameOf(o) !== ctl.name) continue;
+                if (!o.className.endsWith(':Layer')) { src = o; break; }
+                src ??= o;
+              }
+              if (!src) { warnings.push(`表格「${label}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的行内控件「${ctl.text || ctl.tag}」在表格组里找不到对应元件，未纳入行模板`); continue; }
+            }
+            const clone = cloneInto({ version: 11, srcGraph: graph, srcStrings: strings, dstGraph: graph, dstStrings: strings, closure: closureOf(graph, src.id), rootOldId: src.id });
+            created.push(...clone.created);
+            const root = graph.objects.get(clone.rootNewId);
+            setGeometry(root, ctl.x ?? 0, ctl.y ?? 0, ctl.w ?? 30, ctl.h ?? 24);
+            setClosureParent(clone.created, baseId);
+            listNode.items.push({ tag: 3, value: root.id });
+          } catch (error) {
+            warnings.push(`表格「${label}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的行内控件「${ctl.text || ctl.tag}」转行模板失败：${error?.message || error}`);
+          }
+        }
         graph.roots.splice(graph.roots.length - 1, 0, ...created);
+        // 行模板已建好：页面级的原原生控件（每行一个）从页面上移除，避免残留重影。
+        for (const id of originalNativeIds) { try { removeDeep(graph, id); } catch { /* 已随组删除 */ } }
         // 旧行模板形状（克隆时的 sourceShapeId 及其兄弟）全部删除，避免与新建列重复。
         for (const id of templateShapes) removeDeep(graph, id);
         // 重建 DataSet：删旧列（DataSetProp + DiagramObjectPath）与旧行（Row + Element）。
@@ -453,33 +602,47 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         dataEntries('columns').items = [];
         dataEntries('rows').items = [];
         const columnsInfo = [];
-        for (let c = 0; c < columnCount; c++) {
-          const path = addObject(graph, strings, 'Axure:DiagramObjectPath', { tag: 1, entries: [
-            [str(strings, 'rdo-path'), list([])],
-            [str(strings, 'repeater-path'), list([id22(repeater.id)])],
-            [str(strings, 'object-id'), id22(shapeIds[c])],
-            [str(strings, 'is-dummy'), bool(false)],
-          ]});
+        const addColumn = (name, linkedShapeId) => {
+          let pathId = null;
+          if (linkedShapeId !== null && linkedShapeId !== undefined) {
+            const path = addObject(graph, strings, 'Axure:DiagramObjectPath', { tag: 1, entries: [
+              [str(strings, 'rdo-path'), list([])],
+              [str(strings, 'repeater-path'), list([id22(repeater.id)])],
+              [str(strings, 'object-id'), id22(linkedShapeId)],
+              [str(strings, 'is-dummy'), bool(false)],
+            ]});
+            pathId = path.id;
+          }
           // 列变量 GUID 必须独立分配：DataSetProp.variable-id（guid 索引）≠ DataSetProp 对象 id
           // （rp11-controls.rp #38 的模板即如此）。TextVariableIdentifier.Id、Element.column-id
           // 都引用 variable-id，三者必须同值。
           const varId = newId(graph);
           const prop = addObject(graph, strings, 'Axure:DocumentModel:DataSetProp', { tag: 1, entries: [
-            [str(strings, 'name'), str(strings, columnNames[c])],
+            [str(strings, 'name'), str(strings, name)],
             [str(strings, 'variable-id'), guid(varId)],
-            [str(strings, 'linked-widget-path'), ref(path.id)],
+            [str(strings, 'linked-widget-path'), ref(pathId ?? nullRef)],
           ]});
           dataEntries('columns').items.push({ tag: 3, value: prop.id });
-          columnsInfo.push({ name: columnNames[c], varId, pathId: path.id });
-        }
-        for (const row of dataRows) {
+          columnsInfo.push({ name, varId, pathId });
+        };
+        for (let c = 0; c < columnCount; c++) addColumn(columnNames[c], shapeIds[c]);
+        // 列顺序与 columnNames 对齐：主列 → Expanded（无绑定控件）→ Detail1..K（绑定行明细元件）。
+        if (expandedColumn) addColumn(expandedColumn, null);
+        for (let k = 0; k < detailColumnNames.length; k++) addColumn(detailColumnNames[k], detailShapeIds[k] ?? null);
+        for (const rowIdx of dataRowIndices) {
+          const values = [...(matrix[rowIdx] || [])].slice(0, columnCount);
+          if (expandedColumn) {
+            values.push('0');
+            const details = (detailRowsOf.get(rowIdx) || []).map(detailTextOfRow);
+            for (let k = 0; k < detailCountMax; k++) values.push(details[k] ?? '');
+          }
           const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
           const elements = field(rowObject.body, 'elements');
-          for (let c = 0; c < columnCount; c++) {
+          for (let c = 0; c < columnsInfo.length; c++) {
             const element = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Element', { tag: 1, entries: [
               [str(strings, 'column-id'), guid(columnsInfo[c].varId)],
               [str(strings, 'type'), int(0)],
-              [str(strings, 'value'), str(strings, row[c] ?? '')],
+              [str(strings, 'value'), str(strings, values[c] ?? '')],
             ]});
             elements.items.push({ tag: 3, value: element.id });
           }
@@ -487,13 +650,87 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         }
         // 行文本绑定：每列一条 OnBeforeItemLoad → SetWidgetRichText，按官方控件库的结构引用
         // DataSet 列变量（TextVariableIdentifier.Id=列变量 GUID varId）与 linked-widget-path 同一条行路径。
-        const guids = graph.roots.find(n => n.tag === 0x1e).values;
-        let zeroIndex = guids.findIndex(v => /^0+$/.test(v));
-        if (zeroIndex < 0) { guids.push('0'.repeat(32)); zeroIndex = guids.length - 1; }
         const interactionMap = buildItemLoadInteraction(graph, strings, {
-          dataSet, columns: columnsInfo, nullRef: zeroIndex + 1,
+          dataSet, columns: columnsInfo.filter(c => c.pathId !== null), nullRef,
         });
         repeater.body.entries.push([str(strings, 'InteractionMap'), ref(interactionMap.id)]);
+        // 分页：中继器样式 PageSize（DOA 1208，模板默认 0xffffffff=不分页）。
+        if (model.pageSize && Number.isFinite(Number(model.pageSize))) {
+          const rs = graph.objects.get(field(repeater.body, 'RepeaterStyle')?.value);
+          if (rs) setPropNode(rs, 1208, int(Math.max(1, Math.min(rowsCount, Math.floor(Number(model.pageSize))))));
+        }
+        // ── 行交互的合成交互（在页面 .rp 绑定阶段由 proto.mjs 追加进 deferredInteractions）──
+        // 1) 行展开：首行展开按钮 click → toggle 行明细；中继器 OnItemLoad + when(Item.Expanded=='1')
+        //    show 明细，else hide 明细（初始状态由 OnItemLoad 条件统一控制）。
+        if (detailCountMax > 0) {
+          const templateExpands = (model.controls || []).filter(c => c.row === templateMainRow && c.expand);
+          for (const ctl of templateExpands) {
+            if (!ctl.name) continue;
+            planInteractions.push({
+              trigger: ctl.name,
+              events: [{ event: 'OnClick', cases: [{
+                description: '展开/收起行明细', isNewIfGroup: true,
+                actions: detailNames.map(n => ({ type: 'toggle', target: n, duration: 0 })),
+              }] }],
+            });
+          }
+          if (!templateExpands.some(c => c.name)) warnings.push(`表格「${label}」检测到隐藏明细行，但首行没有可用的展开按钮；明细默认隐藏，仅由 OnItemLoad 的 Item.Expanded 条件控制`);
+          if (!templateDetailRowIndices.length) warnings.push(`表格「${label}」首行没有隐藏明细行；行明细高度按默认值处理`);
+          planInteractions.push({
+            trigger: repName,
+            events: [{ event: 'OnItemLoad', cases: [
+              {
+                description: '按 Item.Expanded 显示行明细', isNewIfGroup: true, condition: 'if',
+                when: { op: '==', left: { runtime: { kind: 'item', repeater: repName, field: expandedColumn, valueType: 'text' } }, right: { value: '1' } },
+                actions: detailNames.map(n => ({ type: 'show', target: n, duration: 0 })),
+              },
+              {
+                description: '未展开时隐藏行明细', isNewIfGroup: false, condition: 'else',
+                actions: detailNames.map(n => ({ type: 'hide', target: n, duration: 0 })),
+              },
+            ] }],
+          });
+        }
+        // 2) 表头点击排序：repeater-sort（removeAll 清旧排序，toggle 支持再次点击反向）。
+        for (const s of model.sortControls || []) {
+          if (!s.name) continue;
+          if (!(s.col >= 0 && s.col < columnCount)) { warnings.push(`表格「${label}」的排序表头「${s.columnHeader}」列越界，未还原`); continue; }
+          planInteractions.push({
+            trigger: s.name,
+            events: [{ event: 'OnClick', cases: [{
+              description: `按表头「${s.columnHeader}」排序`,
+              isNewIfGroup: true,
+              actions: [{ type: 'repeater-sort', target: repName, column: columnNames[s.col], ascending: s.direction !== 'desc', toggle: true, removeAll: true, label: s.sortColumn || s.columnHeader }],
+            }] }],
+          });
+        }
+        // 3) 筛选 chips：repeater-filter（condition 模式：Item.<列> == 值）/ remove-filter（全部）。
+        for (const f of model.filterControls || []) {
+          if (!f.name) continue;
+          let colIdx = rawNames.findIndex(n => n === f.columnHeader);
+          if (colIdx < 0) colIdx = displayNames.indexOf(f.columnHeader);
+          if (colIdx < 0 || colIdx >= columnCount) { warnings.push(`表格「${label}」的筛选控件「${f.label}」指向的列「${f.columnHeader}」不存在，未还原`); continue; }
+          if (f.removeAll) {
+            planInteractions.push({ trigger: f.name, events: [{ event: 'OnClick', cases: [{
+              description: `筛选「${f.label || '全部'}」：清除筛选`, isNewIfGroup: true,
+              actions: [{ type: 'remove-filter', target: repName, removeAll: true }],
+            }] }] });
+          } else {
+            planInteractions.push({ trigger: f.name, events: [{ event: 'OnClick', cases: [{
+              description: `按「${f.columnHeader}」筛选：${f.value}`,
+              isNewIfGroup: true,
+              actions: [{ type: 'repeater-filter', target: repName, column: columnNames[colIdx], filter: f.value, condition: true, removeOthers: true, label: f.label || f.value }],
+            }] }] });
+          }
+        }
+        // 4) 分页器：页码 → set-repeater-page(value)；上一页/下一页 → previous/next。
+        for (const p of model.paginationControls || []) {
+          if (!p.name) continue;
+          planInteractions.push({ trigger: p.name, events: [{ event: 'OnClick', cases: [{
+            description: `翻页：${p.label || p.pageType}`, isNewIfGroup: true,
+            actions: [{ type: 'set-repeater-page', target: repName, pageType: p.pageType || 'value', page: String(p.page || '1') }],
+          }] }] });
+        }
         // 表头原组提升为页级 Layer：中继器只承载数据行，表头仍需保持原样可编辑。
         const pageDiagram = pageDiagramId(graph);
         const group2 = findLayer(graph, label);
@@ -526,7 +763,12 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         setParentDiagram(graph, repeater, pageDiagram);
         pruneDanglingRefs(graph);
         current = replaceRecord(cloneBuf, rec, encodeRecord(rec, strings, encodePayload(graph.roots)));
-        reports.push({ name: label, columns: columnCount, rows: rowsCount, headerRows: headerCount, merges: visualMerges.length, ok: true });
+        reports.push({
+          name: label, columns: columnNames.length, rows: rowsCount, headerRows: headerCount,
+          merges: visualMerges.length, ok: true,
+          ...(warnings.length ? { warnings } : {}),
+          ...(planInteractions.length ? { planInteractions } : {}),
+        });
       } catch (error) {
         // 单张表失败不影响整页：保留原来的组，记录原因
         reports.push({ name: label, ok: false, error: String(error?.message || error), stack: String(error?.stack || '').split('\n').slice(0, 6).join(' | ') });
