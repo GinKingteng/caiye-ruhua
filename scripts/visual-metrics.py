@@ -110,6 +110,19 @@ def shot_page(html, out, viewport):
     os.makedirs(os.path.dirname(out), exist_ok=True)
     if os.path.exists(out):
         os.remove(out)
+    # 截图前关掉 CSS 动画/过渡：源页常带 fade/pop 关键帧，headless 虚拟时间偶发停在动画起始帧，
+    # 会把整页拍成半透明（powergrid 的 M7a 曾因此从 1.1% 假退化到 5.1%）。只改截图用的临时副本，不动源文件。
+    shot_html = html
+    tmp_html = None
+    try:
+        raw = Path(html).read_text(encoding="utf-8", errors="replace")
+        style = '<style id="__vis_anim_off">*,*::before,*::after{animation:none!important;transition:none!important}</style>'
+        raw2 = raw.replace("</head>", style + "</head>", 1) if "</head>" in raw else (style + raw)
+        tmp_html = os.path.join(os.path.dirname(html), ".vis-shot-anim-off-%d.html" % os.getpid())
+        Path(tmp_html).write_text(raw2, encoding="utf-8")
+        shot_html = tmp_html
+    except Exception:
+        shot_html = html
     profile = tempfile.mkdtemp(prefix="vis-shot-")
     args = [chrome]
     # chrome-headless-shell 自带 headless，给 --headless 即可；新版 Chrome 用 --headless=new
@@ -124,7 +137,7 @@ def shot_page(html, out, viewport):
         f"--screenshot={out}",
         "--virtual-time-budget=3000",   # 等脚本把动态内容渲染出来（源页常有时钟/异步数据）
         f"--user-data-dir={profile}",
-        Path(html).as_uri(),
+        Path(shot_html).as_uri(),
     ]
     try:
         r = subprocess.run(args, capture_output=True, timeout=60)
@@ -132,6 +145,9 @@ def shot_page(html, out, viewport):
         raise RuntimeError(f"截图超时 60s：{html}")
     finally:
         shutil.rmtree(profile, ignore_errors=True)
+        if tmp_html:
+            try: os.remove(tmp_html)
+            except OSError: pass
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         err = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
         raise RuntimeError(f"截图没有产出文件（exit {r.returncode}）：{html}\n" + "\n".join(err))
