@@ -928,10 +928,36 @@ async function extractInBrowserDom() {
         const r = svgEl.getBoundingClientRect();
         const w = Math.max(2, Math.round(r.width));
         const h = Math.max(2, Math.round(r.height));
+        const dpr = 3;
         const clone = svgEl.cloneNode(true);
         if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-        clone.setAttribute('width', String(w));
-        clone.setAttribute('height', String(h));
+        // 克隆出来的 SVG 是脱离文档的：页面 CSS（.feature-icon svg { stroke: currentColor; fill: none }）
+        // 和继承色都会丢，直接序列化会把描边图标画成默认黑色实心块。逐元素把「算完之后」的
+        // presentation 样式写进 style，再序列化，保证离屏栅格化与源页 DOM 一致。
+        const SVG_BAKE_PROPS = ['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width',
+          'stroke-opacity', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
+          'stroke-dashoffset', 'opacity', 'visibility', 'display', 'color', 'font-family', 'font-size',
+          'font-weight', 'font-style', 'text-anchor', 'dominant-baseline', 'letter-spacing',
+          'stop-color', 'stop-opacity', 'paint-order', 'vector-effect'];
+        try {
+          const srcList = [svgEl, ...svgEl.querySelectorAll('*')];
+          const dstList = [clone, ...clone.querySelectorAll('*')];
+          for (let i = 0; i < srcList.length; i++) {
+            const src = srcList[i], dst = dstList[i];
+            if (!dst) continue;
+            let cs;
+            try { cs = getComputedStyle(src); } catch { continue; }
+            const decls = [];
+            for (const p of SVG_BAKE_PROPS) {
+              const v = cs.getPropertyValue(p);
+              if (v !== undefined && v !== '') decls.push(p + ':' + v);
+            }
+            if (decls.length) dst.setAttribute('style', decls.join(';'));
+          }
+        } catch {}
+        if (!clone.getAttribute('viewBox')) clone.setAttribute('viewBox', `0 0 ${w} ${h}`);
+        clone.setAttribute('width', String(w * dpr));
+        clone.setAttribute('height', String(h * dpr));
         const xml = new XMLSerializer().serializeToString(clone);
         const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
         const img = new Image();
@@ -941,10 +967,10 @@ async function extractInBrowserDom() {
           img.src = svgUrl;
         });
         const c = document.createElement('canvas');
-        c.width = w;
-        c.height = h;
+        c.width = w * dpr;
+        c.height = h * dpr;
         const ctx = c.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w * dpr, h * dpr);
         return c.toDataURL('image/png');
       } catch {
         return null;
@@ -1021,11 +1047,29 @@ async function extractInBrowserDom() {
         } else if (w < 120 || h < 80) return null;       // 太小是图标
         const shapes = svgEl.querySelectorAll('path, polyline, polygon, line, circle, ellipse, rect');
         if (!shapes.length) return null;
+        // #RRGGBB / #RRGGBBAA 的 alpha 乘以额外 opacity（fill-opacity / stroke-opacity / 元素 opacity）
+        const withAlpha = (hex, mul) => {
+          if (!hex) return null;
+          const h = String(hex).replace('#', '');
+          if (h.length !== 6 && h.length !== 8) return hex;
+          const base = h.slice(0, 6);
+          const cur = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+          const a = Math.max(0, Math.min(1, cur * (Number.isFinite(mul) ? mul : 1)));
+          if (a >= 0.995) return '#' + base.toUpperCase();
+          return '#' + base.toUpperCase() + Math.max(1, Math.min(255, Math.round(a * 255))).toString(16).padStart(2, '0').toUpperCase();
+        };
         const out = [];
         for (const k of shapes) {
           const cs = window.getComputedStyle(k);
           if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
           const tn = k.tagName.toLowerCase();
+          // SVG 渐变/图案填充（url(#id)）或 filter 等 Axure 矢量单色槽位表达不了的画法：
+          // 整张 SVG 退回位图（走 svgToDataUrl，保留渐变与透明度），绝不能当纯色胡乱拆块
+          // ——之前 u6 Hero 的半透明面板/阴影就是在这里被 toHex6 丢掉 alpha，变成不透明白块/黑卡。
+          const attrFill = k.getAttribute('fill') || '';
+          const attrStroke = k.getAttribute('stroke') || '';
+          if (/^\s*url\(/i.test(cs.fill || '') || /^\s*url\(/i.test(cs.stroke || '')
+            || /^\s*url\(/i.test(attrFill) || /^\s*url\(/i.test(attrStroke)) return null;
           let d = k.getAttribute('d');
           if (!d) {
             if (tn === 'polyline' || tn === 'polygon') {
@@ -1052,7 +1096,14 @@ async function extractInBrowserDom() {
             } else if (tn === 'rect') {
               const rx0 = Number(k.getAttribute('x')) || 0, ry0 = Number(k.getAttribute('y')) || 0;
               const rw = Number(k.getAttribute('width')), rh = Number(k.getAttribute('height'));
-              if (rw > 0 && rh > 0) d = `M${rx0},${ry0}H${rx0 + rw}V${ry0 + rh}H${rx0}Z`;
+              const rxA = parseFloat(k.getAttribute('rx') || cs.rx) || 0;
+              const ryA = parseFloat(k.getAttribute('ry') || cs.ry) || 0;
+              const rx = Math.min(rxA || ryA, rw / 2), ry = Math.min(ryA || rxA, rh / 2);
+              if (rw > 0 && rh > 0) {
+                d = (rx > 0 && ry > 0)
+                  ? `M${rx0 + rx},${ry0}H${rx0 + rw - rx}A${rx},${ry} 0 0 1 ${rx0 + rw},${ry0 + ry}V${ry0 + rh - ry}A${rx},${ry} 0 0 1 ${rx0 + rw - rx},${ry0 + rh}H${rx0 + rx}A${rx},${ry} 0 0 1 ${rx0},${ry0 + rh - ry}V${ry0 + ry}A${rx},${ry} 0 0 1 ${rx0 + rx},${ry0}Z`
+                  : `M${rx0},${ry0}H${rx0 + rw}V${ry0 + rh}H${rx0}Z`;
+              }
             }
           }
           // 图标的路径常常很短（feather 的 "M12 2L2 7" 只有 9 个字符），门槛按模式放宽
@@ -1063,9 +1114,19 @@ async function extractInBrowserDom() {
           const explicitFill = k.getAttribute('fill') || (k.style && k.style.fill) || '';
           const closedShape = tn === 'circle' || tn === 'ellipse' || tn === 'rect' || tn === 'polygon'
             || (tn === 'path' && /[zZ]\s*$/.test(String(d || '')));
-          let fill = cs.fill && cs.fill !== 'none' ? toHex6(cs.fill) : null;
+          // 沿祖先累乘 opacity（SVG 嵌套 g opacity 的视觉等价近似）
+          let elemOp = 1;
+          try {
+            for (let anc = k; anc && anc.nodeType === 1; anc = anc.parentElement) {
+              elemOp *= Math.max(0, Math.min(1, parseFloat(getComputedStyle(anc).opacity) || 1));
+              if (anc === svgEl) break;
+            }
+          } catch { elemOp = 1; }
+          let fill = cs.fill && cs.fill !== 'none' ? toHex(cs.fill) : null;
           if (!explicitFill && !closedShape) fill = null;
-          const stroke = cs.stroke && cs.stroke !== 'none' ? toHex6(cs.stroke) : null;
+          if (fill) fill = withAlpha(fill, elemOp * (parseFloat(cs.fillOpacity) || 1));
+          let stroke = cs.stroke && cs.stroke !== 'none' ? toHex(cs.stroke) : null;
+          if (stroke) stroke = withAlpha(stroke, elemOp * (parseFloat(cs.strokeOpacity) || 1));
           const sw = stroke ? Math.max(0.5, parseFloat(cs.strokeWidth) || 1) : 0;
           if (!fill && !stroke) continue;
           // R2v：描边细节必须带下去 —— dasharray 决定是不是虚线，transform 决定 d 坐标还准不准
@@ -2988,9 +3049,14 @@ async function extractInBrowserDom() {
         const itype = (el.type || 'text').toLowerCase();
         if (itype === 'hidden') return null;
         if (itype === 'checkbox' || itype === 'radio') {
-          const text = labelTextForControl(el) || '';
           const labelEl = (el.labels && el.labels[0]) || el.closest('label')
             || (el.nextElementSibling && (el.nextElementSibling.tagName === 'LABEL' || el.nextElementSibling.tagName === 'SPAN') ? el.nextElementSibling : null);
+          // 独立 label（<label for> 或紧邻 label/span）会被 walker 当成普通节点单独采集，
+          // 保留链接文字的下划线与两行排版；这时控件自身不再重复携带整句标签文本，
+          // 否则 Checkbox 自带文本与独立文字形状叠在同一位置，官方导出就是重叠乱码。
+          // 包裹式 <label><input>文字</label> 由上面的 LABEL 分支整体转成一个控件，文字仍留在控件里。
+          const labelIsSeparate = !!labelEl && !labelEl.contains(el);
+          const text = labelIsSeparate ? '' : (labelTextForControl(el) || '');
           const labelBox = labelEl ? labelEl.getBoundingClientRect() : null;
           const estTextW = Array.from(text).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? fontSize * 1.15 : fontSize * 0.65), 0);
           // 无可见标签的复选框/单选框按控件自身尺寸还原；带标签时才需要给文字预留宽度，
