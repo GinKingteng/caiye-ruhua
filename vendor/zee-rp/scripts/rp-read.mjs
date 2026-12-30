@@ -135,6 +135,52 @@ function caseCondition(graph, kase) {
   return { hasCondition: true, conditionHash: createHash('sha256').update(JSON.stringify(snapshot(ref))).digest('hex') };
 }
 
+// 把条件表达式渲染成可读文本（只用于验收/阅读，不参与任何写回）：BinaryExpr / FCall /
+// StringLiteral（[[Item.X]] 原样显示）/ 字面量 / 控件路径，够覆盖 when 条件的常见形态。
+function conditionTextOf(graph, kase) {
+  const ref = field(kase.body, 'Condition');
+  if (!ref) return undefined;
+  const nullId = guidsOf(graph).indexOf('0'.repeat(32)) + 1;
+  if (nullId && ref.value === nullId) return undefined;
+  const ops = { 1: '&&', 2: '||', 3: '==', 4: '!=', 5: '>', 6: '<', 7: '>=', 8: '<=' };
+  const textOf = node => (node ? (node.text ?? (node.value !== undefined ? String(node.value) : '')) : '');
+  const render = (node, depth = 0) => {
+    if (!node || depth > 8) return '';
+    if (node.tag === 3) {
+      const obj = graph.objects.get(node.value);
+      return obj ? renderObj(obj, depth + 1) : `#${node.value}`;
+    }
+    if (node.tag === 8) return node.text ?? '';
+    return textOf(node);
+  };
+  const renderObj = (obj, depth = 0) => {
+    if (!obj || depth > 8) return '';
+    const cls = obj.className;
+    if (cls === 'Axure:Expr:StringLiteral') return strOf(field(obj.body, 'value')) ?? '';
+    if (cls === 'Axure:Expr:BooleanLiteral') return strOf(field(obj.body, 'value')) ?? String(field(obj.body, 'value')?.value ?? '');
+    if (cls === 'Axure:Expr:NumberLiteral') return String(field(obj.body, 'value')?.value ?? '');
+    if (cls === 'Axure:Expr:BinaryExpr') {
+      const op = ops[intOf(field(obj.body, 'operation'))] ?? '?';
+      return `${render(field(obj.body, 'left-expr'), depth + 1)} ${op} ${render(field(obj.body, 'right-expr'), depth + 1)}`;
+    }
+    if (cls === 'Axure:Expr:FCall') {
+      const fn = strOf(field(obj.body, 'function-name')) ?? '?';
+      const args = (field(obj.body, 'args')?.items ?? []).map(a => render(a, depth + 1));
+      return `${fn}(${args.join(', ')})`;
+    }
+    if (cls === 'Axure:Expr:DiagramObjectPathLiteral') {
+      const path = graph.objects.get(field(obj.body, 'value')?.value);
+      const wid = field(path?.body ?? {}, 'object-id')?.value;
+      const widget = wid !== undefined ? graph.objects.get(wid) : undefined;
+      return widgetName(widget) || `#${wid ?? '?'}`;
+    }
+    if (cls === 'Axure:Expr:TextVariableIdentifier') return strOf(field(obj.body, 'Name')) ?? '?';
+    return cls;
+  };
+  const rendered = render(ref, 0);
+  return rendered || undefined;
+}
+
 function interactionUsage(graph, root) {
   const reads = new Set(), writes = new Set(), expressions = [];
   const visited = new Set();
@@ -208,6 +254,7 @@ function readInteractions(graph, mapNode, version, widgetsByGuid, panelStates, i
         description: strOf(field(kase.body, 'Description')) ?? '',
         disabled: field(kase.body, 'Disabled')?.value === true,
         ...caseCondition(graph, kase),
+        ...(conditionTextOf(graph, kase) !== undefined ? { conditionText: conditionTextOf(graph, kase) } : {}),
         isNewIfGroup: field(kase.body, 'IsNewIfGroup')?.value === true,
         actions
       });
@@ -309,8 +356,8 @@ function describeAction(graph, action, version, widgetsByGuid, panelStates) {
   };
   const bodyOf = key => info(key)?.body ?? {};
 
-  const class_ = action.className.replace(/^Axure:/, '');
-  let type = class_, human = class_, rp1;
+  const class_ = action.className.replace(/^Axure[.:]/, '');
+  let type = class_, human = class_, rp1, details;
   switch (class_) {
     case 'InteractionLinkWindowAction': {
       const target = graph.objects.get(field(action.body, 'target')?.value);
@@ -601,12 +648,80 @@ function describeAction(graph, action, version, widgetsByGuid, panelStates) {
       }
       break;
     }
+    case 'InteractionAddSortToRepeaterAction': {
+      const sortInfo = bodyOf('AddSortInfos');
+      const repNames = targets(['RepeaterPaths']);
+      const column = strOf(field(sortInfo, 'column-name')) ?? '';
+      const ascending = field(sortInfo, 'ascending')?.value === true;
+      const toggle = field(sortInfo, 'toggle')?.value === true;
+      const removeAll = field(sortInfo, 'remove-all-sorts')?.value === true;
+      type = 'repeater-sort';
+      details = { repeater: repNames[0], column, ascending, toggle, removeAll };
+      human = `中继器排序 ${repNames.join('、') || '(未指定)'} 列 ${column || '(未指定)'} ${ascending ? '升序' : '降序'}${toggle ? '（可切换）' : ''}${removeAll ? '（清除旧排序）' : ''}`;
+      break;
+    }
+    case 'InteractionAddFilterToRepeaterAction': {
+      const fi = bodyOf('AddFilterInfos');
+      const repNames = targets(['RepeaterPaths']);
+      const column = strOf(field(fi, 'ColumnName')) ?? '';
+      const useCondition = field(fi, 'UseCondition')?.value === true;
+      let filter;
+      if (useCondition) {
+        const cond = graph.objects.get(field(fi, 'Condition')?.value);
+        filter = cond?.className === 'Axure:Expr:BinaryExpr'
+          ? literal(field(cond.body, 'right-expr')) : literal(field(fi, 'Filter'));
+      } else filter = literal(field(fi, 'Filter'));
+      const removeOthers = field(fi, 'RemoveOtherFilters')?.value === true;
+      const label = strOf(field(fi, 'Label')) ?? '';
+      type = 'repeater-filter';
+      details = { repeater: repNames[0], column, filter: filter ?? '', removeOthers, label };
+      human = `中继器筛选 ${repNames.join('、') || '(未指定)'} 列 ${column || '(未指定)'} = ${JSON.stringify(filter ?? '')}${removeOthers ? '（替换旧筛选）' : ''}`;
+      break;
+    }
+    case 'InteractionRemoveFilterFromRepeaterAction': {
+      const fi = bodyOf('remove-filter-infos');
+      const repNames = targets(['repeater-paths', 'RepeaterPaths']);
+      const removeAll = field(fi, 'remove-all')?.value === true;
+      const label = strOf(field(fi, 'filter-name')) ?? '';
+      type = 'remove-filter';
+      details = { repeater: repNames[0], removeAll, label };
+      human = `清除中继器筛选 ${repNames.join('、') || '(未指定)'}${removeAll ? '（全部）' : (label ? `（${label}）` : '')}`;
+      break;
+    }
+    case 'InteractionRemoveSortFromRepeaterAction': {
+      const si = bodyOf('remove-sort-infos');
+      const repNames = targets(['repeater-paths', 'RepeaterPaths']);
+      const removeAll = field(si, 'remove-all')?.value === true;
+      type = 'remove-sort';
+      details = { repeater: repNames[0], removeAll, label: strOf(field(si, 'label')) ?? '' };
+      human = `清除中继器排序 ${repNames.join('、') || '(未指定)'}${removeAll ? '（全部）' : ''}`;
+      break;
+    }
+    case 'InteractionSetRepeaterToPageAction': {
+      const pi = bodyOf('SetPageInfos');
+      const repNames = targets(['RepeaterPaths']);
+      const typeNum = intOf(field(pi, 'set-page-type'));
+      const pageType = ['value', 'previous', 'next', 'last'][typeNum] ?? 'value';
+      const page = String(literal(field(pi, 'page-value')) ?? '1');
+      type = 'set-repeater-page';
+      details = { repeater: repNames[0], pageType, page };
+      human = `中继器分页 ${repNames.join('、') || '(未指定)'} → ${pageType}${pageType === 'value' ? ` 第 ${page} 页` : ''}`;
+      break;
+    }
+    case 'InteractionAddItemsToDataSetAction': case 'InteractionDeleteItemsFromDataSetAction': case 'InteractionUpdateItemsInDataSetAction': {
+      const repNames = targets(['RepeaterPaths']);
+      type = class_ === 'InteractionAddItemsToDataSetAction' ? 'repeater-add-items'
+        : class_ === 'InteractionDeleteItemsFromDataSetAction' ? 'repeater-delete-items' : 'repeater-update-items';
+      details = { repeater: repNames[0] };
+      human = `中继器${type === 'repeater-add-items' ? '新增' : type === 'repeater-delete-items' ? '删除' : '更新'}行 ${repNames.join('、') || '(未指定)'}`;
+      break;
+    }
     default: {
       const names = targets(['WidgetPaths', 'panelobjectpaths', 'PanelPaths', 'Paths']);
       human = names.length ? `${class_} → ${names.join('、')}` : class_;
     }
   }
-  return { type, className: class_, disabled, human, ...(rp1 === undefined ? {} : { rp1 }) };
+  return { type, className: class_, disabled, human, ...(rp1 === undefined ? {} : { rp1 }), ...(details ?? {}) };
 }
 
 // 原始字段 dump（--full 用）：把 payload 图翻成普通 JS 对象，引用标注指向。

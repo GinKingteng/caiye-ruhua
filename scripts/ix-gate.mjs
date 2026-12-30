@@ -46,6 +46,8 @@ export const IX_CASES = [
   { file: 'focus-input.html', expect: { pages: 1, minActions: 4, minInteractiveWidgets: 2 }, note: 'hover/focus/input 画面（目前是画面固化 + hover 交互）' },
   { file: 'spa-tabs.html', expect: { pages: 2, minActions: 2, minLinkActions: 2, minInteractiveWidgets: 1 }, note: 'JS 重渲染 tabs → 2 页 + 页面跳转（页面引用校验有真实数据）' },
   { file: 'dynamic-panel-stack.html', expect: { pages: 3, minActions: 12, minInteractiveWidgets: 3, minDynamicPanels: 1 }, note: '3 页 + 动态面板状态布局' },
+  { file: 'table-with-links.html', expect: { pages: 1, minActions: 8, minInteractiveWidgets: 1, minEvents: ['OnClick', 'OnBeforeItemLoad'] }, note: 'M2：含行内链接/按钮/输入/下拉的表格 → 原生中继器 + 行模板控件（open-link 带 [[Item.ColumnN]]）' },
+  { file: 'repeater-row-action.html', expect: { pages: 1, minActions: 20, minInteractiveWidgets: 8, minEvents: ['OnClick', 'OnBeforeItemLoad', 'OnItemLoad'] }, note: 'M2：行按钮/展开行 OnItemLoad when/排序/筛选/分页 → repeater-sort/filter/set-repeater-page + 逐条 warning' },
 ];
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
