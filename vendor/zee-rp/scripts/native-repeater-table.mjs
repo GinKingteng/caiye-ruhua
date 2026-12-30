@@ -173,6 +173,112 @@ const cellText = (cell) => {
   if (typeof cell === 'string') return cell.trim();
   return (cell.runs ?? []).map(run => run.text ?? '').join('').trim();
 };
+
+// Axure 的行文本绑定不是“把 [[Item.列名]] 写成 RichTextBlock 里的普通文字”：官方导出只会把普通
+// 文字原样放进 axure-repeater-template，模板里仍是字面量。真值来自 Repeater 的 OnBeforeItemLoad
+// （event-type 291）交互 —— rp11-controls.rp #38 的控件库中继器就是每列一条 SetWidgetRichText：
+// FCall(SetWidgetRichText, [DiagramObjectPathLiteral, StringLiteral([[Item.列名]]), BooleanLiteral(True)])，
+// StringLiteral 的 variable-identifiers 挂一个 TextVariableIdentifier（Id=列变量 GUID，Name=Item.列名），
+// repeater-scope 指向该中继器的 DataSet；目标路径与 DataSetProp.linked-widget-path 共用同一个
+// DiagramObjectPath（object-id 指向行模板形状）。这里按同一结构为每列重建动作。
+const interactionObject = o => /^Axure:(?:Interaction|Interation|Expr:|Tree$|Node$)/.test(o?.className ?? '');
+// 删掉库模板自带的旧行载入交互。只收交互类对象：沿引用深走时不能把 StringLiteral.repeater-scope
+// 指向的 DataSet、DiagramObjectPathLiteral 指向的行路径一起删掉。
+const removeInteractionTree = (graph, rootId) => {
+  const root = graph.objects.get(rootId);
+  if (!root || !interactionObject(root)) return;
+  const removed = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.tag === 3) {
+      const target = graph.objects.get(node.value);
+      if (target && interactionObject(target) && !removed.has(target.id)) { removed.add(target.id); walk(target.body); }
+      return;
+    }
+    if (node.tag === 1 && node.entries) for (const pair of node.entries) { walk(pair[0]); walk(pair[1]); }
+    else if (node.tag === 2 && node.items) for (const item of node.items) walk(item);
+  };
+  removed.add(root.id); walk(root.body);
+  for (const object of graph.objects.values()) {
+    const listNode = childrenNode(object);
+    if (listNode?.items) listNode.items = listNode.items.filter(it => !(it.tag === 3 && removed.has(it.value)));
+  }
+  graph.roots = graph.roots.filter(node => !(node.tag === 9 && removed.has(node.id)));
+  for (const id of removed) graph.objects.delete(id);
+};
+// columns: [{ name, varId (列变量 GUID 索引，DataSetProp.variable-id 与 Element.column-id 同值), pathId }]
+const buildItemLoadInteraction = (graph, strings, { dataSet, columns, nullRef }) => {
+  const body = pairs => ({ tag: 1, entries: pairs });
+  const zeroGuid = guid(nullRef);
+  const tree = addObject(graph, strings, 'Axure:Tree', body([[str(strings, 'children'), list([])]]));
+  tree.body.entries.push([str(strings, 'tree'), ref(tree.id)]);
+  const eventNode = addObject(graph, strings, 'Axure:Node', body([
+    [str(strings, 'children'), list([])], [str(strings, 'parent-node'), ref(tree.id)], [str(strings, 'tree'), ref(tree.id)],
+  ]));
+  const caseNode = addObject(graph, strings, 'Axure:Node', body([
+    [str(strings, 'children'), list([])], [str(strings, 'parent-node'), ref(eventNode.id)], [str(strings, 'tree'), ref(tree.id)],
+  ]));
+  field(tree.body, 'children').items.push(ref(eventNode.id));
+  field(eventNode.body, 'children').items.push(ref(caseNode.id));
+  const event = addObject(graph, strings, 'Axure:InteractionEvent', body([
+    [str(strings, 'Disabled'), bool(false)],
+    [str(strings, 'event-type'), int(291)],
+    [str(strings, 'master-containing-raised-event'), { tag: 0x10, values: [0, nullRef] }],
+    [str(strings, 'raised-event-id'), zeroGuid],
+    [str(strings, 'variable-id'), zeroGuid],
+  ]));
+  const kase = addObject(graph, strings, 'Axure:InteractionCase', body([
+    [str(strings, 'Disabled'), bool(false)],
+    [str(strings, 'Description'), str(strings, '')],
+    [str(strings, 'Condition'), { tag: 3, value: nullRef }],
+    [str(strings, 'IsNewIfGroup'), bool(false)],
+  ]));
+  const payloads = [[eventNode, event], [caseNode, kase]];
+  for (const col of columns) {
+    const pathLiteral = addObject(graph, strings, 'Axure:Expr:DiagramObjectPathLiteral', body([
+      [str(strings, 'value'), ref(col.pathId)],
+    ]));
+    const stringLiteral = addObject(graph, strings, 'Axure:Expr:StringLiteral', body([
+      [str(strings, 'value'), str(strings, `[[Item.${col.name}]]`)],
+      [str(strings, 'variable-identifiers'), list([])],
+      [str(strings, 'repeater-scope'), ref(dataSet.id)],
+      [str(strings, 'TargetRepeaterScope'), { tag: 3, value: nullRef }],
+    ]));
+    const variable = addObject(graph, strings, 'Axure:Expr:TextVariableIdentifier', body([
+      [str(strings, 'Id'), guid(col.varId)],
+      [str(strings, 'Name'), str(strings, `Item.${col.name}`)],
+      [str(strings, 'Expr'), ref(stringLiteral.id)],
+      [str(strings, 'TargetOverride'), bool(false)],
+    ]));
+    field(stringLiteral.body, 'variable-identifiers').items.push(ref(variable.id));
+    const plain = addObject(graph, strings, 'Axure:Expr:BooleanLiteral', body([
+      [str(strings, 'value'), str(strings, 'True')],
+    ]));
+    const call = addObject(graph, strings, 'Axure:Expr:FCall', body([
+      [str(strings, 'function-name'), str(strings, 'SetWidgetRichText')],
+      [str(strings, 'args'), list([ref(pathLiteral.id), ref(stringLiteral.id), ref(plain.id)])],
+    ]));
+    const block = addObject(graph, strings, 'Axure:Expr:Block', body([
+      [str(strings, 'subexpressions'), list([ref(call.id)])],
+    ]));
+    const action = addObject(graph, strings, 'Axure:InterationActionSetFunction', body([
+      [str(strings, 'Disabled'), bool(false)],
+      [str(strings, 'action'), ref(block.id)],
+      [str(strings, 'SetFunction'), str(strings, 'SetWidgetRichText')],
+    ]));
+    const actionNode = addObject(graph, strings, 'Axure:Node', body([
+      [str(strings, 'children'), list([])], [str(strings, 'parent-node'), ref(caseNode.id)], [str(strings, 'tree'), ref(tree.id)],
+    ]));
+    field(caseNode.body, 'children').items.push(ref(actionNode.id));
+    payloads.push([actionNode, action]);
+  }
+  const nodeTable = body(payloads.map(([node, payload]) => [ref(node.id), ref(payload.id)]));
+  return addObject(graph, strings, 'Axure:InteractionTreeMap', body([
+    [str(strings, 'node-table'), nodeTable],
+    [str(strings, 'tree'), ref(tree.id)],
+    [str(strings, 'PackageMode'), bool(false)],
+  ]));
+};
 const uniqueNames = (names) => {
   const seen = new Map();
   return names.map((name, index) => {
@@ -230,7 +336,20 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           for (let r = headerRows.length - 1; r >= 0 && !name; r--) name = headerRows[r][c] ?? '';
           rawNames.push(name);
         }
-        const columnNames = uniqueNames(rawNames);
+        const displayNames = uniqueNames(rawNames);
+        // Axure 的 STO 标识符只接受 ASCII 字母/下划线开头的名字：中文列名（如「订单号」）会让
+        // 官方 HTML 生成器把 [[Item.订单号]] 编译成 {sto:"error"}，文本原样不替换（rp 11.0.0.4137
+        // 实测；方括号/引号/unicode 转义同样失败）。DataSet 列名与表达式因此统一用合法标识符
+        // （中文列名 → ColumnN），可读的表头文字仍由表头层保留；导出时 Axure 会把列名小写化，
+        // 唯一性也按小写判断，避免 OrderID / orderid 合并成同一列。
+        const usedColumnNames = new Set();
+        const columnNames = displayNames.map((name, i) => {
+          const base = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `Column${i + 1}`;
+          let unique = base;
+          for (let n = 2; usedColumnNames.has(unique.toLowerCase()); n++) unique = `${base}_${n}`;
+          usedColumnNames.add(unique.toLowerCase());
+          return unique;
+        });
         const width = model.columnWidths.reduce((a, b) => a + b, 0);
         const headerHeight = model.rowHeights.slice(0, headerCount).reduce((a, b) => a + b, 0);
         const dataHeight = model.rowHeights.slice(headerCount).reduce((a, b) => a + b, 0);
@@ -274,12 +393,12 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         const repeater = [...graph.objects.values()].find(o => o.className === 'Axure:DiagramObject:Repeater' && nameOf(o) === repName);
         if (!repeater) throw new Error(`克隆后的中继器 "${repName}" 不存在`);
         // 库模板中继器自带 OnBeforeItemLoad 交互（Item.Score/Last_Name/First_Name），克隆时必须清掉，
-        // 否则引用不存在的列与已删除模板元件，运行时会写字/报错。
+        // 否则引用不存在的列与已删除模板元件，运行时会写字/报错。清完会在下方按当前列重建行文本绑定。
         const ixEntry = repeater.body.entries.find(([k]) => k.text === 'InteractionMap');
         if (ixEntry) {
           const ixId = ixEntry[1]?.value;
           repeater.body.entries = repeater.body.entries.filter(([k]) => k.text !== 'InteractionMap');
-          try { removeDeep(graph, ixId); } catch { /* 交互树残留不影响 */ }
+          try { removeInteractionTree(graph, ixId); } catch { /* 交互树残留不影响 */ }
         }
         const baseId = field(repeater.body, 'BaseDiagram').value;
         const base = graph.objects.get(baseId);
@@ -289,7 +408,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           .map(item => item.value);
         if (!templateShapes.length) throw new Error('Repeater 行模板没有可用的 VectorShape');
         const sourceShapeId = templateShapes[0];
-        ensureRowText(graph, strings, graph.objects.get(sourceShapeId), `单元格-${columnNames[0]}`, baseId);
+        ensureRowText(graph, strings, graph.objects.get(sourceShapeId), `单元格-${displayNames[0]}`, baseId);
         const created = [];
         const shapeIds = [];
         const listNode = field(base.body, 'diagram-objects');
@@ -306,11 +425,13 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             if (code === 101) { field(value, 'X').value = model.columnWidths.slice(0, c).reduce((a, b) => a + b, 0); field(value, 'Y').value = 0; }
             if (code === 105) { field(value, 'Width').value = model.columnWidths[c]; field(value, 'Height').value = rowHeight; }
           }
-          const label2 = `单元格-${columnNames[c]}`;
+          const label2 = `单元格-${displayNames[c]}`;
           const nameNode = field(field(shape.body, 'name-block'), 'text');
           nameNode.value = intern(strings, label2); nameNode.text = label2;
           field(field(field(shape.body, 'name-block'), 'property-dictionary'), 'parent-diagram-id').value = baseId;
-          const text = `[[Item.${columnNames[c]}]]`;
+          // 初始文本留空：行载入动作（下方 InteractionMap）会用 SetWidgetRichText 写入每行数据。
+          // 这里若写 [[Item.列名]] 字面量，Axure 导出只把它当普通文本，模板里会原样显示。
+          const text = '';
           const rich = field(shape.body, 'RichTextBlock');
           const inline = field(field(field(rich, 'attributed-string'), 'Paragraphs').items[0], 'Inlines');
           const textNode = field(inline.items[0], 'Text');
@@ -331,6 +452,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         for (const item of dataEntries('rows').items) removeDeep(graph, item.value);
         dataEntries('columns').items = [];
         dataEntries('rows').items = [];
+        const columnsInfo = [];
         for (let c = 0; c < columnCount; c++) {
           const path = addObject(graph, strings, 'Axure:DiagramObjectPath', { tag: 1, entries: [
             [str(strings, 'rdo-path'), list([])],
@@ -338,20 +460,24 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             [str(strings, 'object-id'), id22(shapeIds[c])],
             [str(strings, 'is-dummy'), bool(false)],
           ]});
+          // 列变量 GUID 必须独立分配：DataSetProp.variable-id（guid 索引）≠ DataSetProp 对象 id
+          // （rp11-controls.rp #38 的模板即如此）。TextVariableIdentifier.Id、Element.column-id
+          // 都引用 variable-id，三者必须同值。
+          const varId = newId(graph);
           const prop = addObject(graph, strings, 'Axure:DocumentModel:DataSetProp', { tag: 1, entries: [
             [str(strings, 'name'), str(strings, columnNames[c])],
-            [str(strings, 'variable-id'), guid(0)],
+            [str(strings, 'variable-id'), guid(varId)],
             [str(strings, 'linked-widget-path'), ref(path.id)],
           ]});
-          field(prop.body, 'variable-id').value = prop.id;
           dataEntries('columns').items.push({ tag: 3, value: prop.id });
+          columnsInfo.push({ name: columnNames[c], varId, pathId: path.id });
         }
         for (const row of dataRows) {
           const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
           const elements = field(rowObject.body, 'elements');
           for (let c = 0; c < columnCount; c++) {
             const element = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Element', { tag: 1, entries: [
-              [str(strings, 'column-id'), guid(dataEntries('columns').items[c].value)],
+              [str(strings, 'column-id'), guid(columnsInfo[c].varId)],
               [str(strings, 'type'), int(0)],
               [str(strings, 'value'), str(strings, row[c] ?? '')],
             ]});
@@ -359,6 +485,15 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           }
           dataEntries('rows').items.push({ tag: 3, value: rowObject.id });
         }
+        // 行文本绑定：每列一条 OnBeforeItemLoad → SetWidgetRichText，按官方控件库的结构引用
+        // DataSet 列变量（TextVariableIdentifier.Id=列变量 GUID varId）与 linked-widget-path 同一条行路径。
+        const guids = graph.roots.find(n => n.tag === 0x1e).values;
+        let zeroIndex = guids.findIndex(v => /^0+$/.test(v));
+        if (zeroIndex < 0) { guids.push('0'.repeat(32)); zeroIndex = guids.length - 1; }
+        const interactionMap = buildItemLoadInteraction(graph, strings, {
+          dataSet, columns: columnsInfo, nullRef: zeroIndex + 1,
+        });
+        repeater.body.entries.push([str(strings, 'InteractionMap'), ref(interactionMap.id)]);
         // 表头原组提升为页级 Layer：中继器只承载数据行，表头仍需保持原样可编辑。
         const pageDiagram = pageDiagramId(graph);
         const group2 = findLayer(graph, label);
