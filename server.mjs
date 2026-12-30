@@ -997,21 +997,47 @@ function sanitizeTitle(title, html) {
 }
 
 // 移动端页面探测：meta viewport 设备宽 / 页面主体固定窄宽（≤480px，如 375×812 手机稿）。
+// 手机稿常写成 `.app{width:100%;max-width:430px}` + `width=device-width`：只认 width=Npx 会拿到
+// 桌面默认 1440（u10 报告里 source.w=935、画布 1440）。这里同时识别主体容器的 max-width，
+// 但仅 meta=device-width 不足以判移动——桌面页（u3）同样带 device-width，必须有窄宽证据。
 function detectMobileViewport(html) {
   const s = String(html || '');
+  const mobile = (width) => ({ width, height: 812, dpr: 2, mobile: true });
   const meta = s.match(/<meta[^>]+name\s*=\s*["']?viewport["']?[^>]*>/i);
   if (meta) {
     const wm = meta[0].match(/width\s*=\s*(\d+)/i);
-    if (wm && Number(wm[1]) >= 240 && Number(wm[1]) <= 600) return { width: Number(wm[1]), height: 812, dpr: 2, mobile: true };
-    if (/width\s*=\s*device-width/i.test(meta[0])) {
-      const narrow = s.match(/(?:^|[;{}]\s*)(?:body|html|\.page|\.app|\.container|#app)\s*\{[^}]*(?<!max-)width\s*:\s*(\d{2,3})px/i);
-      if (narrow && Number(narrow[1]) <= 480) return { width: Number(narrow[1]), height: 812, dpr: 2, mobile: true };
+    if (wm && Number(wm[1]) >= 240 && Number(wm[1]) <= 600) return mobile(Number(wm[1]));
+  }
+  // 页面主体容器规则（body/html 与常见页面外壳类名；允许跨行、逗号选择器）
+  const ruleRe = /(?:^|[;{}\s])((?:body|html|\.page|\.app|\.mobile|\.container|\.shell|\.wrapper|\.wrap|\.phone|\.frame|#app|#root)(?:\s*,[^{}]*)?)\s*\{([^}]*)\}/gi;
+  let fixedNarrow = 0;
+  const maxNarrows = [];
+  let rm;
+  while ((rm = ruleRe.exec(s))) {
+    const decl = rm[2];
+    const fw = decl.match(/(?<!max-)width\s*:\s*(\d{2,3})px/i);
+    if (fw) { const n = Number(fw[1]); if (n >= 240 && n <= 480 && !fixedNarrow) fixedNarrow = n; }
+    for (const x of decl.matchAll(/\bmax-width\s*:\s*(\d{2,3})px/gi)) {
+      const n = Number(x[1]);
+      if (n >= 300 && n <= 480 && !maxNarrows.includes(n)) maxNarrows.push(n);
     }
   }
-  const m = s.match(/(?:^|[;{}]\s*)(?:body|html|\.page|\.app|\.mobile|\.container)\s*\{[^}]*(?<!max-)width\s*:\s*(\d{2,3})px/i);
-  if (m && Number(m[1]) <= 480) return { width: Number(m[1]), height: 812, dpr: 2, mobile: true };
+  if (meta && /width\s*=\s*device-width/i.test(meta[0])) {
+    if (fixedNarrow) return mobile(fixedNarrow);
+    // 设计稿实际宽度优先取 390–430 区间；否则取主体容器里最宽的窄宽
+    const inRange = maxNarrows.filter((n) => n >= 390 && n <= 430);
+    if (inRange.length) return mobile(Math.max(...inRange));
+    if (maxNarrows.length) return mobile(Math.max(...maxNarrows));
+    // 主体类名不在上面的白名单（如 .device/.frame-phone）时的兜底：任意规则 max-width 落在 390–430
+    const anyMax = [...s.matchAll(/\bmax-width\s*:\s*(\d{2,3})px/gi)].map((x) => Number(x[1])).filter((n) => n >= 390 && n <= 430);
+    if (anyMax.length) return mobile(Math.max(...anyMax));
+    // 只有窄屏媒体查询这类弱信号时回落 402×812（现有约定）；否则交给桌面默认
+    const narrowMq = [...s.matchAll(/@media[^{]*max-width\s*:\s*(\d{2,3})px/gi)].map((x) => Number(x[1])).filter((n) => n <= 480);
+    if (narrowMq.length) return mobile(402);
+  }
+  if (fixedNarrow) return mobile(fixedNarrow);
   const inline = s.match(/<body[^>]*style\s*=\s*["'][^"']*(?<!max-)width\s*:\s*(\d{2,3})px/i);
-  if (inline && Number(inline[1]) <= 480) return { width: Number(inline[1]), height: 812, dpr: 2, mobile: true };
+  if (inline && Number(inline[1]) <= 480) return mobile(Number(inline[1]));
   return { width: 1440, height: 900, dpr: 1, mobile: false };
 }
 
@@ -5486,6 +5512,22 @@ const server = http.createServer(async (req, res) => {
         const pageTitle = sanitizeTitle(sm.title, html);
         if (sm.pageW && mobileVp.mobile) { sm.pageW = mobileVp.width; sm.pageH = mobileVp.height; }
         const srcWarnings = [];
+        // 交互丢失必须进用户可见 warnings（run2-disclose）：只对 detected>0 且 dropped>0 发一条；
+        // 多视图已在 interactionSummary 汇总/去重；中继器自动生成的列绑定按现有口径不计入 detected/converted。
+        {
+          const ix = interactionSummary || {};
+          const ixDetected = Number(ix.detected) || 0;
+          const ixConverted = Number(ix.converted) || 0;
+          const ixDropped = Number(ix.dropped) || 0;
+          if (ixDetected > 0 && ixDropped > 0) {
+            const kinds = Object.entries(ix.skippedByKind || {})
+              .filter(([, n]) => Number(n) > 0)
+              .sort((a, b) => Number(b[1]) - Number(a[1]))
+              .map(([k, n]) => `${k} ${Number(n)}`);
+            const kindText = kinds.length ? `（${kinds.slice(0, 6).join('、')}${kinds.length > 6 ? ' 等' : ''}）` : '';
+            srcWarnings.push(`交互还原提示：检测到 ${ixDetected} 个交互，已转换为 ${ixConverted} 个，${ixDropped} 个未转换${kindText}。未转换的交互不会出现在 Axure 原生稿中，需要手动补；完整交互请用「可交互原页」查看。`);
+          }
+        }
         if (sourceEncoding !== 'utf-8') srcWarnings.push(`页面是 ${sourceEncoding} 编码，已自动识别并转换，中文不会乱码。`);
         if (livePage && livePage.missing && livePage.missing.length) srcWarnings.push(`${livePage.missing.length} 个外部资源未能离线打包（可交互原页可能显示不完整）：` + livePage.missing.slice(0, 3).join('、'));
         if (livePage && livePage.failed) srcWarnings.push('可交互原页打包失败：' + livePage.failed);

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的 · 心选生活</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4f8;font:14px -apple-system,"PingFang SC",sans-serif;color:#1c2233}
+.app{width:100%;max-width:430px;margin:0 auto;padding-bottom:72px}
+.hero{background:linear-gradient(180deg,#6b5bfa,#8b7cf6);color:#fff;padding:24px 20px 48px;border-radius:0 0 30px 30px}
+.hero h1{margin:12px 0 4px;font-size:22px}
+.vip{margin:-32px 16px 0;background:linear-gradient(120deg,#f8b26a,#f59e0b);border-radius:16px;padding:16px;color:#4a2600}
+.vip h2{margin:0 0 6px;font-size:15px}
+.assets{display:flex;margin:16px;background:#fff;border-radius:14px;padding:14px 0}
+.assets div{flex:1;text-align:center;font-size:12px;color:#6b7280}
+.assets b{display:block;font-size:17px;color:#1c2233}
+.panel{margin:0 16px 16px;background:#fff;border-radius:14px;padding:4px 0}
+.row{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid #f0f1f4}
+.row:last-child{border-bottom:0}
+.tabbar{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:100%;max-width:430px;background:#fff;display:flex;border-top:1px solid #eceef2;padding:8px 0}
+.tab{flex:1;text-align:center;font-size:11px;color:#9aa1b0}
+.tab.on{color:#4f46e5}
+</style></head>
+<body>
+<div class="app">
+  <header class="hero">
+    <h1>我的</h1>
+    <p>小美 · 心选会员</p>
+  </header>
+  <section class="vip">
+    <h2>◆ 心选会员 · 年卡</h2>
+    <p>成长值 1,280 / 2,000</p>
+  </section>
+  <section class="assets">
+    <div><b>6</b>优惠券</div><div><b>2,480</b>积分</div><div><b>12</b>收藏</div><div><b>38</b>足迹</div>
+  </section>
+  <h2 style="margin:16px">我的订单</h2>
+  <div class="panel">
+    <div class="row"><span>悠享咖啡 · 挂耳礼盒 20 包</span><span>¥89.00</span></div>
+    <div class="row"><span>轻氧瑜伽垫</span><span>¥159.00</span></div>
+    <div class="row"><span>白桃乌龙茶礼盒</span><span>¥68.00</span></div>
+  </div>
+  <h2 style="margin:16px">设置</h2>
+  <ul class="panel">
+    <li class="row"><span>消息通知</span><span>开</span></li>
+    <li class="row"><span>免打扰</span><span>关</span></li>
+    <li class="row"><span>指纹解锁登录</span><span>开</span></li>
+    <li class="row"><span>清除缓存</span><span>12.6 MB</span></li>
+    <li class="row"><span>关于</span><span>v2.4.0</span></li>
+  </ul>
+  <div class="panel"><div class="row" style="justify-content:center;color:#dc2626">退出登录</div></div>
+</div>
+<nav class="tabbar">
+  <a class="tab" href="#">首页</a><a class="tab" href="#">订单</a><a class="tab" href="#">会员</a><a class="tab on" href="#">我的</a>
+</nav>
+</body></html>
