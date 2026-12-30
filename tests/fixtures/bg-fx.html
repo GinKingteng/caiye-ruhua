@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>背景与边框效果自检</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #f8fafc; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: #0f172a; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 16px; width: 900px; }
+  .card { width: 280px; height: 110px; border-radius: 12px; padding: 12px; font-size: 13px; font-weight: 600; }
+  #lin3 { background: linear-gradient(135deg, #1d4ed8 0%, #7c3aed 40%, #ec4899 100%); color: #fff; }
+  #rad1 { background: radial-gradient(circle at 50% 50%, #fde68a 0%, #f97316 60%, #b91c1c 100%); color: #111; }
+  #rad2 { background: radial-gradient(ellipse 60% 80% at 30% 40%, #93c5fd 0%, #1d4ed8 100%); color: #fff; }
+  #rad3 { background: radial-gradient(120px 60px at 70% 50%, #a7f3d0 0%, #047857 100%); color: #062; }
+  #conic { background: conic-gradient(#ef4444, #facc15, #22c55e, #3b82f6, #ef4444); color: #fff; }
+  #rep { background: repeating-linear-gradient(45deg, #f8fafc, #f8fafc 20px, #f1f5f9 20px, #f1f5f9 40px); border: 1px solid #cbd5e1; }
+  #multishadow { background: #fff; box-shadow: 0 4px 10px rgba(15,23,42,.18), 0 16px 32px rgba(15,23,42,.12); }
+  #inset { background: #e2e8f0; box-shadow: inset 0 2px 6px rgba(15,23,42,.28); }
+  #gradshadow { background: linear-gradient(120deg, #0ea5e9, #6366f1); color: #fff; box-shadow: 0 10px 24px rgba(15,23,42,.25); }
+  #dashed { background: #fff; border: 2px dashed #2563eb; }
+  #sides { background: #fff; border-left: 6px solid #ef4444; border-right: 2px solid #22c55e; border-bottom: 4px solid #3b82f6; }
+  #corners { background: #fde68a; border-radius: 28px 4px 16px 2px; }
+  #uni { background: #dbeafe; border-radius: 12px; border: 1px solid #3b82f6; }
+</style>
+</head>
+<body>
+<h1>背景与边框效果自检</h1>
+<div class="grid">
+  <div id="lin3" class="card">三色线性渐变</div>
+  <div id="rad1" class="card">径向圆 3 停靠</div>
+  <div id="rad2" class="card">径向椭圆 60% 80%</div>
+  <div id="rad3" class="card">径向椭圆 px 尺寸</div>
+  <div id="conic" class="card">锥形渐变</div>
+  <div id="rep" class="card">重复线性渐变</div>
+  <div id="multishadow" class="card">双外阴影</div>
+  <div id="inset" class="card">内阴影</div>
+  <div id="gradshadow" class="card">渐变加阴影</div>
+  <div id="dashed" class="card">虚线边框</div>
+  <div id="sides" class="card">逐边不同边框</div>
+  <div id="corners" class="card">四角独立圆角</div>
+  <div id="uni" class="card"><div>统一圆角与边框</div></div>
+</div>
+</body>
+</html>

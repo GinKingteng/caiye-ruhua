@@ -122,6 +122,19 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
     if (enc === 'solid') return map({ 'fill-type': str('solid'), 'fill-color': cols[0] ?? int(0) });
     const from = fill?.from ?? g.from ?? { x: 0, y: 0 };
     const to = fill?.to ?? g.to ?? { x: 1, y: 1 };
+    if (g.type === 'radial' || fill?.gradientType === 1) {
+      // 径向渐变（Axure RP 11 原生 radial-gradient）：编码取自自带 Training/Prototype Starter.rp 的
+      // Style PropList —— fill-center-point + fill-axis1 + fill-axis2（两条半径轴的端点）+ offsets/colors。
+      const a2 = fill?.axis2 ?? g.axis2 ?? { x: from.x, y: to.y };
+      return map({
+        'fill-type': str('radial-gradient'),
+        'fill-center-point': map({ X: f64(from.x), Y: f64(from.y) }),
+        'fill-axis1': map({ X: f64(to.x), Y: f64(to.y) }),
+        'fill-axis2': map({ X: f64(a2.x), Y: f64(a2.y) }),
+        'fill-offsets': list(offsets.map(v => f64(v))),
+        'fill-colors': list(cols),
+      });
+    }
     return map({
       'fill-type': str('linear-gradient'),
       'fill-center-point': map({ X: f64(from.x), Y: f64(from.y) }),

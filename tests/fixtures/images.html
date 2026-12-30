@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>图片还原自检</title>
+<style>
+  body { margin: 0; padding: 20px; background: #f8fafc; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; color: #334155; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  img { display: block; }
+</style>
+</head>
+<body>
+<div class="row">
+  <img id="cov" width="200" height="100" alt="cover 图" style="object-fit:cover;border-radius:10px"
+       src="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='400'%20height='400'%3E%3Crect%20width='400'%20height='400'%20fill='%232563eb'/%3E%3Ccircle%20cx='200'%20cy='200'%20r='120'%20fill='%23f97316'/%3E%3C/svg%3E">
+  <img id="con" width="200" height="100" alt="contain 图" style="object-fit:contain;background:#e2e8f0"
+       src="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='400'%20height='400'%3E%3Crect%20width='400'%20height='400'%20fill='%232563eb'/%3E%3Ccircle%20cx='200'%20cy='200'%20r='120'%20fill='%23f97316'/%3E%3C/svg%3E">
+  <img id="nat" width="32" height="32" alt="2x 图" src="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='64'%20height='64'%3E%3Crect%20width='64'%20height='64'%20fill='%2316a34a'/%3E%3Crect%20x='16'%20y='16'%20width='32'%20height='32'%20fill='%23fde68a'/%3E%3C/svg%3E">
+  <img id="ss1" width="120" height="60" alt="srcset 图"
+       srcset="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='240'%20height='120'%3E%3Crect%20width='240'%20height='120'%20fill='%23db2777'/%3E%3C/svg%3E 1x, data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='480'%20height='240'%3E%3Crect%20width='480'%20height='240'%20fill='%23059669'/%3E%3C/svg%3E 2x"
+       src="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='240'%20height='120'%3E%3Crect%20width='240'%20height='120'%20fill='%23db2777'/%3E%3C/svg%3E">
+</div>
+<div class="row" style="margin-top:16px">
+  <div id="bg" style="width:200px;height:120px;border-radius:12px;background-image:url(&quot;data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='400'%20height='200'%3E%3Crect%20width='400'%20height='200'%20fill='%230ea5e9'/%3E%3Ccircle%20cx='300'%20cy='100'%20r='70'%20fill='%23fde68a'/%3E%3C/svg%3E&quot;);background-size:cover;background-position:center"><span>元素背景图</span></div>
+  <div id="bgrep" style="width:120px;height:80px;background-image:url(&quot;data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='20'%3E%3Crect%20width='20'%20height='20'%20fill='%23f1f5f9'/%3E%3Crect%20x='0'%20y='0'%20width='10'%20height='10'%20fill='%2394a3b8'/%3E%3C/svg%3E&quot;);background-repeat:repeat;background-size:20px 20px"><span>平铺背景图</span></div>
+</div>
+</body>
+</html>

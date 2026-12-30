@@ -5509,6 +5509,26 @@ const server = http.createServer(async (req, res) => {
           const names = clippedBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || '').slice(0, 12) + '」').join('、');
           srcWarnings.push(`页面有 ${clippedBlocks.length} 处滚动/裁剪容器含超出可视区的内容（${names}${clippedBlocks.length > 3 ? ' 等' : ''}）：Axure 原生稿不保留滚动裁剪，内容可能外溢；滚动区域请用「可交互原页」查看。`);
         }
+        // 样式兜底（不静默降级）：Axure 原生表达不了的 CSS → 栅格化或纯色兜底，把数量和范围说清楚。
+        {
+          const fbCounts = (sm.styleFallbackCounts && typeof sm.styleFallbackCounts === 'object') ? sm.styleFallbackCounts : {};
+          const fbn = k => Number(fbCounts[k]) || 0;
+          const conic = fbn('conic-gradient'), rep = fbn('repeating-gradient'), gun = fbn('gradient-unsupported');
+          if (conic) srcWarnings.push(`页面有 ${conic} 处锥形渐变（conic-gradient）：Axure 原生只支持线性/径向渐变，已按首个颜色纯色兜底（不是原生锥形）；完整效果请用「可交互原页」查看。`);
+          if (rep) srcWarnings.push(`页面有 ${rep} 处重复渐变（repeating-*-gradient）：Axure 原生渐变不支持重复平铺，已按首个颜色纯色兜底；完整效果请用「可交互原页」查看。`);
+          if (gun) srcWarnings.push(`页面有 ${gun} 处渐变无法解析成原生渐变，已按首个颜色纯色兜底；完整效果请用「可交互原页」查看。`);
+          const bstyle = fbn('border-style'), bside = fbn('border-sides');
+          if (bstyle) srcWarnings.push(`页面有 ${bstyle} 处虚线/点线边框：Axure 原生描边没有虚实样式，已按实线近似还原；完整效果请用「可交互原页」查看。`);
+          if (bside) srcWarnings.push(`页面有 ${bside} 处逐边颜色或线宽不同的边框：Axure 原生描边只有一个颜色/线宽槽位，已按首边颜色/线宽近似还原。`);
+          const crc = fbn('corner-radii');
+          if (crc) srcWarnings.push(`页面有 ${crc} 处四角圆角半径不一致：Axure 原生圆角只有一个槽位，已按最大圆角近似还原。`);
+          const ms = fbn('multi-shadow');
+          if (ms) srcWarnings.push(`页面有 ${ms} 处多重阴影：Axure 外阴影/内阴影各只有一个槽位，多层阴影已按位图还原（阴影不可再在 Axure 里逐层调整）。`);
+          const ts = fbn('transform-scale');
+          if (ts) srcWarnings.push(`页面有 ${ts} 处 CSS 缩放/斜切变换：Axure 原生只有旋转，缩放/斜切已按变换后的外接框近似还原。`);
+          const bi = fbn('background-image');
+          if (bi) srcWarnings.push(`页面有 ${bi} 处元素级背景图未能提取（跨域或资源不可读），已按底色兜底；完整效果请用「可交互原页」查看。`);
+        }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
         const tableSkips = Array.isArray(sm.nativeTableSkipped) ? sm.nativeTableSkipped : [];
         if (tableSkips.length) {
