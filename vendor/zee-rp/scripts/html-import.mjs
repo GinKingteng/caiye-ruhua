@@ -110,6 +110,15 @@ async function probeDynamicOverlays() {
   const clsOf = el => String((el && ((el.className && el.className.baseVal !== undefined) ? el.className.baseVal : el.className)) || '');
   const elems = () => Array.from(document.querySelectorAll('body *'));
   const visSet = () => { const s = new Set(); for (const el of elems()) { if (vis(el)) s.add(el); } return s; };
+  // 多视图页的 .view/[data-view]/[data-page] 容器由 detectViews 按页采集（不参与本页交互目标）；
+  // 探针把切页 tab 误当 toggle 时会让整棵视图子树（含表格→中继器）生成 toggle 动作，导致编译悬空。
+  const isViewContainer = (el) => {
+    try {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.matches && el.matches('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) return true;
+      return !!(el.closest && el.closest('[data-view],[data-page]'));
+    } catch (e) { return false; }
+  };
   let seq = 0;
   // 每轮探测一个随机 token：多视图导入里各页分别跑探针，固定从 1 开始的序号会在第 2 页起撞名，
   // 合并页面后同名节点会让导航/交互指向错误页面；随机前缀保证只在本页内自洽。
@@ -128,7 +137,15 @@ async function probeDynamicOverlays() {
         if (h) heading = String(h.innerText || h.textContent || '').split(/\n/)[0].replace(/\s+/g, ' ').trim().slice(0, 40);
       } catch (e) {}
       try { aria = String((el.getAttribute && el.getAttribute('aria-label')) || (el.getAttribute && el.getAttribute('title')) || '').replace(/\s+/g, ' ').trim().slice(0, 40); } catch (e) {}
-      meta[el.id] = { aria, heading, role: String((el.getAttribute && el.getAttribute('role')) || ''), cls: clsOf(el).slice(0, 120) };
+      // 是否 fixed 定位（或祖先 fixed）：源页的视口弹窗/遮罩在 Axure 侧按 lightbox 显示（居中于当前视口、
+      // 盖在页面所有内容之上），否则绝对定位在页面坐标原点，滚动后打开会落在视口外（u1/u10 复测发现）。
+      let fixedPos = false;
+      try {
+        for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+          if (getComputedStyle(p).position === 'fixed') { fixedPos = true; break; }
+        }
+      } catch (e) {}
+      meta[el.id] = { aria, heading, role: String((el.getAttribute && el.getAttribute('role')) || ''), cls: clsOf(el).slice(0, 120), fixed: fixedPos };
     }
     return el.id;
   };
@@ -444,7 +461,7 @@ async function probeDynamicOverlays() {
             const txt = String(e.textContent || '').trim();
             return txt.length >= 8 || !!e.querySelector('button,input,select,textarea,table,canvas');
           }).slice(0, 4);
-          if (tops.length) {
+          if (tops.length && !tops.some(isViewContainer)) {
             const tIds = tops.map(ensureId);
             const key = tid + '|' + tIds.join(',');
             if (!out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key)) {
@@ -463,7 +480,7 @@ async function probeDynamicOverlays() {
       // 不是「找内部关闭控件」型；否则原代码会去浮层内部找 closer（找不到「立即申请」以外的按钮）→ dirty 丢掉整次探针。
       try { el.click(); } catch (e) {}
       await tick(440);
-      if (hiddenRoots()) {
+      if (hiddenRoots() && !opened.some(isViewContainer)) {
         const tIds = opened.map(ensureId);
         const key = tid + '|' + tIds.join(',');
         const dup = out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key);
@@ -638,6 +655,7 @@ async function probeDynamicOverlays() {
         // 表格内部的行展开目标会被原生表格物化吞掉，不能作为独立 toggle 目标（先跳过，避免编译失败）
         if (target.closest && target.closest('table')) continue;
         if (target === tel || seenT.has(target)) continue;
+        if (isViewContainer(target)) continue;   // aria-controls 指向多视图面板（tab）不归探针管
         seenT.add(target);
         const tid = ensureId(tel); const targetId = ensureId(target);
         const beforeVis = vis(target);
@@ -743,14 +761,9 @@ async function probeDynamicOverlays() {
         if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
         else out.notes.push('prepare-missed:' + primary.triggerId);
       }
-      for (const tg of out.interactions.filter(i => i.kind === 'probe-toggle' && i.initiallyHidden)) {
-        const tel = document.getElementById(tg.triggerId);
-        const tt = tg.targetIds[0] ? document.getElementById(tg.targetIds[0]) : null;
-        if (!tel || !vis(tel) || (tt && vis(tt))) continue;
-        try { tel.click(); } catch (e) {}
-        await tick(180);
-        if (tt && vis(tt)) { out.preparedSteps.push({ type: 'toggle', id: tel.id }); out.prepared = true; }
-      }
+      // 不再把 probe-toggle（行内展开/收起，如 u7 查看详情）预先点开给第二次采集：
+      // 展开态会把后续卡片整体下推、按钮文案变成「收起详情」，采集出的初始稿留下大片空白。
+      // toggle 内容仍以原页收起态进入第一次采集的隐藏块分支（临时显示→量测→复原）。
       if (out.contextTargetId) {
         const ctel = document.getElementById(out.contextTargetId);
         if (ctel) {
@@ -2847,7 +2860,9 @@ async function extractInBrowserDom() {
               if (lm[1] === '<=' || lm[1] === '<') setRule(id, { maxLength: lm[1] === '<=' ? n : n - 1 });
             }
             const rm = /\/((?:\\.|[^\/\\\n])+)\/[gimsuy]*\s*\.\s*test\(\s*[^)]*\)/.exec(body);
-            if (rm && rm[1].startsWith('^') && rm[1].endsWith('$')) setRule(id, { pattern: rm[1] });
+            // checks 表里的 test 是「通过才合法」：空值也过不了该 test（正则/长度），所以同时是必填，
+            // 否则 formCasesFor 会给它加「非空才校验」的前置条件，留空反而通过（u6 空邮箱短路）。
+            if (rm && rm[1].startsWith('^') && rm[1].endsWith('$')) setRule(id, { pattern: rm[1], required: true });
           }
           return rules;
         };
@@ -2870,9 +2885,17 @@ async function extractInBrowserDom() {
             // 元件的 domId 是 label 的（html-import 的 LABEL 分支），引用要用 label 的 domId 才能对上节点。
             const wrapLbl = (kind === 'checkbox' || kind === 'radio') && el.closest('label') && !el.getAttribute('for') ? el.closest('label') : null;
             const cid = ixId(wrapLbl || el);
+            // 不再提前 ixShow 错误提示：让它以原页初始状态参与布局，由 walk 的隐藏块分支临时显示量测后复原，
+            // 否则会把父卡片撑高（u3/u6 复测：卡片 +307 / +427px 空白）。
             const errEl = zfErrorEl(form, el);
-            if (errEl && !ixVisible(errEl)) ixShow(errEl);
             const f = { domId: cid, kind, type: ttype, label: zfLabel(form, el), required: !!el.required };
+            // 下拉框初始占位选项（value=""）的文案：Axure 的 GetSelectedOption 返回「选项文字」而不是 value，
+            // 空值判断要用占位文案比较（u6「需求方向」/ u1「人数」默认选项 value=""、文字「请选择」，旧条件 == "" 永不命中）。
+            if (tag === 'select') {
+              const so = el.options && el.options[el.selectedIndex];
+              f.defaultOption = so ? String(so.textContent || '').trim().slice(0, 60) : '';
+              f.defaultOptionValue = so ? String(so.value == null ? '' : so.value) : '';
+            }
             const jr = el.id ? zfRules.get(el.id) : null;
             if (jr) {
               if (jr.required) { f.required = true; f.requiredInferred = true; }
@@ -2896,7 +2919,6 @@ async function extractInBrowserDom() {
           // 表单级错误块（如 u5 #fErr.form-err）：只在其所属字段唯一（唯一必填且未挂字段级错误）时才挂上
           const formErrEl = form.querySelector('.form-err,.form-error,[data-form-error],.error-summary');
           if (formErrEl) {
-            if (!ixVisible(formErrEl)) ixShow(formErrEl);
             const orphans = fields.filter(f => f.required && !f.errorDomId);
             if (orphans.length === 1) {
               orphans[0].errorDomId = ixId(formErrEl);
@@ -2916,7 +2938,6 @@ async function extractInBrowserDom() {
               }
             }
           } catch (e) {}
-          if (okEl && !ixVisible(okEl)) ixShow(okEl);
           const targetIds = [];
           // 错误提示文案为空（脚本运行时写入）的占位 span 没有尺寸、不会入稿；不要把它放进目标列表，
           // 否则 applyImportedInteractions 的「目标元件缺失」判断会把整个表单交互丢弃。
@@ -3061,13 +3082,23 @@ async function extractInBrowserDom() {
         }
       }
     } catch (e) {}
+    // 交互目标、表单错误/成功块不再提前 ixShow 让它们参与整页布局（那会把卡片/页面按展开态撑高，
+    // 折叠态出现大块空白，按钮文案也变成展开态——u3/u5/u6/u7 复测发现）。改为交给 walk 的隐藏块分支：
+    // 原状态量布局 → 临时显示量目标子树 → 立刻复原。这里记录必须纳入的交互目标（绕过菜单名/视图/表格过滤，
+    // 与旧行为「先显示再采集」能采到的目标一致）。
+    const ixMustInclude = new Set();
     try {
       for (const ix of ixInteractions) {
-        if (ix.kind === 'tabs') continue;
-        if (!ix.initiallyHidden) continue;
-        for (const id of ix.targetIds || []) {
-          const el = document.getElementById(id);
-          if (el && !ixVisible(el)) ixShow(el);
+        for (const id of [...(ix.targetIds || []), ...(ix.hideTargetIds || []), ...(ix.successDomId ? [ix.successDomId] : [])]) {
+          const el = id ? document.getElementById(id) : null;
+          if (!el) continue;
+          // 多视图页的「其他视图」由 detectViews 各自单独采集，不能当本页隐藏块重复纳入
+          // （tabs 交互的目标就是这些 .view 面板；旧「先显示」循环也跳过 tabs，这里保持一致）。
+          try {
+            if (el.matches('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) continue;
+            if (el.closest('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) continue;
+          } catch (e) {}
+          ixMustInclude.add(el);
         }
       }
     } catch (e) {}
@@ -4317,19 +4348,20 @@ async function extractInBrowserDom() {
         // 已被 ixShow 临时显示的交互目标（data-zi-ixshow）此时是可见的，走上一条 walkNode 分支，行为不变。
         // 多视图页面里“其他视图”天然是隐藏的：它们由多视图检测按页单独采集，
         // 不能当成本页的隐藏块再塞进来（否则每页都会重复收录别的视图，如 baseline-full 设置页混入报表表格）。
+        const mustKeep = ixMustInclude.has(el);
         try {
-          if (el.matches && el.matches('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
-          if (el.closest && el.closest('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
+          if (!mustKeep && el.matches && el.matches('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
+          if (!mustKeep && el.closest && el.closest('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
         } catch (e) {}
         // 悬停/点击弹出的菜单、下拉、建议、提示由交互采集负责（它们本来就是初始隐藏），
         // 这里再收录会与交互目标重复、名字被重命名后产生悬空「初始隐藏」动作。
         try {
           const _hk = `${String(el.className || '')} ${String(el.id || '')}`;
-          if (/(^|[\s_-])(menus?|submenu|dropdown|popover|autocomplete|suggest|suggestions|tooltip)([\s_-]|$)/i.test(_hk)) return null;
+          if (!mustKeep && /(^|[\s_-])(menus?|submenu|dropdown|popover|autocomplete|suggest|suggestions|tooltip)([\s_-]|$)/i.test(_hk)) return null;
         } catch (e) {}
         // 表格内部的隐藏行/单元格交给表格模型（rowHidden/detailHeights）处理，不在这里逐格入稿，
         // 否则会给随后被中继器替换掉的单元格生成悬空的「初始隐藏」动作。
-        try { if (el.closest && el.closest('table')) return null; } catch (e) {}
+        try { if (!mustKeep && el.closest && el.closest('table')) return null; } catch (e) {}
         // 只纳入「有内容」的隐藏块：纯空占位（例如 u3 初始无字的 .err span，文案由脚本校验时写入）
         // 不凭空造空元件；这类动态内容不在本包保证范围。
         const probeText = String(el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -5686,6 +5718,37 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   };
   // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
   const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close' || k === 'form';
+  // 弹窗遮罩若是一个包住卡片/表单的大容器（如 .overlay 内含 .modal），把 hide 绑在大容器上会让
+  // 点击卡片内部也向上冒泡触发关闭（u5/u10 复测：点输入框/标题/文本整窗关闭）。此时改绑到该容器的
+  // 整幅背景子形状（leaf 且面积≈容器，如 bg-...）：只有点遮罩空白处才命中它，点卡片内容不命中。
+  const maskHostOf = (node) => {
+    if (!node || !Array.isArray(node.children) || !node.children.length) return null;
+    if (!(Number(node.w) > 0 && Number(node.h) > 0)) return null;
+    if (subtreeOf([node]).length - 1 < 6) return null;
+    for (const ch of node.children) {
+      const leaf = !Array.isArray(ch.children) || ch.children.length === 0;
+      if (leaf && ch.w >= node.w * 0.85 && ch.h >= node.h * 0.85) return ch;
+    }
+    // 背景是容器自身的 fill（没有独立背景子形状，如 .overlay 含 .modal）：把 fill 拆成一个最底层的
+    // 遮罩底形状，hide 绑到它上面——点遮罩空白命中它，点卡片/表单（在它上面）不会命中，也不会冒泡到它。
+    if (node.fill || node.gradient) {
+      const bgId = `${node.id}__maskbg`;
+      const existing = node.children.find(ch => ch && ch.id === bgId);
+      if (existing) return existing;
+      const bg = {
+        id: bgId, type: 'box', name: `bg-${node.name || node.id}`,
+        x: 0, y: 0, w: node.w, h: node.h,
+        ...(node.fill ? { fill: node.fill } : {}),
+        ...(node.gradient ? { gradient: node.gradient } : {}),
+      };
+      delete node.fill;
+      delete node.gradient;
+      node.children.unshift(bg);
+      try { if (state.parentOf) state.parentOf.set(bg.id, node); } catch (e) {}
+      return bg;
+    }
+    return null;
+  };
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
   for (const ix of interactions) {
@@ -5811,23 +5874,25 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     const errNodes = fields.map(f => (f.errorDomId ? nodeOf(f.errorDomId) : null));
     const successNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
     const formNode = ix.formDomId ? nodeOf(ix.formDomId) : null;
-    const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id, duration: 0 }));
-    const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id, duration: 0 }] : [];
+    // 初始隐藏时整棵子树都被打上 hidden（Axure 里容器隐藏不会连带隐藏子元件），
+    // 因此显示/隐藏错误提示与成功块时必须覆盖整棵子树，否则只显示一个空壳（u1/u3/u6 复测发现）。
+    const subtreeVis = (node, type) => (node ? subtreeOf([node]).map(x => ({ type, target: x.id, duration: 0 })) : []);
+    const hideAllErrors = errNodes.filter(Boolean).flatMap(n => subtreeVis(n, 'hide'));
+    const hideSuccess = subtreeVis(successNode, 'hide');
     // 成功块在表单外时才隐藏表单容器（成功块在表单内会被一起藏掉，u1 源页本身也保留表单）；
     // 没有可编辑表单容器就不猜，改为如实 warning。
     const canHideForm = !!(successNode && !ix.successInsideForm);
-    const hideForm = canHideForm && formNode ? [{ type: 'hide', target: formNode.id, duration: 0 }] : [];
+    const hideForm = canHideForm && formNode ? subtreeVis(formNode, 'hide') : [];
     const cases = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
       // 先隐藏其它字段的错误提示（if/else-if 组只执行首个命中 case，避免旧提示残留）
       for (let i = 0; i < fields.length; i++) {
         if (i === fields.indexOf(f)) continue;
-        const en = errNodes[i];
-        if (en) acts.push({ type: 'hide', target: en.id, duration: 0 });
+        if (errNodes[i]) acts.push(...subtreeVis(errNodes[i], 'hide'));
       }
       const en = errNodes[fields.indexOf(f)];
-      if (en) acts.push({ type: 'show', target: en.id, duration: 0 });
+      if (en) acts.push(...subtreeVis(en, 'show'));
       if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
       acts.push(...hideSuccess);
       if (!en && f.errorDomId && !String(f.errorText || '').trim()) {
@@ -5846,6 +5911,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       if (f.required) {
         let when;
         if (f.node.type === 'checkbox' || f.node.type === 'radio') when = { op: '==', left: { widget: { ref: `${f.node.id}.checked` } }, right: false };
+        else if (f.node.type === 'combobox' && f.defaultOption && f.defaultOptionValue === '') when = { op: '==', left: textRef(f), right: f.defaultOption };
         else when = { op: '==', left: textRef(f), right: '' };
         pushViolation(f, when, `${label}未填写：显示错误提示`);
       }
@@ -5879,7 +5945,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
     }
     // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
-    const successActs = successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [];
+    const successActs = subtreeVis(successNode, 'show');
     const okLabel = canHideForm && hideForm.length
       ? '校验通过：隐藏错误提示、隐藏表单并显示成功提示'
       : '校验通过：隐藏错误提示并显示成功提示';
@@ -6087,6 +6153,14 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const pw = Math.max(32, Math.round(Math.max(...pos.map(p => p.ax + (Number(p.n.w) || 0))) - panelX));
       const ph = Math.max(32, Math.round(Math.max(...pos.map(p => p.ay + (Number(p.n.h) || 0))) - panelY));
       const copies = pos.map(p => ({ old: p.n, copy: { ...p.n, x: Math.round(p.ax - panelX), y: Math.round(p.ay - panelY) } }));
+      // 折进面板的内容由面板整体负责显隐：子元件若带 hidden 会生成页面 OnLoad 隐藏，
+      // 只显示面板时子元件仍然藏着 → 打开是空壳（u10 退出弹窗复测发现）。
+      const clearHiddenDeep = (n) => {
+        if (!n || typeof n !== 'object') return;
+        delete n.hidden;
+        if (Array.isArray(n.children)) for (const ch of n.children) clearHiddenDeep(ch);
+      };
+      for (const { copy } of copies) clearHiddenDeep(copy);
       for (const { old } of copies) {
         const par = state.parentOf?.get(old.id);
         if (par && Array.isArray(par.children)) par.children = par.children.filter(ch => ch !== old);
@@ -6107,13 +6181,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       state.rootNode.children.push(panelNode);
       state.parentOf?.set(panelId, state.rootNode);
       for (const d of domList) overlayPanelOfDom.set(d, panelId);
-      overlayPanels.push({ id: panelId, name: panelName, nodes: nodeSet.size });
+      // 浮层根（或祖先）是 fixed 定位 → 该面板按 lightbox 显示（居中于当前视口、盖住页面内容）。
+      const anyFixed = domList.some(d => probeIxs.some(ix => ix.meta && ix.meta[d] && ix.meta[d].fixed));
+      overlayPanels.push({ id: panelId, name: panelName, nodes: nodeSet.size, fixed: anyFixed });
       report.items.push({ kind: 'probe-panel', status: 'folded', panel: panelId, name: panelName, state: 's1', nodes: nodeSet.size, targets: domList.slice() });
     }
   }
   // 折叠后的模态面板集合：modal / modal-close 的目标 DOM 若折进了面板，该面板应走 lightbox 模态显示。
   // 必须在下面的交互转换循环之前算好（probe-show 的 addShow 会用到）。
   const modalPanelIds = new Set();
+  for (const op of overlayPanels) if (op.fixed) modalPanelIds.add(op.id);
   for (const ix of interactions) {
     if (ix.kind !== 'modal' && ix.kind !== 'modal-close') continue;
     for (const id of ix.targetIds || []) {
@@ -6207,6 +6284,8 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       } else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
+      // 与 probe-hide 同理：容器型遮罩改绑到整幅背景子形状，避免点卡片内内容误关。
+      const closeHost = maskHostOf(trigger) || trigger;
       const closeKey = `${trigger.id}|${targets.map(t => (t ? t.id : '?')).join(',')}`;
       if (seenModalClose.has(closeKey)) continue;
       seenModalClose.add(closeKey);
@@ -6216,11 +6295,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）。
         // 复位动作必须排在 hide 之前：Axure 运行时 SetCheckState/SetSelectedOption 对已隐藏的控件不生效。
         const resets = resetActionsFor(ix.resets);
-        for (const a of resets) (ix.dedupe ? pushModal : push)(trigger, ev, a);
-        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
+        for (const a of resets) (ix.dedupe ? pushModal : push)(closeHost, ev, a);
+        (ix.dedupe ? pushModal : push)(closeHost, ev, { type: 'hide', target: foldPanel, duration: 0 });
         if (resets.length) modalResetPlans.push({ panelId: foldPanel, resets: ix.resets });
       } else {
-        for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
+        for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(closeHost, ev, { type: 'hide', target: t.id });
       }
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
@@ -6262,7 +6341,8 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         }
       }
       if (ix.kind === 'probe-hide') {
-        for (const host of hosts) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
+        const mh = maskHostOf(trigger);
+        for (const host of (mh ? [mh] : hosts)) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
       } else {
         for (const host of hosts) {
           for (const id of ix.targetIds || []) eachTarget(id, tid => addShow(host, tid));
@@ -6570,7 +6650,9 @@ function annotateNativeTableModels(models, state) {
         if (ctl.onchange) warn(model, { kind: 'row-control-event', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的输入控件「${ctl.text || ctl.tag}」的 change/input 行为未还原（已保留为行模板内的独立控件）`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
         continue;
       }
-      if (!hasLinkAction && !ctl.expand) {
+      // 行模板控件已有任何可点击动作（探针/静态采集生成的 show/hide/toggle 等）时，不再报「点击行为未还原」。
+      const hasAnyClick = Array.isArray(node.on?.click) && node.on.click.length > 0;
+      if (!hasLinkAction && !ctl.expand && !hasAnyClick) {
         const reason = ctl.onclick ? `onclick="${String(ctl.onclick).slice(0, 80)}" 超出静态可还原范围` : '没有可识别的链接/跳转目标';
         warn(model, { kind: 'row-control-action', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的控件「${ctl.text || ctl.tag}」点击行为未还原（${reason}），已保留为行模板内的独立按钮/控件，需要手动补交互`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag, tag: ctl.tag });
       }
@@ -6879,6 +6961,10 @@ export async function importHtmlToRp1Spec(input, {
           } else if (pr.sideEffect) {
             // 确认类关闭带页面副作用（u10 确认退出：昵称变「未登录」）：不二次采集，避免把副作用状态采进产物；
             // 把探针交互并入初始产物（弹窗隐藏内容已在第二轮入稿，节点/目标可解析）。
+            extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
+          } else {
+            // 探针只发现了可点击显隐（如行内 toggle），没有留下可二次采集的准备态：
+            // 不重新采集（保持原页初始布局），只把探针交互并入第一次采集的树。
             extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
           }
         }

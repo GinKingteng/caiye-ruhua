@@ -5496,7 +5496,11 @@ const server = http.createServer(async (req, res) => {
           console.error(`[import] views=${views.length} navById=${navById.size} navToPage=${JSON.stringify([...navToPage])}`);
         }
 
-        let rp1 = mergePages(pages, { navById, navToPage });
+        // 多视图切换链接（detectViews 采集时给导航按钮注入的跨页 goto）不来自源页面交互报告，
+        // 单独计数披露，避免「converted 0 / 未转换 38」与 rp 里实际存在的 goto 看起来互相矛盾（u8 复测 N1）。
+        const navState = { navById, navToPage, viewNavLinks: 0 };
+        let rp1 = mergePages(pages, navState);
+        const viewNavLinks = navState.viewNavLinks || 0;
         guard();
         if (!rp1) return send(res, 422, { ok: false, error: '这个 HTML 里没提取到可见内容' });
         rp1 = sanitizeRp1(rp1).text;
@@ -5504,6 +5508,7 @@ const server = http.createServer(async (req, res) => {
         const interactionSummary = buildInteractionSummary({
           rp1Text: rp1,
           importSummaries: pages.map((p) => p.summary).filter(Boolean),
+          viewNavLinks,
         });
         // 移动端 375 页面：画板按视口 375×812 出稿，而不是被内容边界裁成 343×228
         if (mobileVp.mobile) {
@@ -5542,7 +5547,8 @@ const server = http.createServer(async (req, res) => {
           if (ixDetected > 0 && (ixDropped > 0 || ixSkipped > 0)) {
             const dropText = fmtKinds(ix.droppedByKind || ix.skippedByKind);
             const skipText = ixSkipped > 0 ? `，另有 ${ixSkipped} 个已跳过自动识别${fmtKinds(ix.skippedOnlyByKind)}` : '';
-            srcWarnings.push(`交互还原提示：检测到 ${ixDetected} 个交互，已转换为 ${ixConverted} 个，${ixDropped} 个未转换${dropText}${skipText}。未转换的交互不会出现在 Axure 原生稿中，需要手动补；完整交互请用「可交互原页」查看。`);
+            const navNote = Number(ix.viewNavLinks) > 0 ? `；另有 ${ix.viewNavLinks} 个多视图切换跳转由工具按视图检测自动生成（不计入以上源页面交互数）` : '';
+            srcWarnings.push(`交互还原提示：检测到 ${ixDetected} 个交互，已转换为 ${ixConverted} 个，${ixDropped} 个未转换${dropText}${skipText}${navNote}。未转换的交互不会出现在 Axure 原生稿中，需要手动补；完整交互请用「可交互原页」查看。`);
           }
           const ixListeners = Number(ix.listenerDetected) || 0;
           if (ixListeners > 0) {
@@ -6445,6 +6451,7 @@ function mergePages(pages, navs = {}) {
           const target = navToPage.get(nk);
           if (!target) return m0;
           // DSL 里事件要带 + 前缀（+click=...），link= 不是合法属性，会被忽略
+          navs.viewNavLinks = (Number(navs.viewNavLinks) || 0) + 1;
           return `${indent}${kind} #${wid} ${dims} ${rest} +click="goto ${target}"`;
         });
     }

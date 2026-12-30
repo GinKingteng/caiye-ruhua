@@ -1255,13 +1255,16 @@ export function summarizeRp1Interactions(rp1Text) {
       while (declStack.length && declStack[declStack.length - 1].indent >= indent) declStack.pop();
       declStack.push({ indent, idx: lineNo });
       // 行内事件属性 +click="…" / +on.click=[…] / +mouseover=…
-      const attrRe = /\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)=/g;
+      const attrRe = /\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)=?/g;
       let am;
       while ((am = attrRe.exec(line))) {
         const evRaw = am[1];
         const ev = evRaw.replace(/^on\./, '');
         if (!_RP1_EVENTS.has(ev) && !_RP1_EVENTS.has(evRaw)) continue;
-        const vs = am.index + am[0].length;
+        // 事件值有两种写法：+click="..." / +click=[...] / +click={...}，以及多 case 的 +on.click {json}（无等号、空格分隔）
+        let vs = am.index + am[0].length;
+        while (line[vs] === ' ') vs++;
+        if (line[vs] === '=') { vs++; while (line[vs] === ' ') vs++; }
         let val = null, vend = vs;
         const c0 = line[vs];
         if (c0 === '"') {
@@ -1281,11 +1284,14 @@ export function summarizeRp1Interactions(rp1Text) {
       continue;
     }
     if (/^\s*\+/.test(line)) {
-      const hm = /^\s*\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*):\s*$/.exec(line);
+      // 块级事件两种写法：+click:（多行）与 +on.click {json}（一行多 case，表单校验用）
+      const hm = /^\s*\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)\s*:?\s*(.*)$/.exec(line);
       if (hm) {
         const ev = hm[1].replace(/^on\./, '');
         if (_RP1_EVENTS.has(ev) || _RP1_EVENTS.has(hm[1])) {
           addEvent(ev);
+          const rest = String(hm[2] || '').trim();
+          if (rest) countInlineActions(rest);
           if (declStack.length) eventDecls.add(declStack[declStack.length - 1].idx);
         }
       }
@@ -1304,7 +1310,7 @@ export function summarizeRp1Interactions(rp1Text) {
  * 组装 interactionSummary：rp1 文本统计 + 合并校验 warning +（可选）导入报告。
  * 稳定字段：schemaVersion, pages, actions, interactiveWidgets, states, warnings, warningsCount。
  */
-export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null, ix = null } = {}) {
+export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null, ix = null, viewNavLinks = 0 } = {}) {
   const stats = summarizeRp1Interactions(rp1Text);
   const warnings = (mergeWarnings || []).map((w) => (typeof w === 'string' ? w : ((w && w.message) || String(w)))).filter(Boolean);
   const out = {
@@ -1397,6 +1403,7 @@ export function buildInteractionSummary({ rp1Text = '', importSummaries = [], me
     }
     if (droppedItems.length) out.droppedItems = droppedItems;
   }
+  if (Number(viewNavLinks) > 0) out.viewNavLinks = Number(viewNavLinks);
   if (layout) out.layout = layout;
   if (capture) { out.statesCaptured = Number(capture.captured) || 0; out.statesFailed = Number(capture.failed) || 0; }
   // M1 交互版报告：开启时带 {enabled, applied, skipped, interactions[]}；默认关不写（旧产物摘要不变）。
