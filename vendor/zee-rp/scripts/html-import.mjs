@@ -110,6 +110,15 @@ async function probeDynamicOverlays() {
   const clsOf = el => String((el && ((el.className && el.className.baseVal !== undefined) ? el.className.baseVal : el.className)) || '');
   const elems = () => Array.from(document.querySelectorAll('body *'));
   const visSet = () => { const s = new Set(); for (const el of elems()) { if (vis(el)) s.add(el); } return s; };
+  // 多视图页的 .view/[data-view]/[data-page] 容器由 detectViews 按页采集（不参与本页交互目标）；
+  // 探针把切页 tab 误当 toggle 时会让整棵视图子树（含表格→中继器）生成 toggle 动作，导致编译悬空。
+  const isViewContainer = (el) => {
+    try {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.matches && el.matches('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) return true;
+      return !!(el.closest && el.closest('[data-view],[data-page]'));
+    } catch (e) { return false; }
+  };
   let seq = 0;
   // 每轮探测一个随机 token：多视图导入里各页分别跑探针，固定从 1 开始的序号会在第 2 页起撞名，
   // 合并页面后同名节点会让导航/交互指向错误页面；随机前缀保证只在本页内自洽。
@@ -128,7 +137,15 @@ async function probeDynamicOverlays() {
         if (h) heading = String(h.innerText || h.textContent || '').split(/\n/)[0].replace(/\s+/g, ' ').trim().slice(0, 40);
       } catch (e) {}
       try { aria = String((el.getAttribute && el.getAttribute('aria-label')) || (el.getAttribute && el.getAttribute('title')) || '').replace(/\s+/g, ' ').trim().slice(0, 40); } catch (e) {}
-      meta[el.id] = { aria, heading, role: String((el.getAttribute && el.getAttribute('role')) || ''), cls: clsOf(el).slice(0, 120) };
+      // 是否 fixed 定位（或祖先 fixed）：源页的视口弹窗/遮罩在 Axure 侧按 lightbox 显示（居中于当前视口、
+      // 盖在页面所有内容之上），否则绝对定位在页面坐标原点，滚动后打开会落在视口外（u1/u10 复测发现）。
+      let fixedPos = false;
+      try {
+        for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+          if (getComputedStyle(p).position === 'fixed') { fixedPos = true; break; }
+        }
+      } catch (e) {}
+      meta[el.id] = { aria, heading, role: String((el.getAttribute && el.getAttribute('role')) || ''), cls: clsOf(el).slice(0, 120), fixed: fixedPos };
     }
     return el.id;
   };
@@ -152,19 +169,24 @@ async function probeDynamicOverlays() {
       return hasControl || txt.length > 80;
     });
   };
-  const CLOSE_WORDS = /^(关闭|关闭弹窗|关闭窗口|取消|返回|完成|确定|×|✕|✖|╳|x|close|cancel|done|ok)$/i;
+  // 关闭语义词：除了「关闭/取消/×」，真实页面常用「我知道了 / 好的 / 明白」这类确认文案（u1 规则弹窗）。
+  const CLOSE_WORDS = /^(关闭|关闭弹窗|关闭窗口|取消|返回|完成|确定|确认|我知道了|知道了|好的|明白|了解|×|✕|✖|╳|x|close|cancel|done|ok|got it|confirm)$/i;
+  const CLOSE_HINT = /^(关闭|取消|返回|完成|确定|确认|我知道了|知道了|好的|明白|了解|close|cancel|done|ok|got it|confirm)/i;
   const findCloser = (el) => {
-    const list = Array.from(el.querySelectorAll('button,[role="button"],a,[data-close],[data-dismiss],[aria-label]')).filter(c => c !== el && vis(c));
+    const list = Array.from(el.querySelectorAll('button,[role="button"],a,[data-close],[data-dismiss],[aria-label],[class*="close"],[class*="cancel"]')).filter(c => c !== el && vis(c));
     let best = null, bestScore = 0;
     for (const c of list) {
       const text = String(c.textContent || '').trim().replace(/\s+/g, ' ');
       const aria = String(c.getAttribute('aria-label') || c.getAttribute('title') || '');
       const cls = clsOf(c);
+      const attrs = Array.from(c.attributes || []).map(a => a.name).join(' ');
       let sc = 0;
       if (CLOSE_WORDS.test(text)) sc += 2;
+      else if (text.length <= 14 && CLOSE_HINT.test(text)) sc += 1;
       if (/close|dismiss/i.test(cls)) sc += 2;
       if (/关闭|close|dismiss/i.test(aria)) sc += 1;
-      if (c.hasAttribute('data-close') || c.hasAttribute('data-dismiss')) sc += 2;
+      // data-close-rule / data-dismiss-xxx 这类自定义关闭属性（u1 规则弹窗）也算
+      if (c.hasAttribute('data-close') || c.hasAttribute('data-dismiss') || /data-(close|dismiss)/i.test(attrs)) sc += 2;
       if (sc > bestScore) { bestScore = sc; best = c; }
     }
     return best;
@@ -207,8 +229,28 @@ async function probeDynamicOverlays() {
     // 探针会真的点按钮、派发右键：如果页面因此切了视图、换了内容（导航跳转、筛选、提交…），
     // 立刻记 dirty 并放弃二次采集与这次探测记录（调用方只在 prepared 时采用），避免把别的页面/状态
     // 当成当前页采回来（多视图站点尤其重要）。只比较可见文本 + URL，正常「打开弹窗 → 关闭」会回到同一签名。
+    // 可见文本签名：必须跳过 opacity:0 / display:none / visibility:hidden 的子树。
+    // 否则 JS 打开的 opacity:0 浮层（u4 订单详情）在打开时被按行填充文本、关闭后仍留在 DOM 里，
+    // innerText 仍会返回这些文本 → 打开→填充→关闭被误判成「切页」（drifted），整次探针记录被丢弃。
     const tokOf = () => {
-      try { return String(document.body.innerText || '').split(/\s+/).map(s => s.trim()).filter(Boolean); } catch (e) { return []; }
+      try {
+        const toks = [];
+        const walk = (n) => {
+          if (!n) return;
+          if (n.nodeType === 3) {
+            const t = String(n.nodeValue || '').trim();
+            if (t) for (const w of t.split(/\s+/)) if (w) toks.push(w);
+            return;
+          }
+          if (n.nodeType !== 1) return;
+          if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.tagName)) return;
+          let cs; try { cs = getComputedStyle(n); } catch (e) { return; }
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05)) return;
+          for (const c of n.childNodes) walk(c);
+        };
+        walk(document.body);
+        return toks;
+      } catch (e) { return []; }
     };
     const onlyIn = (a, b) => {
       const m = new Map();
@@ -218,7 +260,9 @@ async function probeDynamicOverlays() {
       return n;
     };
     const initialHref = String(location.href);
-    const initialTok = tokOf();
+    // let：确认类关闭（u10「确认退出」）会改页面文案（昵称→未登录），基线与 URL 不变的文本变化
+    // 按「副作用」刷新基线，而不是把整次探针当切页丢掉。
+    let initialTok = tokOf();
     const drifted = (tag) => {
       const now = tokOf();
       const added = onlyIn(now, initialTok);
@@ -258,6 +302,11 @@ async function probeDynamicOverlays() {
     // ── 1. 可见的「打开型」按钮 ──
     const OPEN_RE = /弹窗|弹框|对话框|modal|dialog|popup/i;
     const OPEN_WEAK = /打开|详情|查看|设置|编辑|新增|新建|添加|预览|放大|全屏|open|view|detail|settings|edit|add|new|preview/i;
+    // 触发器语义不只写在按钮文字里：真实页面常见 data-open-rule 这类自定义属性（u1 四个入口）、
+    // id=openLogout（u10 退出登录）、article[onclick="openDetail('t1')"]（u5 卡片整块可点）。
+    // 命中这些信号也必须作为候选，否则探针一个按钮都不会点。
+    const TRIGGER_KEY = /open|show|toggle|expand|reveal|modal|dialog|popup|detail|dismiss|rule/i;
+    const ONCLICK_VERB = /open|show|toggle|detail|modal|dialog|popup|display|hidden|classList|style\s*\./i;
     const cands = [];
     const seen = new Set();
     const clickables = Array.from(document.querySelectorAll('button,[role="button"],[onclick],input[type="button"],input[type="submit"],a.btn,.btn,.button'));
@@ -265,17 +314,32 @@ async function probeDynamicOverlays() {
       if (!el || seen.has(el) || !vis(el)) continue;
       seen.add(el);
       if (el.closest('[class*="toast"],[class*="tooltip"]')) continue;
-      const label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
-      if (!label || label.length > 48) continue;
+      // 单元格整行 tr[onclick] 不给行本身记交互：原生表格/中继器会把行物化成「表格行 N」模板，
+      // 行级 show 绑定时找不到该元件（Expected exactly one widget 表格行 2, found 0，u5 列表页直接 500）。
+      // 行内按钮（td button，如 u4 的「查看」）仍保留为候选。
+      if (el.tagName === 'TR') continue;
+      let label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+      // 整块可点的卡片/表格行（u5 article[onclick]）文本远超 48 字：截断而不是丢弃
+      if (label.length > 48) label = label.slice(0, 48);
       let score = 0;
-      if (OPEN_RE.test(label)) score += 3;
-      if (OPEN_WEAK.test(label)) score += 1;
+      if (label) {
+        if (OPEN_RE.test(label)) score += 3;
+        if (OPEN_WEAK.test(label)) score += 1;
+      }
       // AI 生成的弹窗按钮文案常常是业务动作（如「执行调整」「提交订单」），不会含 open/打开。
       // 只要按钮显式声明了弹窗语义，就必须作为探针候选，否则这类弹窗只能退回多控件平铺显隐。
       if (el.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]')) score += 4;
+      // aria-expanded / aria-controls（u7 查看详情手风琴）
+      if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-controls')) score += 2;
+      // id / class / data-* 属性名里的触发语义（data-open-rule、openLogout…）
+      const attrNames = Array.from(el.attributes || []).map(a => a.name).join(' ');
+      const sig = `${el.id || ''} ${clsOf(el)} ${attrNames}`;
+      if (TRIGGER_KEY.test(sig)) score += 2;
       // 内联 onclick 直接显示隐藏容器（文字没线索，如「内联 onclick」）：看它引用的元素开局时是否不可见
       const oc = String((el.getAttribute && el.getAttribute('onclick')) || '');
-      if (!score && oc) {
+      if (oc) {
+        // 函数名/语句里有显示隐藏动作（openDetail('t1') / style.display / classList.add）
+        if (ONCLICK_VERB.test(oc)) score += 2;
         const refs = oc.match(/getElementById\(['"][^'"]+['"]\)|querySelector\(['"]#[^'"\s]+['"]\)/g) || [];
         for (const frag of refs) {
           const idm = frag.match(/\(['"]#?([^'"\s]+)['"]\)/);
@@ -284,24 +348,153 @@ async function probeDynamicOverlays() {
         }
       }
       if (score <= 0) continue;
-      cands.push({ el, score, label });
+      cands.push({ el, score, label: label || sig.trim().slice(0, 24) });
     }
     cands.sort((a, b) => b.score - a.score);
 
+    // 一次点击后「打开」的浮层：返回可见的浮层根（含控件或长文本）与独立遮罩（mask/backdrop/overlay 大底面、无控件）。
+    // 只看「点击后从不可见变可见」的元素（before=visSet），所以 [hidden] / display:none / opacity:0 / .hidden 都能命中。
+    const isRootMaskLike = (e) => /(mask|backdrop|scrim|overlay|遮罩)/i.test(`${e.id || ''} ${clsOf(e)}`)
+      && (() => { const r = e.getBoundingClientRect(); return r.width * r.height > window.innerWidth * window.innerHeight * 0.2; })();
+    const overlayOn = (before) => {
+      const appeared = [];
+      for (const e of elems()) { if (!before.has(e) && vis(e)) appeared.push(e); }
+      const aset = new Set(appeared);
+      const tops = appeared.filter(e => {
+        let p = e.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) { if (aset.has(p)) return false; p = p.parentElement; }
+        return true;
+      });
+      const roots = [], masks = [];
+      for (const e of tops) {
+        const r = e.getBoundingClientRect();
+        if (r.width * r.height < 6000) continue;
+        const cls = clsOf(e);
+        if (/toast|tooltip|popover|notification/i.test(cls)) continue;
+        const hasControl = !!e.querySelector('button,input,select,textarea,a[href],canvas,table,[role="button"]');
+        const txt = (e.innerText || e.textContent || '').trim();
+        // 独立遮罩（u4 #mask 这类只有背景色、没有控件与文本的全屏兄弟）
+        if (isRootMaskLike(e) && !hasControl && txt.length < 40) { masks.push(e); continue; }
+        if (!hasControl && txt.length <= 80) continue;
+        roots.push(e);
+      }
+      return { roots, masks };
+    };
+    // 关闭入口：按「文字 / aria-label / data-close* / close 类」评分（u1 的 ×、我知道了、data-close-rule；u10 确认退出/取消）
+    const findClosers = (el, seenCl) => {
+      const out2 = [];
+      let list = [];
+      try { list = Array.from(el.querySelectorAll('button,[role="button"],a,[aria-label],[class*="close"],[class*="cancel"]')); } catch (e) { list = []; }
+      for (const c of list) {
+        if (c === el || !vis(c) || seenCl.has(c)) continue;
+        seenCl.add(c);
+        // 遮罩（点空白处关闭）不是「关闭按钮」：它由 findMasks 单独实测，避免把无 JS 监听的
+        // 遮罩当成关闭控件点击后还开着 → 被误判成「切页」把整次探针丢掉（modal-overlay 夹具）。
+        if (isRootMaskLike(c)) continue;
+        const text = String(c.textContent || '').trim().replace(/\s+/g, ' ');
+        const aria = String(c.getAttribute('aria-label') || c.getAttribute('title') || '');
+        const cls = clsOf(c);
+        const attrs = Array.from(c.attributes || []).map(a => a.name).join(' ');
+        let sc = 0;
+        if (text && text.length <= 14 && CLOSE_WORDS.test(text)) sc += 2;
+        else if (text && text.length <= 14 && CLOSE_HINT.test(text)) sc += 1;
+        if (aria && /关闭|取消|close|cancel|dismiss/i.test(aria)) sc += 2;
+        if (/data-(close|dismiss)/i.test(attrs)) sc += 2;
+        if (/(^|[\s_-])(close|dismiss|cancel|icon-close|modal-close|btn-close)([\s_-]|$)/i.test(cls)) sc += 1;
+        if (sc > 0) out2.push({ el: c, sc });
+      }
+      out2.sort((a, b) => b.sc - a.sc);
+      return out2.slice(0, 5).map(x => x.el);
+    };
+    // 遮罩候选：独立遮罩（loose masks）+ 浮层根自身像遮罩（.mask/.overlay 根，u5/u10）+ 根内部的遮罩子元素（u1 .modal-mask）
+    const findMasks = (roots, looseMasks) => {
+      const out2 = [];
+      const add = m => { if (m && !out2.includes(m) && vis(m) && out2.length < 8) out2.push(m); };
+      for (const m of looseMasks) add(m);
+      for (const r of roots) {
+        if (isRootMaskLike(r)) add(r);
+        let all = [];
+        try { all = Array.from(r.querySelectorAll('*')); } catch (e) { all = []; }
+        for (const m of all) {
+          if (m === r || !vis(m)) continue;
+          const nm = `${m.id || ''} ${clsOf(m)}`;
+          let attrs = '';
+          try { attrs = Array.from(m.attributes || []).map(a => a.name).join(' '); } catch (e) {}
+          if (!/(mask|backdrop|scrim|overlay|遮罩)/i.test(nm) && !/data-(close|dismiss)/i.test(attrs)) continue;
+          const rr = m.getBoundingClientRect();
+          if (rr.width * rr.height > window.innerWidth * window.innerHeight * 0.2 && !m.querySelector('button,input,select,textarea,[role="button"]')) add(m);
+        }
+      }
+      return out2;
+    };
+    const closeCache = new Map();
+
     // ── 2. 每个候选：点击 → 等渲染 → diff 新容器 → 记录 → 关闭还原 ──
-    for (const cand of cands.slice(0, 6)) {
+    for (const cand of cands.slice(0, 24)) {
+      if (out.dirty) break;
       const el = cand.el;
       if (!vis(el)) continue;
       const tid = ensureId(el);
       const before = visSet();
+      const beforeTok0 = tokOf();
       try { el.click(); } catch (e) { continue; }
       // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
       await tick(520);
-      const opened = appearedTop(before);
-      if (!opened.length) { out.notes.push('click-no-overlay:' + tid); if (drifted(tid + ' ' + (cand.label || ''))) break; continue; }
+      const ov = overlayOn(before);
+      const opened = ov.roots;
+      if (!opened.length) {
+        // 没有出现「浮层样」容器：可能是手风琴/折叠（accordion-toggle 门禁：.acc-head 展开小文本块、#fold-toggle 收起可见块）。
+        // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
+        // 否则才按 drifted 判切页（原行为）。不这样做的话，候选阶段点一下折叠按钮就会把页面判成切页、丢掉整次探针。
+        const afterVis = visSet();
+        try { el.click(); } catch (e) {}
+        await tick(420);
+        if (tokOf().join('\u0001') === beforeTok0.join('\u0001')) {
+          const changed = [];
+          for (const e of before) if (!afterVis.has(e)) changed.push(e);
+          for (const e of afterVis) if (!before.has(e)) changed.push(e);
+          const cset = new Set(changed);
+          const tops = changed.filter(e => {
+            if (!e || e.nodeType !== 1) return false;
+            let p = e.parentElement;
+            while (p && p !== document.body && p !== document.documentElement) { if (cset.has(p)) return false; p = p.parentElement; }
+            const txt = String(e.textContent || '').trim();
+            return txt.length >= 8 || !!e.querySelector('button,input,select,textarea,table,canvas');
+          }).slice(0, 4);
+          if (tops.length && !tops.some(isViewContainer)) {
+            const tIds = tops.map(ensureId);
+            const key = tid + '|' + tIds.join(',');
+            if (!out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key)) {
+              out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+            }
+            out.notes.push('toggle-small:' + tid);
+            continue;
+          }
+        }
+        out.notes.push('click-no-overlay:' + tid);
+        if (drifted(tid + ' ' + (cand.label || ''))) break;
+        continue;
+      }
+      const hiddenRoots = () => opened.every(r => !vis(r));
+      // 再点一次同一触发器：若浮层全部收回去 → 这是 toggle 型（u7 查看详情/收起详情），
+      // 不是「找内部关闭控件」型；否则原代码会去浮层内部找 closer（找不到「立即申请」以外的按钮）→ dirty 丢掉整次探针。
+      try { el.click(); } catch (e) {}
+      await tick(440);
+      if (hiddenRoots() && !opened.some(isViewContainer)) {
+        const tIds = opened.map(ensureId);
+        const key = tid + '|' + tIds.join(',');
+        const dup = out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key);
+        if (!dup) {
+          out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+        }
+        out.notes.push('toggle:' + tid);
+        continue;
+      }
       const ids = opened.map(ensureId);
-      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds: ids, hideTargetIds: [], initiallyHidden: true, label: cand.label });
-      out.containers.push(...ids);
+      const looseMaskIds = ov.masks.map(ensureId);
+      const targetIds = [...new Set([...ids, ...looseMaskIds])];
+      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+      out.containers.push(...targetIds);
       // 2b. 浮层内部若还有「再开一层」的按钮（如「打开二级弹窗」），也点开记录一层，关掉后再关外层
       const nestedSeen = new Set();
       for (const c of opened) {
@@ -340,14 +533,94 @@ async function probeDynamicOverlays() {
         if (out.dirty) break;
       }
       if (out.dirty) break;
-      let closed = true;
-      for (const c of opened) { if (!(await closeContainer(c, out.interactions))) closed = false; }
-      if (!closed) {
-        await dismissEscape();
-        closed = opened.every(c => !vis(c));
+      // 2b'. 关闭「这一层」：关闭按钮（全部命中）与遮罩（实测）逐个绑定 → hide，不只在内部找第一个 closer。
+      // 每个入口都「重新打开 → 关闭」一次验证：只有真的能把浮层关掉的控件才记成 probe-hide。
+      const hidden = () => opened.every(r => !vis(r));
+      const reopen = async () => {
+        if (hidden()) { try { el.click(); } catch (e) {} await tick(340); }
+        return opened.every(r => vis(r));
+      };
+      const clickCloses = async (c) => { try { c.click(); } catch (e) {} await tick(260); return hidden(); };
+      const aref = () => targetIds.slice().sort().join(',');
+      const recordHide = (trg) => {
+        const trgId = ensureId(trg);
+        if (out.interactions.some(ix => ix.kind === 'probe-hide' && ix.triggerId === trgId && (ix.targetIds || []).slice().sort().join(',') === aref())) return;
+        out.interactions.push({ kind: 'probe-hide', event: 'click', triggerId: trgId, targetIds: targetIds.slice(), hideTargetIds: [], initiallyHidden: false });
+      };
+      const cacheKey = aref();
+      const cached = closeCache.get(cacheKey);
+      const seenCl = new Set();
+      let closerList = [];
+      let maskList = [];
+      if (cached) {
+        closerList = cached.closers.map(id => document.getElementById(id)).filter(Boolean);
+        maskList = cached.masks.map(id => document.getElementById(id)).filter(Boolean);
+      } else {
+        for (const r of opened) closerList.push(...findClosers(r, seenCl));
+        closerList = closerList.slice(0, 6);
+        maskList = findMasks(opened, ov.masks);
       }
-      if (!closed) { out.dirty = true; out.notes.push('close-failed:' + ids.join(',')); break; }
-      await tick(80);
+      // 确认类关闭（确认/确定/完成/好的/我知道了…）放最后实测：u10「确认退出」会把页面文案改成未登录。
+      // 先测安全关闭与遮罩，二次采集才能拿到正常状态下的浮层内容；只有确实产生文本副作用才标 sideEffect，
+      // 调用方据此跳过二次采集、沿用初始产物（弹窗隐藏内容第二轮已入产物）。
+      const confirmRe = /^(确认|确定|完成|好的|明白了?|了解|我知道了|知道了|ok|done|got it|confirm)/i;
+      const isConfirmLabel = (c) => confirmRe.test(String(c.textContent || '').trim() || String(c.getAttribute('aria-label') || ''));
+      const safeClosers = closerList.filter(c => !isConfirmLabel(c));
+      const confirmClosers = closerList.filter(c => isConfirmLabel(c));
+      for (const c of safeClosers) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(c);
+        if (ok) recordHide(c);
+        else {
+          out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
+          // 点击没有关掉浮层（可能是误点的普通按钮）。只有把浮层收起后，文本签名才该和初始页面比；
+          // 否则「浮层还开着」本身就是文本差异，会被误判成切页。
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('closer ' + tid)) break;
+        }
+      }
+      for (const m of maskList) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(m);
+        if (ok) recordHide(m);
+        else {
+          out.notes.push('mask-no-hide:' + (m.id || clsOf(m).slice(0, 16)));
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('mask ' + tid)) break;
+        }
+      }
+      for (const c of confirmClosers) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(c);
+        if (ok) {
+          recordHide(c);
+          const nowTok = tokOf();
+          if (String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001')) {
+            initialTok = nowTok;
+            out.sideEffect = true;
+            out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
+          }
+        } else {
+          out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('closer ' + tid)) break;
+        }
+      }
+      // 兜底：以上都没关掉时，按 Esc / 旧 closeContainer 再试；仍失败才标 dirty
+      if (!out.dirty && !hidden()) {
+        await dismissEscape();
+        if (!hidden()) {
+          let closed = true;
+          for (const r of opened) { if (!(await closeContainer(r, out.interactions))) closed = false; }
+          if (!closed) { out.dirty = true; out.notes.push('close-failed:' + targetIds.join(',')); break; }
+        }
+      }
+      if (out.dirty) break;
+      closeCache.set(cacheKey, { closers: closerList.map(x => ensureId(x)), masks: maskList.map(x => ensureId(x)) });
+      await tick(60);
       if (drifted(tid + ' ' + (cand.label || ''))) break;
     }
 
@@ -382,6 +655,7 @@ async function probeDynamicOverlays() {
         // 表格内部的行展开目标会被原生表格物化吞掉，不能作为独立 toggle 目标（先跳过，避免编译失败）
         if (target.closest && target.closest('table')) continue;
         if (target === tel || seenT.has(target)) continue;
+        if (isViewContainer(target)) continue;   // aria-controls 指向多视图面板（tab）不归探针管
         seenT.add(target);
         const tid = ensureId(tel); const targetId = ensureId(target);
         const beforeVis = vis(target);
@@ -389,6 +663,12 @@ async function probeDynamicOverlays() {
         await tick(260);
         const afterVis = vis(target);
         if (afterVis === beforeVis) { out.notes.push('toggle-no-change:' + tid); continue; }
+        // 候选阶段已经把它当 toggle 记过（u7 查看详情）：不重复记录（重复的 toggle 会把显示/隐藏抵掉），只恢复状态
+        if (out.interactions.some(ix => ix.kind === 'probe-toggle' && ix.triggerId === tid && (ix.targetIds || []).includes(targetId))) {
+          try { tel.click(); } catch (e) {}
+          await tick(200);
+          continue;
+        }
         out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: [targetId], hideTargetIds: [], initiallyHidden: !beforeVis });
         // 再点一次恢复初始状态，避免把页面留在展开/收起态影响后续探测和二次采集
         try { tel.click(); } catch (e) {}
@@ -468,7 +748,11 @@ async function probeDynamicOverlays() {
       // 把所有主浮层依次重新打开（同层可共存的都留在画面上），二次采集时才能把所有浮层的真实 DOM 一起收进产物；
       // 嵌套浮层的触发按钮在所属外层打开后才可见，按交互记录顺序（外层先于内层）依次点击。
       const primaries = out.interactions.filter(i => i.kind === 'probe-show' && i.event === 'click' && (!i.hideTargetIds || !i.hideTargetIds.length));
+      const preparedKeys = new Set();
       for (const primary of primaries) {
+        const pKey = (primary.targetIds || []).join(',');
+        if (preparedKeys.has(pKey)) continue;   // 同一面板的多个入口只需打开一次
+        preparedKeys.add(pKey);
         const tel = document.getElementById(primary.triggerId);
         if (!tel || !vis(tel)) { out.notes.push('prepare-skip:' + primary.triggerId); continue; }
         try { tel.click(); } catch (e) {}
@@ -477,14 +761,9 @@ async function probeDynamicOverlays() {
         if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
         else out.notes.push('prepare-missed:' + primary.triggerId);
       }
-      for (const tg of out.interactions.filter(i => i.kind === 'probe-toggle' && i.initiallyHidden)) {
-        const tel = document.getElementById(tg.triggerId);
-        const tt = tg.targetIds[0] ? document.getElementById(tg.targetIds[0]) : null;
-        if (!tel || !vis(tel) || (tt && vis(tt))) continue;
-        try { tel.click(); } catch (e) {}
-        await tick(180);
-        if (tt && vis(tt)) { out.preparedSteps.push({ type: 'toggle', id: tel.id }); out.prepared = true; }
-      }
+      // 不再把 probe-toggle（行内展开/收起，如 u7 查看详情）预先点开给第二次采集：
+      // 展开态会把后续卡片整体下推、按钮文案变成「收起详情」，采集出的初始稿留下大片空白。
+      // toggle 内容仍以原页收起态进入第一次采集的隐藏块分支（临时显示→量测→复原）。
       if (out.contextTargetId) {
         const ctel = document.getElementById(out.contextTargetId);
         if (ctel) {
@@ -674,6 +953,32 @@ async function extractInBrowserDom() {
       return h && h.length >= 7 ? h.slice(0, 7) : null;
     };
 
+    // ── CSS 渐变文字（background-clip:text / -webkit-text-fill-color:transparent）──
+    // 浏览器的做法：文字字形被裁成背景渐变的形状，getComputedStyle().color 是 transparent。
+    // Axure 没有「文字渐变」这个原生样式；若照搬 backgroundImage，渐变会填到整个形状的底色上，
+    // 字形要么被色块盖住、要么在导出里只剩一个纯色矩形（u2「隐藏费用」/u6「有清晰的解法。」）。
+    // 统一策略（第三轮视觉包 D）：渐变背景不再作为该元素的形状填充，文字颜色取渐变的第一个色标，
+    // 保留原生可编辑文字；行内渐变文字（h1 里的 <em>）并入同一段的多 run 文本，不再拆成重叠两件。
+    const isGradientText = cs => {
+      const img = String((cs && cs.backgroundImage) || '');
+      if (!/gradient/i.test(img)) return false;
+      const clip = `${(cs && cs.backgroundClip) || ''} ${(cs && cs.webkitBackgroundClip) || ''}`;
+      if (/(^|\s)text(\s|$)/i.test(clip)) return true;
+      // -webkit-text-fill-color:transparent 且带渐变背景（个别浏览器 computed backgroundClip 不回传 text）
+      const fill = String((cs && cs.webkitTextFillColor) || '').replace(/\s+/g, '').toLowerCase();
+      return fill === 'transparent' || fill === 'rgba(0,0,0,0)';
+    };
+    const gradientTextColor = cs => {
+      const img = String((cs && cs.backgroundImage) || '');
+      const m = img.match(/(?:rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})/);
+      const c = m ? toHex6(m[0]) : null;
+      if (c) return c;
+      const own = toHex6((cs && cs.color) || '');
+      return own || '#111827';
+    };
+    // 文字颜色统一入口：渐变文字取渐变首色（不透明），普通文字取 color
+    const textColorOf = cs => (isGradientText(cs) ? gradientTextColor(cs) : toHex((cs && cs.color) || ''));
+
     // 按顶层逗号切分：rgba()/linear-gradient() 内部的逗号不切
     const splitTop = s => String(s).split(/,\s*(?![^()]*\))/);
 
@@ -718,10 +1023,19 @@ async function extractInBrowserDom() {
       for (const t of tokens) {
         const tk = t.trim();
         if (!tk) continue;
-        const stop = tk.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})(?:\s+(-?\d*\.?\d+)(%|px))?/);
+        // transparent 是合法的 CSS 色标（径向渐变的透明外圈、遮罩式背景都靠它）；
+        // 之前只认 rgb()/#hex，遇到 `transparent 62%` 就整段渐变解析失败 → 纯色兜底（u9 hero）。
+        const stop = tk.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)(?:\s+(-?\d*\.?\d+)(%|px))?/i);
         if (!stop) continue;
         if (stop[3] === 'px') return null; // 非百分比位置：不硬算
-        const color = toHex6(stop[1]);
+        // 保留 alpha（rgba → #RRGGBBAA，transparent → #00000000）：Axure 的渐变停靠点吃
+        // 8 位色（native-scene.mjs 的 rgbOf / layout.hex_to_rgb_float 都按 8 位解 a），
+        // 丢弃 alpha 会把「淡色叠加在底色上」变成不透明实色。
+        // Chrome 的 computedStyle 会把 `transparent` 序列化成 `rgba(0, 0, 0, 0)`；
+        // toHex 把 alpha<0.04 当"无颜色"返回 null，渐变停靠点这里要把它当透明色标保留。
+        const am = stop[1].match(/^rgba?\(\s*[\d.]+\s*[,\s]+[\d.]+\s*[,\s]+[\d.]+(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
+        const isTransparent = /^transparent$/i.test(stop[1]) || (am && am[1] !== undefined && Number(am[1]) < 0.004);
+        const color = isTransparent ? '#00000000' : toHex(stop[1]);
         if (!color) continue;
         stops.push({ color, pos: stop[2] !== undefined ? Math.max(0, Math.min(100, parseFloat(stop[2]))) : null });
       }
@@ -1229,7 +1543,9 @@ async function extractInBrowserDom() {
         if (cs.display !== 'inline' || cs.position === 'absolute' || cs.position === 'fixed') continue;
         const bg = cs.backgroundColor || '';
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
-        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        // 渐变文字（background-clip:text）的背景图是给字形的，不是装饰方块：不能因此
+        // 把行内 <em>/<span> 拆成独立形状（u2/u6 标题会被拆成「整段文字」+「渐变字块」两件重叠）。
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none' && !isGradientText(cs);
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
         const hasRadius = parseFloat(cs.borderTopLeftRadius) > 0 || parseFloat(cs.borderBottomRightRadius) > 0;
         const hasPad = parseFloat(cs.paddingLeft) > 0 || parseFloat(cs.paddingRight) > 0;
@@ -1243,7 +1559,7 @@ async function extractInBrowserDom() {
         const cs = getComputedStyle(ch);
         const bg = cs.backgroundColor || '';
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
-        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none' && !isGradientText(cs);
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
         if (softMerge && cs.display === 'inline' && cs.position !== 'absolute' && cs.position !== 'fixed' && !hasImg && !hasBorder) return true;
         // 绝对定位的装饰文本（无底色/边框）仍按行内片段处理，避免父级裸 emoji 掉出栅格化路径。
@@ -1257,6 +1573,36 @@ async function extractInBrowserDom() {
         }
         return !(hasBg || hasImg || hasBorder);
       });
+    };
+
+    // Checkbox/Radio 的「说明文字 label」：label 与 input 分开写（label for=xxx），文字里还可能夹着
+    // <a> 链接（u3 的《课程报名须知》《退费规则》）。旧逻辑因为 <a> 不在 INLINE_TEXT_ONLY 里而把
+    // label 当容器：label 自己的裸文本合成一件文字形状，两个 <a> 又各自发射一件，坐标全叠在 label
+    // 起点 → 重叠乱码。这里把这类 label 整体当一个多 run 文本节点（同 onlyInlineChildren 的文字分支），
+    // 链接只以带下划线的 run 存在，不再有独立重叠形状。
+    const isInlineRichLabel = el => {
+      if (el.tagName !== 'LABEL') return false;
+      if (el.querySelector('input,select,textarea')) return false;
+      let ctrl = null;
+      try { ctrl = el.htmlFor ? document.getElementById(el.htmlFor) : null; } catch (e) {}
+      if (!ctrl || !/^(checkbox|radio)$/i.test(String(ctrl.type || ''))) return false;
+      const kids = Array.from(el.children);
+      if (!kids.length) return false;
+      const inlineTag = t => INLINE_TEXT_ONLY.has(t) || t === 'A';
+      const okDeep = node => {
+        const t = (node.tagName || '').toUpperCase();
+        if (DECO_TAGS.has(t)) return true;
+        if (!inlineTag(t)) return false;
+        const ccs = getComputedStyle(node);
+        if (ccs.position === 'absolute' || ccs.position === 'fixed') return false;
+        const bg = ccs.backgroundColor || '';
+        const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
+        const hasImg = !!ccs.backgroundImage && ccs.backgroundImage !== 'none' && !isGradientText(ccs);
+        const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(ccs['border' + k + 'Width']) > 0 && ccs['border' + k + 'Style'] !== 'none');
+        if (hasBg || hasImg || hasBorder) return false;
+        return Array.from(node.children).every(okDeep);
+      };
+      return kids.every(okDeep);
     };
 
     // 容器里同时有图标和裸文字（如 <a><svg/>工作台</a>）时，把裸文字提成一个 label 子节点
@@ -2375,6 +2721,7 @@ async function extractInBrowserDom() {
           try { l = (el.labels && el.labels[0]) || (el.id ? form.querySelector('label[for="' + zfEsc(el.id) + '"]') : null) || el.closest('label'); } catch (e) { l = el.closest('label'); }
           return l ? zfText(l).replace(/\s*[*＊]\s*$/, '').slice(0, 40) : '';
         };
+        const zfErrSelectors = '.field-err,.error-msg,.error,.err,.form-err,.form-error,[role="alert"],[data-form-error]';
         const zfErrorEl = (form, el) => {
           for (const id of String(el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)) {
             const e = document.getElementById(id);
@@ -2384,8 +2731,140 @@ async function extractInBrowserDom() {
             let e = null;
             try { e = form.querySelector('[data-error-for="' + zfEsc(el.id) + '"]') || document.querySelector('[data-error-for="' + zfEsc(el.id) + '"]'); } catch (err) {}
             if (e && e !== el) return e;
+            // id 约定：err-<id> / <id>-err / <id>-error / <id>Error / error-<id>
+            const cands = ['err-' + el.id, el.id + '-err', el.id + '-error', el.id + 'Error', 'error-' + el.id];
+            for (const cid of cands) {
+              const c = document.getElementById(cid);
+              if (c && c !== el && !c.contains(el) && form.contains(c)) return c;
+            }
+          }
+          // 邻近规则：字段容器（.field / [data-field] / .form-group ...）里的错误提示块
+          let scope = null;
+          try {
+            scope = el.closest('.field,.form-group,.form-item,.form-field,.form-row,.agree-field,.control-group,[data-field]');
+          } catch (err) { scope = null; }
+          if (scope && scope !== form && form.contains(scope)) {
+            const c = [...scope.querySelectorAll(zfErrSelectors)]
+              .find(e => e !== el && !e.contains(el) && !el.contains(e) && !/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.tagName));
+            if (c) return c;
           }
           return null;
+        };
+        // JS 表单提交模式的保守静态规则提取：只识别内联脚本里最常见的写法（不执行脚本、不猜业务）：
+        //   var x = document.getElementById('id') / form.elements.id / $('#id')   （元素变量）
+        //   var v = <控件>.value[.trim()][.replace(...)]、var c = <控件>.checked
+        //   if (!v) / !v.trim() / v === '' / !控件.checked / 控件.value.trim() === ''
+        //   /^...$/.test(v) 且 pattern 能被原生条件表达（email 形状交给 type=email）
+        //   v.length < N / > N；以及 { id: 'x', test: function (v) { ... } } 检查表。
+        // 仅在 novalidate / onsubmit / submit 监听存在时才启用，避免误伤普通展示表单。
+        const zfScriptText = (() => {
+          try {
+            let out = '';
+            for (const s of document.scripts) {
+              if (s.src || !s.textContent) continue;
+              out += s.textContent + '\n';
+              if (out.length > 600000) break;
+            }
+            return out;
+          } catch (e) { return ''; }
+        })();
+        const zfJsRules = (form, controls) => {
+          const rules = new Map();
+          const src = zfScriptText;
+          if (!src) return rules;
+          if (!(form.hasAttribute('novalidate') || form.hasAttribute('onsubmit')
+            || /addEventListener\(\s*['"]submit['"]|\.onsubmit\s*=/.test(src))) return rules;
+          const ids = new Set(controls.map(el => el.id).filter(Boolean));
+          const setRule = (id, patch) => {
+            if (!id || !ids.has(id)) return;
+            const r = rules.get(id) || {};
+            for (const k of Object.keys(patch)) if (patch[k] !== undefined && r[k] === undefined) r[k] = patch[k];
+            rules.set(id, r);
+          };
+          const elemVars = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:document\.getElementById\(\s*['"]([\w:-]+)['"]\s*\)|\$\(\s*['"]#([\w:-]+)['"]\s*\)|document\.querySelector\(\s*['"]#([\w:-]+)['"]\s*\))\s*;/g)) {
+            const id = m[2] || m[3] || m[4];
+            if (id && ids.has(id)) elemVars.set(m[1], id);
+          }
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\.)?elements\s*\.\s*([A-Za-z_$][\w$]*)\s*;/g)) {
+            if (ids.has(m[2])) elemVars.set(m[1], m[2]);
+          }
+          const valVarOf = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*(document\.getElementById\(\s*['"][\w:-]+['"]\s*\)|(?:[A-Za-z_$][\w$]*\.)?elements\s*\.\s*[A-Za-z_$][\w$]*|\$\(\s*['"]#[\w:-]+['"]\s*\)|[A-Za-z_$][\w$]*)\.value\s*(?:\.trim\(\))?\s*(?:\.replace\([^;]*?\))?\s*;/g)) {
+            const ex = m[2].trim();
+            let id = null, mm;
+            if ((mm = /getElementById\(\s*['"]([\w:-]+)['"]/.exec(ex))) id = mm[1];
+            else if ((mm = /\$\(\s*['"]#([\w:-]+)['"]/.exec(ex))) id = mm[1];
+            else if ((mm = /elements\s*\.\s*([A-Za-z_$][\w$]*)$/.exec(ex))) id = mm[1];
+            else if (elemVars.has(ex)) id = elemVars.get(ex);
+            if (id && ids.has(id)) valVarOf.set(m[1], id);
+          }
+          const checkVarOf = new Map();
+          for (const m of src.matchAll(/var\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.checked\s*;/g)) {
+            if (elemVars.has(m[2])) checkVarOf.set(m[1], elemVars.get(m[2]));
+          }
+          const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          for (const [v, id] of elemVars) {
+            const ev = escRe(v);
+            if (new RegExp('!\\s*' + ev + '\\s*\\.checked').test(src)) setRule(id, { required: true });
+            if (new RegExp('!\\s*' + ev + '\\s*\\.value\\b|' + ev + '\\.value\\.trim\\(\\)\\s*===\\s*[\'"]{2}').test(src)) setRule(id, { required: true });
+            const lm = new RegExp(ev + '\\.value(?:\\.trim\\(\\))?\\.length\\s*(<=|>=|<|>)\\s*(\\d+)').exec(src);
+            if (lm) {
+              const n = Number(lm[2]);
+              if (lm[1] === '<' || lm[1] === '>=') setRule(id, { minLength: lm[1] === '<' ? n : n });
+              if (lm[1] === '>' || lm[1] === '<=') setRule(id, { maxLength: lm[1] === '>' ? n : n });
+            }
+          }
+          for (const [v, id] of valVarOf) {
+            const ev = escRe(v);
+            if (new RegExp('!\\s*' + ev + '(?![\\w$.])|!\\s*' + ev + '\\s*\\.trim\\(\\)|' + ev + '\\s*\\.trim\\(\\)\\s*===\\s*[\'"]{2}|' + ev + '\\s*===\\s*[\'"]{2}|' + ev + '\\.length\\s*===\\s*0').test(src)) setRule(id, { required: true });
+            for (const lm of src.matchAll(new RegExp(ev + '(?:\\.trim\\(\\))?\\.length\\s*(<=|>=|<|>)\\s*(\\d+)', 'g'))) {
+              const n = Number(lm[2]);
+              if (lm[1] === '<' || lm[1] === '>=') setRule(id, { minLength: lm[1] === '<' ? n : n });
+              if (lm[1] === '>' || lm[1] === '<=') setRule(id, { maxLength: lm[1] === '>' ? n : n });
+            }
+          }
+          for (const [v, id] of checkVarOf) {
+            if (new RegExp('!\\s*' + escRe(v) + '\\b').test(src)) setRule(id, { required: true });
+          }
+          // 直接写 form.elements.ID.value / document.getElementById('ID').value / ID.checked 的情形
+          for (const id of ids) {
+            const ev = escRe(id);
+            if (new RegExp('!\\s*(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.checked|!\\s*document\\.getElementById\\(\\s*[\'"]' + ev + '[\'"]\\s*\\)\\.checked').test(src)) setRule(id, { required: true });
+            if (new RegExp('!\\s*(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.value\\b|(?:[A-Za-z_$][\\w$]*\\.)?elements\\s*\\.\\s*' + ev + '\\.value\\.trim\\(\\)\\s*===\\s*[\'"]{2}').test(src)) setRule(id, { required: true });
+          }
+          // 正则校验：/^...$/.test(v) 或 /^...$/.test(form.elements.x.value)
+          const regexTest = /\/((?:\\.|[^\/\\\n])+)\/([gimsuy]*)\s*\.\s*test\(\s*([^)]+)\)/g;
+          for (const m of src.matchAll(regexTest)) {
+            const pat = m[1];
+            if (!pat.startsWith('^') || !pat.endsWith('$')) continue;
+            const arg = String(m[3] || '').trim();
+            let id = null, mm;
+            if (valVarOf.has(arg)) id = valVarOf.get(arg);
+            else if (elemVars.has(arg)) id = elemVars.get(arg);
+            else if ((mm = /elements\s*\.\s*([A-Za-z_$][\w$]*)\s*\.value/.exec(arg))) id = mm[1];
+            else if ((mm = /getElementById\(\s*['"]([\w:-]+)['"]\s*\)\s*\.value/.exec(arg))) id = mm[1];
+            if (!id || !ids.has(id)) continue;
+            setRule(id, { pattern: pat });
+          }
+          // 检查表：{ id: 'x', test: function (v) { ... } }
+          const checkFn = /id\s*:\s*['"]([\w:-]+)['"]\s*,\s*test\s*:\s*function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{([^}]*)\}/g;
+          for (const m of src.matchAll(checkFn)) {
+            const id = m[1], v = escRe(m[2]), body = m[3];
+            if (!ids.has(id)) continue;
+            if (new RegExp('!\\s*' + v + '\\s*\\b|' + v + '\\s*!==\\s*[\'"]{2}|' + v + '\\.trim\\(\\)\\s*!==\\s*[\'"]{2}|' + v + '\\.trim\\(\\)\\s*\\|\\|').test(body) || /\.length\s*(>=|>|!==)/.test(body)) setRule(id, { required: true });
+            const lm = new RegExp(v + '(?:\\.trim\\(\\))?\\.length\\s*(>=|>|<=|<)\\s*(\\d+)').exec(body);
+            if (lm) {
+              const n = Number(lm[2]);
+              if (lm[1] === '>=' || lm[1] === '>') setRule(id, { minLength: lm[1] === '>=' ? n : n + 1 });
+              if (lm[1] === '<=' || lm[1] === '<') setRule(id, { maxLength: lm[1] === '<=' ? n : n - 1 });
+            }
+            const rm = /\/((?:\\.|[^\/\\\n])+)\/[gimsuy]*\s*\.\s*test\(\s*[^)]*\)/.exec(body);
+            // checks 表里的 test 是「通过才合法」：空值也过不了该 test（正则/长度），所以同时是必填，
+            // 否则 formCasesFor 会给它加「非空才校验」的前置条件，留空反而通过（u6 空邮箱短路）。
+            if (rm && rm[1].startsWith('^') && rm[1].endsWith('$')) setRule(id, { pattern: rm[1], required: true });
+          }
+          return rules;
         };
         for (const form of [...document.querySelectorAll('form')]) {
           const controls = [...form.querySelectorAll('input,textarea,select')].filter(el => {
@@ -2395,6 +2874,7 @@ async function extractInBrowserDom() {
           const submits = [...form.querySelectorAll('button[type="submit"],button:not([type]),input[type="submit"]')]
             .filter(el => !el.disabled && (el.tagName !== 'BUTTON' || String(el.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
           if (!controls.length || !submits.length) continue;
+          const zfRules = zfJsRules(form, controls);
           const fields = [];
           for (const el of controls) {
             if (el.disabled) continue;
@@ -2405,9 +2885,24 @@ async function extractInBrowserDom() {
             // 元件的 domId 是 label 的（html-import 的 LABEL 分支），引用要用 label 的 domId 才能对上节点。
             const wrapLbl = (kind === 'checkbox' || kind === 'radio') && el.closest('label') && !el.getAttribute('for') ? el.closest('label') : null;
             const cid = ixId(wrapLbl || el);
+            // 不再提前 ixShow 错误提示：让它以原页初始状态参与布局，由 walk 的隐藏块分支临时显示量测后复原，
+            // 否则会把父卡片撑高（u3/u6 复测：卡片 +307 / +427px 空白）。
             const errEl = zfErrorEl(form, el);
-            if (errEl && !ixVisible(errEl)) ixShow(errEl);
             const f = { domId: cid, kind, type: ttype, label: zfLabel(form, el), required: !!el.required };
+            // 下拉框初始占位选项（value=""）的文案：Axure 的 GetSelectedOption 返回「选项文字」而不是 value，
+            // 空值判断要用占位文案比较（u6「需求方向」/ u1「人数」默认选项 value=""、文字「请选择」，旧条件 == "" 永不命中）。
+            if (tag === 'select') {
+              const so = el.options && el.options[el.selectedIndex];
+              f.defaultOption = so ? String(so.textContent || '').trim().slice(0, 60) : '';
+              f.defaultOptionValue = so ? String(so.value == null ? '' : so.value) : '';
+            }
+            const jr = el.id ? zfRules.get(el.id) : null;
+            if (jr) {
+              if (jr.required) { f.required = true; f.requiredInferred = true; }
+              if (jr.minLength && !f.minLength) f.minLength = jr.minLength;
+              if (jr.maxLength && !f.maxLength) f.maxLength = jr.maxLength;
+              if (jr.pattern && !f.pattern && ttype !== 'email' && ttype !== 'url') { f.pattern = jr.pattern; f.patternInferred = true; }
+            }
             const pat = el.getAttribute('pattern');
             if (pat) f.pattern = String(pat).slice(0, 200);
             const min = el.getAttribute('min'), max = el.getAttribute('max');
@@ -2421,20 +2916,39 @@ async function extractInBrowserDom() {
             fields.push(f);
           }
           if (!fields.length) continue;
+          // 表单级错误块（如 u5 #fErr.form-err）：只在其所属字段唯一（唯一必填且未挂字段级错误）时才挂上
+          const formErrEl = form.querySelector('.form-err,.form-error,[data-form-error],.error-summary');
+          if (formErrEl) {
+            const orphans = fields.filter(f => f.required && !f.errorDomId);
+            if (orphans.length === 1) {
+              orphans[0].errorDomId = ixId(formErrEl);
+              orphans[0].errorText = zfText(formErrEl).slice(0, 100);
+              orphans[0].formLevelError = true;
+            }
+          }
           let okEl = null;
           try {
             if (form.id) okEl = document.querySelector('[data-success-for="' + zfEsc(form.id) + '"]');
             if (!okEl) okEl = form.querySelector('[data-form-success],.form-success,.success-message,[role="status"]');
+            if (!okEl) {
+              // 表单后面的邻近兄弟（u3 .success / u6 .form-success）
+              let sib = form.nextElementSibling;
+              for (let i = 0; sib && i < 3; i++, sib = sib.nextElementSibling) {
+                if (sib.matches('[data-form-success],.form-success,.success,.success-message,[id*="success" i],[role="status"]')) { okEl = sib; break; }
+              }
+            }
           } catch (e) {}
-          if (okEl && !ixVisible(okEl)) ixShow(okEl);
           const targetIds = [];
-          for (const f of fields) if (f.errorDomId) targetIds.push(f.errorDomId);
+          // 错误提示文案为空（脚本运行时写入）的占位 span 没有尺寸、不会入稿；不要把它放进目标列表，
+          // 否则 applyImportedInteractions 的「目标元件缺失」判断会把整个表单交互丢弃。
+          for (const f of fields) if (f.errorDomId && String(f.errorText || '').trim()) targetIds.push(f.errorDomId);
           let successDomId = null;
           if (okEl) { successDomId = ixId(okEl); targetIds.push(successDomId); }
           for (const b of submits) {
             ixInteractions.push({
               kind: 'form', event: 'click', triggerId: ixId(b), targetIds: targetIds.slice(), successDomId,
               submitDomId: ixId(b), formDomId: form.id ? ixId(form) : null,
+              successInsideForm: !!(okEl && form.contains(okEl)),
               fields: fields.map(f => ({ ...f })), initiallyHidden: targetIds.length > 0,
             });
           }
@@ -2568,13 +3082,23 @@ async function extractInBrowserDom() {
         }
       }
     } catch (e) {}
+    // 交互目标、表单错误/成功块不再提前 ixShow 让它们参与整页布局（那会把卡片/页面按展开态撑高，
+    // 折叠态出现大块空白，按钮文案也变成展开态——u3/u5/u6/u7 复测发现）。改为交给 walk 的隐藏块分支：
+    // 原状态量布局 → 临时显示量目标子树 → 立刻复原。这里记录必须纳入的交互目标（绕过菜单名/视图/表格过滤，
+    // 与旧行为「先显示再采集」能采到的目标一致）。
+    const ixMustInclude = new Set();
     try {
       for (const ix of ixInteractions) {
-        if (ix.kind === 'tabs') continue;
-        if (!ix.initiallyHidden) continue;
-        for (const id of ix.targetIds || []) {
-          const el = document.getElementById(id);
-          if (el && !ixVisible(el)) ixShow(el);
+        for (const id of [...(ix.targetIds || []), ...(ix.hideTargetIds || []), ...(ix.successDomId ? [ix.successDomId] : [])]) {
+          const el = id ? document.getElementById(id) : null;
+          if (!el) continue;
+          // 多视图页的「其他视图」由 detectViews 各自单独采集，不能当本页隐藏块重复纳入
+          // （tabs 交互的目标就是这些 .view 面板；旧「先显示」循环也跳过 tabs，这里保持一致）。
+          try {
+            if (el.matches('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) continue;
+            if (el.closest('.view,.views,.page,.pages,.screen,.page-view,[data-view],[data-page]')) continue;
+          } catch (e) {}
+          ixMustInclude.add(el);
         }
       }
     } catch (e) {}
@@ -2969,7 +3493,10 @@ async function extractInBrowserDom() {
         }
       } catch (e) {}
 
-      const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient')
+      // 渐变文字（background-clip:text）的背景渐变属于字形，不是形状底色：不进 gradient 分支，
+      // 否则导出成一个无字形的纯渐变矩形（压在文字上）。文字颜色改走 textColorOf（渐变首色）。
+      const gradText = isGradientText(cs);
+      const bgImg = !gradText && cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient')
         ? cs.backgroundImage
         : null;
       // 大面积渐变元素本身就是背景层（已单独截图垫底），fill 置空让截图透出来
@@ -3000,7 +3527,7 @@ async function extractInBrowserDom() {
       const zRaw = cs.zIndex;
       const zNum = zRaw && zRaw !== 'auto' ? Number(zRaw) : NaN;
       const zVal = Number.isFinite(zNum) && cs.position !== 'static' ? zNum : undefined;
-      const color = toHex(cs.color);
+      const color = textColorOf(cs);
       const fontSize = Math.max(10, roundFontSize(parseFloat(cs.fontSize) || 14));
       const rawWeight = parseInt(cs.fontWeight, 10);
       const fontWeight = Number.isFinite(rawWeight) ? rawWeight : 400;
@@ -3324,7 +3851,7 @@ async function extractInBrowserDom() {
                   const du = gl && gl.dataUrl;
                   if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', alt: 'emoji-icon', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
                 } else {
-                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: toHex(pcs.color) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
+                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: textColorOf(pcs) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
                 }
               }
             }
@@ -3520,7 +4047,7 @@ async function extractInBrowserDom() {
           };
         }
       }
-      if (onlyInlineChildren(el)) {
+      if (onlyInlineChildren(el) || isInlineRichLabel(el)) {
         const lt = labelText(el, fontSize, cs);
         const _prefix = lt.text ? listPrefixOf(el) : '';
         const txt = _prefix ? _prefix + lt.text : lt.text;
@@ -3633,19 +4160,32 @@ async function extractInBrowserDom() {
           const normSpanWs = s => preserveWs ? String(s).replace(/\r\n?/g, '\n') : String(s).replace(/\s+/g, ' ');
           const rawSpans = [...el.childNodes].map(child => {
             if (child.nodeType === Node.ELEMENT_NODE) {
+              // 显式 <br> 必须在富文本 runs 里留下换行：多 run 段落交给 layout 的
+              // _wrap_spans_paragraphs 按 span 文本里的 "\n" 分段（只放在 node.text 里的换行
+              // 在存在 spans 时被忽略，u2/u6 的 h1 会挤成一行、两端被裁）。
+              if ((child.tagName || '').toUpperCase() === 'BR') {
+                return { text: '\n', fontSize, fontWeight, color: color || '#000000', ...spanStyleAttrs(cs) };
+              }
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
               const _vtxt = applyTextTransform(normSpanWs(visibleText(child)), ccs.textTransform);
               return { text: emojiPieces.length ? (preserveWs ? _vtxt.replace(EMOJI_GLOBAL, '') : _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _vtxt, fontSize: roundFontSize(parseFloat(ccs.fontSize) || fontSize),
-                fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000', ...spanStyleAttrs(ccs) };
+                fontWeight: Number(ccs.fontWeight) || fontWeight, color: textColorOf(ccs) || color || '#000000', ...spanStyleAttrs(ccs) };
             }
             const _ntxt = applyTextTransform(normSpanWs(child.nodeValue || ''), cs.textTransform);
             return { text: emojiPieces.length ? (preserveWs ? _ntxt.replace(EMOJI_GLOBAL, '') : _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _ntxt, fontSize: roundFontSize(parseFloat(cs.fontSize) || fontSize),
-              fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000', ...spanStyleAttrs(cs) };
+              fontWeight: Number(cs.fontWeight) || fontWeight, color: textColorOf(cs) || color || '#000000', ...spanStyleAttrs(cs) };
           }).filter(span => span && span.text);
           const spans = [];
           let pendingSpace = '';
           for (const span of rawSpans) {
+            // <br> 的换行：挂到前一个 run 的文本尾部（首行即 <br> 时保留一个独立换行 run）
+            if (span.text === '\n') {
+              if (spans.length) spans[spans.length - 1] = { ...spans[spans.length - 1], text: spans[spans.length - 1].text + '\n' };
+              else spans.push(span);
+              pendingSpace = '';
+              continue;
+            }
             if (preserveWs) { spans.push(span); continue; }
             if (!span.text.trim()) {
               if (spans.length) pendingSpace = ' ';
@@ -3692,7 +4232,14 @@ async function extractInBrowserDom() {
           const isEllipsisClip = String(textAttrs.textOverflow || '').toLowerCase() === 'ellipsis';
           const extraW = (!isPara && !isEllipsisClip) ? Math.max(w + textWidthPad, Math.ceil(ink.width + padL + padR + 2 + textWidthPad)) : w;
           const parentRect = el.parentElement?.getBoundingClientRect?.();
-          const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24);
+          // 「贴父级右缘」只有在父级是 flex/grid 的末端对齐、或元素本身浮动/绝对定位时才是真的右对齐。
+          // 普通块流里的 li（ol 有 padding-left:26px、li 再 padding-left:4px，盒子右缘自然贴父级右缘）
+          // 不是右对齐——旧判据只看几何，把 u9 的有序列表整段判成右对齐、第二处引用也判成右对齐。
+          const parentCS = parentRect ? getComputedStyle(el.parentElement) : null;
+          const flexEndParent = !!parentCS && /flex|grid/.test(String(parentCS.display || ''))
+            && /(flex-end|end|right|space-between|space-around|space-evenly)/.test(String(parentCS.justifyContent || '') + ' ' + String(parentCS.justifyItems || ''));
+          const anchoredRight = cs.float === 'right' || cs.position === 'absolute' || cs.position === 'fixed';
+          const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24 && (flexEndParent || anchoredRight));
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
           const lineHeightFinal = lineHeight ?? (lt.lineStep ? Math.round(lt.lineStep * 10) / 10 : undefined);
           const adjAbsX = extraW > w && flushRight ? Math.max(Math.round(parentRect.left + sx), absX - (extraW - w)) : absX;
@@ -3801,19 +4348,20 @@ async function extractInBrowserDom() {
         // 已被 ixShow 临时显示的交互目标（data-zi-ixshow）此时是可见的，走上一条 walkNode 分支，行为不变。
         // 多视图页面里“其他视图”天然是隐藏的：它们由多视图检测按页单独采集，
         // 不能当成本页的隐藏块再塞进来（否则每页都会重复收录别的视图，如 baseline-full 设置页混入报表表格）。
+        const mustKeep = ixMustInclude.has(el);
         try {
-          if (el.matches && el.matches('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
-          if (el.closest && el.closest('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
+          if (!mustKeep && el.matches && el.matches('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
+          if (!mustKeep && el.closest && el.closest('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
         } catch (e) {}
         // 悬停/点击弹出的菜单、下拉、建议、提示由交互采集负责（它们本来就是初始隐藏），
         // 这里再收录会与交互目标重复、名字被重命名后产生悬空「初始隐藏」动作。
         try {
           const _hk = `${String(el.className || '')} ${String(el.id || '')}`;
-          if (/(^|[\s_-])(menus?|submenu|dropdown|popover|autocomplete|suggest|suggestions|tooltip)([\s_-]|$)/i.test(_hk)) return null;
+          if (!mustKeep && /(^|[\s_-])(menus?|submenu|dropdown|popover|autocomplete|suggest|suggestions|tooltip)([\s_-]|$)/i.test(_hk)) return null;
         } catch (e) {}
         // 表格内部的隐藏行/单元格交给表格模型（rowHidden/detailHeights）处理，不在这里逐格入稿，
         // 否则会给随后被中继器替换掉的单元格生成悬空的「初始隐藏」动作。
-        try { if (el.closest && el.closest('table')) return null; } catch (e) {}
+        try { if (!mustKeep && el.closest && el.closest('table')) return null; } catch (e) {}
         // 只纳入「有内容」的隐藏块：纯空占位（例如 u3 初始无字的 .err span，文案由脚本校验时写入）
         // 不凭空造空元件；这类动态内容不在本包保证范围。
         const probeText = String(el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -3877,10 +4425,109 @@ async function extractInBrowserDom() {
       }
       if (el.matches('a[href]')) behaviors.push({ nodeId: el.id || null, trigger: 'href', code: el.getAttribute('href') });
     }
-    const listener = /getElementById\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
-    for (const script of document.scripts) {
-      for (const binding of script.textContent.matchAll(listener)) {
-        behaviors.push({ nodeId: binding[1], trigger: binding[2], code: binding[0], scriptListener: true });
+    // JS 事件监听（addEventListener）：静态扫描页面脚本，变量绑定、querySelectorAll 循环/forEach
+    // 绑定的监听也要记成行为项（scriptListener）。以前只认 getElementById(...).addEventListener 直连，
+    // u10 的退出/开关/Tab 监听（全部经变量/循环绑定）完全没被 detected，用户只看到 href 5。
+    {
+      const listenerSeen = new WeakMap();
+      const listenerKeySeen = new Set();
+      const markListener = (el, event, code) => {
+        if (!el || !event) return;
+        const e = String(event).toLowerCase();
+        if (el === document || el === window) {
+          const key = (el === document ? 'document' : 'window') + '|' + e;
+          if (listenerKeySeen.has(key)) return;
+          listenerKeySeen.add(key);
+          behaviors.push({ nodeId: null, trigger: e, code: String(code || '').slice(0, 160), scriptListener: true });
+          return;
+        }
+        let set = listenerSeen.get(el);
+        if (!set) { set = new Set(); listenerSeen.set(el, set); }
+        if (set.has(e)) return;
+        set.add(e);
+        behaviors.push({ nodeId: ixId(el), trigger: e, code: String(code || '').slice(0, 160), scriptListener: true });
+      };
+      const qsa = (sel) => { try { return [...document.querySelectorAll(sel)]; } catch { return []; } };
+      const one = (sel) => { try { return document.querySelector(sel); } catch { return null; } };
+      const balancedEnd = (text, openIdx) => {
+        let depth = 0;
+        for (let i = openIdx; i < text.length; i++) {
+          const c = text[i];
+          if (c === '{') depth++;
+          else if (c === '}') { depth--; if (depth === 0) return i; }
+        }
+        return -1;
+      };
+      const declRe = /(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:document\.getElementById\(\s*['"]([^'"]+)['"]\s*\)|document\.querySelector(All)?\(\s*['"]([^'"]+)['"]\s*\)|document\.getElementsByClassName\(\s*['"]([^'"]+)['"]\s*\)|document\.getElementsByTagName\(\s*['"]([^'"]+)['"]\s*\)|\$\(\s*['"]([^'"]+)['"]\s*\))/g;
+      const listenersIn = (text) => {
+        declRe.lastIndex = 0;
+        // 直接链式：document.getElementById('x').addEventListener / document.querySelector('.x').addEventListener
+        let m;
+        const directById = /document\.getElementById\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directById.exec(text))) markListener(document.getElementById(m[1]), m[2], m[0]);
+        const directQs = /document\.querySelector\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directQs.exec(text))) markListener(one(m[1]), m[2], m[0]);
+        const directDollar = /\$\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directDollar.exec(text))) markListener(document.getElementById(m[1]), m[2], m[0]);
+        const directDoc = /document\.addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directDoc.exec(text))) markListener(document, m[1], m[0]);
+        const directWin = /window\.addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directWin.exec(text))) markListener(window, m[1], m[0]);
+        // 变量声明：document.getElementById / querySelector / querySelectorAll / getElementsBy*, $('id')
+        const decls = new Map();
+        while ((m = declRe.exec(text))) {
+          const name = m[1];
+          if (m[2]) decls.set(name, { kind: 'id', value: m[2] });
+          else if (m[4]) decls.set(name, { kind: m[3] ? 'all' : 'one', value: m[4] });
+          else if (m[5]) decls.set(name, { kind: 'cls', value: m[5] });
+          else if (m[6]) decls.set(name, { kind: 'tag', value: m[6] });
+          else if (m[7]) decls.set(name, { kind: 'id', value: m[7] });
+        }
+        const resolveDecl = (d) => {
+          if (!d) return [];
+          if (d.kind === 'id') { const el = document.getElementById(d.value); return el ? [el] : []; }
+          if (d.kind === 'one') { const el = one(d.value); return el ? [el] : []; }
+          if (d.kind === 'all') return qsa(d.value);
+          if (d.kind === 'cls') { try { return [...document.getElementsByClassName(d.value)]; } catch { return []; } }
+          if (d.kind === 'tag') { try { return [...document.getElementsByTagName(d.value)]; } catch { return []; } }
+          return [];
+        };
+        for (const [name, d] of decls) {
+          const varListener = new RegExp('\\b' + name + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          while ((m = varListener.exec(text))) for (const el of resolveDecl(d)) markListener(el, m[1], m[0]);
+          const indexedListener = new RegExp('\\b' + name + '\\s*\\[[^\\]]+\\]\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          while ((m = indexedListener.exec(text))) for (const el of resolveDecl(d)) markListener(el, m[1], m[0]);
+          if (d.kind === 'all') {
+            const forEachVar = new RegExp('\\b' + name + '\\s*\\.forEach\\(\\s*function\\s*\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\)|\\b' + name + '\\s*\\.forEach\\(\\s*\\(?\\s*([A-Za-z_$][\\w$]*)\\s*\\)?\\s*=>', 'g');
+            while ((m = forEachVar.exec(text))) {
+              const param = m[1] || m[2];
+              const open = text.indexOf('{', forEachVar.lastIndex - 1);
+              if (!param || open < 0) continue;
+              const end = balancedEnd(text, open);
+              const body = end > open ? text.slice(open, end) : '';
+              const inner = new RegExp('\\b' + param + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+              let im;
+              while ((im = inner.exec(body))) for (const el of resolveDecl(d)) markListener(el, im[1], im[0]);
+            }
+          }
+        }
+        // document.querySelectorAll('sel').forEach(function(x){ x.addEventListener('ev', ...) })
+        const directForEach = /document\.querySelectorAll\(\s*['"]([^'"]+)['"]\s*\)\s*\.forEach\(\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>)/g;
+        while ((m = directForEach.exec(text))) {
+          const sel = m[1], param = m[2] || m[3];
+          const open = text.indexOf('{', directForEach.lastIndex - 1);
+          if (!param || open < 0) continue;
+          const end = balancedEnd(text, open);
+          const body = end > open ? text.slice(open, end) : '';
+          const inner = new RegExp('\\b' + param + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          let im;
+          while ((im = inner.exec(body))) for (const el of qsa(sel)) markListener(el, im[1], im[0]);
+        }
+      };
+      for (const script of document.scripts) {
+        const text = script.textContent || '';
+        if (!/addEventListener/.test(text)) continue;
+        try { listenersIn(text); } catch (e) {}
       }
     }
     // 预先提取图表数据：ECharts / Chart.js / Highcharts / 像素兜底
@@ -4793,7 +5440,11 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     const bs = cur.borderSides;
     if (typeof bs === 'number') out.borderSides = bs;
     else {
-      const map = { top: 1, right: 2, bottom: 4, left: 8 };
+      // 边掩码约定必须与 proto_engine/layout.py `_node_border_sides` / make_axvg_vector_shape、
+      // native-scene.mjs（DOA 80）一致：left=1 top=2 right=4 bottom=8。
+      // 旧表把 top/right/bottom/left 写成 1/2/4/8（左边=8 被 layout 解成 bottom、右边=2 被解成 top）：
+      // 于是 u9 引用的左竖线变成署名下方横线、u6 统计的右竖线变成顶边横线、u3 卡片标题左竖线变下划线。
+      const map = { left: 1, top: 2, right: 4, bottom: 8 };
       let mask = 0;
       for (const tok of String(bs).toLowerCase().split(/[\s,]+/)) {
         if (map[tok]) mask |= map[tok];
@@ -5067,6 +5718,61 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   };
   // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
   const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close' || k === 'form';
+  // 弹窗遮罩若是一个包住卡片/表单的大容器（如 .overlay 内含 .modal），把 hide 绑在大容器上会让
+  // 点击卡片内部也向上冒泡触发关闭（u5/u10 复测：点输入框/标题/文本整窗关闭）。此时改绑到该容器的
+  // 整幅背景子形状（leaf 且面积≈容器，如 bg-...）：只有点遮罩空白处才命中它，点卡片内容不命中。
+  const maskBgNodes = [];   // 遮罩底形（新建）记录：交互处理末尾强制清 hidden，避免它随原容器被 OnLoad 隐藏导致遮罩消失
+  const maskHostOf = (node) => {
+    if (!node || !Array.isArray(node.children) || !node.children.length) return null;
+    if (!(Number(node.w) > 0 && Number(node.h) > 0)) return null;
+    if (subtreeOf([node]).length - 1 < 6) return null;
+    for (const ch of node.children) {
+      const leaf = !Array.isArray(ch.children) || ch.children.length === 0;
+      if (leaf && ch.w >= node.w * 0.85 && ch.h >= node.h * 0.85) return ch;
+    }
+    // 背景是容器自身的 fill（没有独立背景子形状，如 .overlay 含 .modal）：把 fill 拆成一个最底层的
+    // 遮罩底形状，hide 绑到它上面——点遮罩空白命中它，点卡片/表单（在它上面）不会命中，也不会冒泡到它。
+    if (node.fill || node.gradient) {
+      const bgId = `${node.id}__maskbg`;
+      const existing = node.children.find(ch => ch && ch.id === bgId);
+      if (existing) return existing;
+      const bg = {
+        id: bgId, type: 'box', name: `bg-${node.name || node.id}`,
+        x: 0, y: 0, w: node.w, h: node.h,
+        ...(node.fill ? { fill: node.fill } : {}),
+        ...(node.gradient ? { gradient: node.gradient } : {}),
+      };
+      delete node.fill;
+      delete node.gradient;
+      node.children.unshift(bg);
+      maskBgNodes.push(bg);
+      try { if (state.parentOf) state.parentOf.set(bg.id, node); } catch (e) {}
+      return bg;
+    }
+    return null;
+  };
+  // 行内展开/收起（probe-toggle，如 u7 查看详情）的隐藏目标如果嵌在卡片等容器里，展开后会被后续兄弟卡片盖住
+  // （Axure 不会随显隐重排，后绘制的卡片在上层）。把这类目标连同子树提升到页面顶层末尾（坐标换算成页面绝对坐标），
+  // 展开时它显示在所有内容之上——位置与收起态布局不变，也不会像展开态采集那样留出大片空白。
+  const liftToggleTarget = (n) => {
+    try {
+      const root = state.rootNode;
+      if (!root || !n || n === root) return;
+      const p = state.parentOf?.get(n.id);
+      if (!p || p === root) return;
+      for (let a = p; a && a !== root; a = state.parentOf?.get(a.id)) {
+        if (a.type === 'dynamic-panel' || a.type === 'panel') return;
+      }
+      let dx = 0, dy = 0;
+      for (let a = p; a && a !== root; a = state.parentOf?.get(a.id)) { dx += Number(a.x) || 0; dy += Number(a.y) || 0; }
+      if (Array.isArray(p.children)) p.children = p.children.filter(ch => ch !== n);
+      n.x = (Number(n.x) || 0) + dx;
+      n.y = (Number(n.y) || 0) + dy;
+      root.children = Array.isArray(root.children) ? root.children : [];
+      root.children.push(n);
+      state.parentOf?.set(n.id, root);
+    } catch (e) {}
+  };
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
   for (const ix of interactions) {
@@ -5191,22 +5897,50 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     if (!fields.length) return null;
     const errNodes = fields.map(f => (f.errorDomId ? nodeOf(f.errorDomId) : null));
     const successNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
-    const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id, duration: 0 }));
-    const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id, duration: 0 }] : [];
+    const formNode = ix.formDomId ? nodeOf(ix.formDomId) : null;
+    // 初始隐藏时整棵子树都被打上 hidden（Axure 里容器隐藏不会连带隐藏子元件），
+    // 因此显示/隐藏错误提示与成功块时必须覆盖整棵子树，否则只显示一个空壳（u1/u3/u6 复测发现）。
+    const subtreeVis = (node, type) => (node ? subtreeOf([node]).map(x => ({ type, target: x.id, duration: 0 })) : []);
+    const hideAllErrors = errNodes.filter(Boolean).flatMap(n => subtreeVis(n, 'hide'));
+    const hideSuccess = subtreeVis(successNode, 'hide');
+    // 成功块在表单外时才隐藏表单容器（成功块在表单内会被一起藏掉，u1 源页本身也保留表单）；
+    // 没有可编辑表单容器就不猜，改为如实 warning。
+    const canHideForm = !!(successNode && !ix.successInsideForm);
+    const hideForm = canHideForm && formNode ? subtreeVis(formNode, 'hide') : [];
+    // 成功块在表单外时，源页是「隐藏表单→卡片收缩→成功块出现在原表单位置」。Axure 静态稿不会重排，
+    // 成功块若停在初始隐藏时的坐标（常在卡片/页脚下方），提交后会被遮住或滑出首屏（u3/u6 复测）。
+    // 把它移到表单容器的位置（同父坐标系换算），提交后成功提示出现在用户眼前。
+    if (successNode && formNode && !ix.successInsideForm) {
+      const absOf = (n) => {
+        let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), guard = 0;
+        while (p && p !== state.rootNode && guard++ < 40) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); }
+        return { x, y };
+      };
+      const fm = absOf(formNode), sm = absOf(successNode);
+      if (sm.y > fm.y + 2) {
+        const par = state.parentOf?.get(successNode.id) || state.rootNode;
+        const pa = absOf(par);
+        successNode.x = Math.round(fm.x - pa.x);
+        successNode.y = Math.round(fm.y - pa.y);
+      }
+    }
     const cases = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
       // 先隐藏其它字段的错误提示（if/else-if 组只执行首个命中 case，避免旧提示残留）
       for (let i = 0; i < fields.length; i++) {
         if (i === fields.indexOf(f)) continue;
-        const en = errNodes[i];
-        if (en) acts.push({ type: 'hide', target: en.id, duration: 0 });
+        if (errNodes[i]) acts.push(...subtreeVis(errNodes[i], 'hide'));
       }
       const en = errNodes[fields.indexOf(f)];
-      if (en) acts.push({ type: 'show', target: en.id, duration: 0 });
+      if (en) acts.push(...subtreeVis(en, 'show'));
       if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
       acts.push(...hideSuccess);
-      if (!en) reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby），未生成 show 动作`);
+      if (!en && f.errorDomId && !String(f.errorText || '').trim()) {
+        reportWarnings.push(`表单控件「${f.label || f.domId}」的错误提示文案由脚本运行时写入（静态采集为空，未入稿），未生成 show 动作，该分支只保留 focus`);
+      } else if (!en) {
+        reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby / 邻近 .field-err/.error），未生成 show 动作`);
+      }
       if (!en && !acts.length) return;
       let cond = when;
       if (!f.required && f.kind !== 'checkbox' && f.kind !== 'radio') cond = astAnd(presentAst(f), when);
@@ -5218,6 +5952,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       if (f.required) {
         let when;
         if (f.node.type === 'checkbox' || f.node.type === 'radio') when = { op: '==', left: { widget: { ref: `${f.node.id}.checked` } }, right: false };
+        else if (f.node.type === 'combobox' && f.defaultOption && f.defaultOptionValue === '') when = { op: '==', left: textRef(f), right: f.defaultOption };
         else when = { op: '==', left: textRef(f), right: '' };
         pushViolation(f, when, `${label}未填写：显示错误提示`);
       }
@@ -5251,8 +5986,13 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
     }
     // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
-    cases.push({ label: '校验通过：隐藏错误提示并显示成功提示', else: true, actions: [...hideAllErrors, ...(successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [])] });
-    if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for），合法分支只隐藏错误提示`);
+    const successActs = subtreeVis(successNode, 'show');
+    const okLabel = canHideForm && hideForm.length
+      ? '校验通过：隐藏错误提示、隐藏表单并显示成功提示'
+      : '校验通过：隐藏错误提示并显示成功提示';
+    cases.push({ label: okLabel, else: true, actions: [...hideAllErrors, ...successActs, ...hideForm] });
+    if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for / .form-success / .success / 邻近兄弟），合法分支只隐藏错误提示`);
+    else if (canHideForm && !formNode) reportWarnings.push(`表单「${ix.formDomId || ''}」没有对应的可编辑容器元件，合法分支未生成隐藏表单动作`);
     return cases;
   };
   // ── 表单校验交互处理（kind='form'）──────────────────────────────────────────
@@ -5454,6 +6194,18 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const pw = Math.max(32, Math.round(Math.max(...pos.map(p => p.ax + (Number(p.n.w) || 0))) - panelX));
       const ph = Math.max(32, Math.round(Math.max(...pos.map(p => p.ay + (Number(p.n.h) || 0))) - panelY));
       const copies = pos.map(p => ({ old: p.n, copy: { ...p.n, x: Math.round(p.ax - panelX), y: Math.round(p.ay - panelY) } }));
+      // 折进面板的内容由面板整体负责显隐：子元件若带 hidden 会生成页面 OnLoad 隐藏，
+      // 只显示面板时子元件仍然藏着 → 打开是空壳（u10 退出弹窗复测发现）。
+      const clearHiddenDeep = (n) => {
+        if (!n || typeof n !== 'object') return;
+        delete n.hidden;
+        if (Array.isArray(n.children)) for (const ch of n.children) clearHiddenDeep(ch);
+      };
+      // 只有在浮层根采集时就是 hidden（整棵子树被隐藏块纳入逻辑打了 hidden）时，才把继承来的 hidden 清掉；
+      // 若浮层根采集时可见（探针已打开，如 u4 订单弹窗），子元件里的 hidden 是页面自身的条件隐藏
+      // （「立即发货」「该订单已取消」），必须保留，否则会一直显示并压住「关闭」。
+      const rootWasHidden = nodes.some(n => n && n.hidden === true);
+      if (rootWasHidden) for (const { copy } of copies) clearHiddenDeep(copy);
       for (const { old } of copies) {
         const par = state.parentOf?.get(old.id);
         if (par && Array.isArray(par.children)) par.children = par.children.filter(ch => ch !== old);
@@ -5474,13 +6226,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       state.rootNode.children.push(panelNode);
       state.parentOf?.set(panelId, state.rootNode);
       for (const d of domList) overlayPanelOfDom.set(d, panelId);
-      overlayPanels.push({ id: panelId, name: panelName, nodes: nodeSet.size });
+      // 浮层根（或祖先）是 fixed 定位 → 该面板按 lightbox 显示（居中于当前视口、盖住页面内容）。
+      const anyFixed = domList.some(d => probeIxs.some(ix => ix.meta && ix.meta[d] && ix.meta[d].fixed));
+      overlayPanels.push({ id: panelId, name: panelName, nodes: nodeSet.size, fixed: anyFixed });
       report.items.push({ kind: 'probe-panel', status: 'folded', panel: panelId, name: panelName, state: 's1', nodes: nodeSet.size, targets: domList.slice() });
     }
   }
   // 折叠后的模态面板集合：modal / modal-close 的目标 DOM 若折进了面板，该面板应走 lightbox 模态显示。
   // 必须在下面的交互转换循环之前算好（probe-show 的 addShow 会用到）。
   const modalPanelIds = new Set();
+  for (const op of overlayPanels) if (op.fixed) modalPanelIds.add(op.id);
   for (const ix of interactions) {
     if (ix.kind !== 'modal' && ix.kind !== 'modal-close') continue;
     for (const id of ix.targetIds || []) {
@@ -5565,6 +6320,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         // 目标已折成动态面板：一次 show 整个面板，并用 Axure 的 lightbox 显示方式 = 原生模态弹窗
         //（居中文档、自动遮罩、点击蒙层外可选关闭由 Axure 运行时处理；不再逐个显隐弹窗内部控件）。
         (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel, showType: 'lightbox', duration: 0 });
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'scroll-to', target: foldPanel, direction: 'vertical', duration: 0 });
         // 同一模态里未折进面板的其它目标（例如独立遮罩层）：一并 show（面板走 lightbox）
         for (const t of targets) {
           if (foldedNodePanel.get(t.id)) continue;
@@ -5574,6 +6330,8 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       } else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
+      // 与 probe-hide 同理：容器型遮罩改绑到整幅背景子形状，避免点卡片内内容误关。
+      const closeHost = maskHostOf(trigger) || trigger;
       const closeKey = `${trigger.id}|${targets.map(t => (t ? t.id : '?')).join(',')}`;
       if (seenModalClose.has(closeKey)) continue;
       seenModalClose.add(closeKey);
@@ -5583,11 +6341,11 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）。
         // 复位动作必须排在 hide 之前：Axure 运行时 SetCheckState/SetSelectedOption 对已隐藏的控件不生效。
         const resets = resetActionsFor(ix.resets);
-        for (const a of resets) (ix.dedupe ? pushModal : push)(trigger, ev, a);
-        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
+        for (const a of resets) (ix.dedupe ? pushModal : push)(closeHost, ev, a);
+        (ix.dedupe ? pushModal : push)(closeHost, ev, { type: 'hide', target: foldPanel, duration: 0 });
         if (resets.length) modalResetPlans.push({ panelId: foldPanel, resets: ix.resets });
       } else {
-        for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
+        for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(closeHost, ev, { type: 'hide', target: t.id });
       }
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
@@ -5603,10 +6361,18 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const addShow = (host, tid) => {
         const existing = Array.isArray(host.on && host.on[ev]) ? host.on[ev].find(a => a && a.type === 'show' && a.target === tid) : null;
         const isModalPanel = modalPanelIds.has(tid);
-        if (existing) { if (isModalPanel && !existing.showType) existing.showType = 'lightbox'; return; }
+        const ensureScroll = () => {
+          const list = Array.isArray(host.on && host.on[ev]) ? host.on[ev] : null;
+          if (list && list.some(a => a && a.type === 'scroll-to' && a.target === tid)) return;
+          push(host, ev, { type: 'scroll-to', target: tid, direction: 'vertical', duration: 0 });
+        };
+        if (existing) { if (isModalPanel && !existing.showType) existing.showType = 'lightbox'; if (isModalPanel) ensureScroll(); return; }
         const act = { type: 'show', target: tid, duration: 0 };
         if (isModalPanel) { act.showType = 'lightbox'; act.duration = 0; }
         push(host, ev, act);
+        // 灯箱面板在页面上的绝对位置不变：从页面下方（页脚等）触发时，先滚动到面板所在位置再显示，
+        // 否则面板在视口外看不到（u1/u10 复测：滚到设置区点「退出登录」/页脚打开须知看不到弹窗）。
+        if (isModalPanel) ensureScroll();
       };
       const addHide = (host, tid) => { if (!hasAction(host, 'hide', tid)) push(host, ev, { type: 'hide', target: tid, duration: 0 }); };
       // 目标若是探针浮层根且已折进动态面板 → 直接显隐面板；否则仍按原子树平铺显隐
@@ -5629,7 +6395,8 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         }
       }
       if (ix.kind === 'probe-hide') {
-        for (const host of hosts) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
+        const mh = maskHostOf(trigger);
+        for (const host of (mh ? [mh] : hosts)) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
       } else {
         for (const host of hosts) {
           for (const id of ix.targetIds || []) eachTarget(id, tid => addShow(host, tid));
@@ -5646,6 +6413,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       for (const id of ix.targetIds || []) {
         const n = nodeOf(id); if (!n) continue;
         if (hasPanelSwitch || panelByTarget.has(n.id) || foldedNodePanel.has(n.id)) continue;
+        liftToggleTarget(n);
         for (const t of subtreeOf([n])) {
           if (panelByTarget.has(t.id) || foldedNodePanel.has(t.id)) continue;
           push(trigger, ev, { type: 'toggle', target: t.id, duration: 0 });
@@ -5744,6 +6512,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
   }
   report.warnings = reportWarnings;
+  for (const bg of maskBgNodes) delete bg.hidden;
   return report;
 }
 
@@ -5819,8 +6588,12 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
       (node.on[event] ??= []).push(action);
       items.push({ nodeId: node.id, trigger: signal.trigger, status: 'converted', rp1Action: action });
     } else {
-      items.push({ nodeId: signal.nodeId, trigger: signal.trigger, status: 'dropped', source: code.slice(0, 160),
-        reason: !node ? '没有对应的可编辑源节点。' : '超出受支持的静态 DOM 动作范围。' });
+      items.push({ nodeId: signal.nodeId, trigger: signal.trigger, status: 'dropped',
+        ...(signal.scriptListener ? { scriptListener: true } : {}),
+        source: code.slice(0, 160),
+        reason: signal.scriptListener
+          ? 'JS 事件监听未转换：页面脚本通过 addEventListener 绑定，静态转换无法还原脚本行为。'
+          : !node ? '没有对应的可编辑源节点。' : '超出受支持的静态 DOM 动作范围。' });
     }
   }
   const converted = items.filter(item => item.status === 'converted').length;
@@ -5933,7 +6706,9 @@ function annotateNativeTableModels(models, state) {
         if (ctl.onchange) warn(model, { kind: 'row-control-event', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的输入控件「${ctl.text || ctl.tag}」的 change/input 行为未还原（已保留为行模板内的独立控件）`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
         continue;
       }
-      if (!hasLinkAction && !ctl.expand) {
+      // 行模板控件已有任何可点击动作（探针/静态采集生成的 show/hide/toggle 等）时，不再报「点击行为未还原」。
+      const hasAnyClick = Array.isArray(node.on?.click) && node.on.click.length > 0;
+      if (!hasLinkAction && !ctl.expand && !hasAnyClick) {
         const reason = ctl.onclick ? `onclick="${String(ctl.onclick).slice(0, 80)}" 超出静态可还原范围` : '没有可识别的链接/跳转目标';
         warn(model, { kind: 'row-control-action', message: `表格「${model.name}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的控件「${ctl.text || ctl.tag}」点击行为未还原（${reason}），已保留为行模板内的独立按钮/控件，需要手动补交互`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag, tag: ctl.tag });
       }
@@ -6230,7 +7005,7 @@ export async function importHtmlToRp1Spec(input, {
           if (pr.meta) for (const ix of pr.interactions) ix.meta = pr.meta;
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
-          if (pr.prepared) {
+          if (pr.prepared && !pr.sideEffect) {
             // 探针点击/聚焦后可能残留 activeElement（如 tabindex=0 的 ? 图标带 :focus .tipbox{display:block}），
             // 直接二次采集会把原本隐藏的 tooltip 文本并进图标。采集前主动失焦。
             await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
@@ -6239,6 +7014,14 @@ export async function importHtmlToRp1Spec(input, {
               rich.interactions = [...(rich.interactions || []), ...pr.interactions];
               extracted = rich;
             } else if (process.env.ZEE_DEBUG) console.error('[dbg] rich extract empty');
+          } else if (pr.sideEffect) {
+            // 确认类关闭带页面副作用（u10 确认退出：昵称变「未登录」）：不二次采集，避免把副作用状态采进产物；
+            // 把探针交互并入初始产物（弹窗隐藏内容已在第二轮入稿，节点/目标可解析）。
+            extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
+          } else {
+            // 探针只发现了可点击显隐（如行内 toggle），没有留下可二次采集的准备态：
+            // 不重新采集（保持原页初始布局），只把探针交互并入第一次采集的树。
+            extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
           }
         }
       } catch (e) {

@@ -1255,13 +1255,16 @@ export function summarizeRp1Interactions(rp1Text) {
       while (declStack.length && declStack[declStack.length - 1].indent >= indent) declStack.pop();
       declStack.push({ indent, idx: lineNo });
       // 行内事件属性 +click="…" / +on.click=[…] / +mouseover=…
-      const attrRe = /\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)=/g;
+      const attrRe = /\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)=?/g;
       let am;
       while ((am = attrRe.exec(line))) {
         const evRaw = am[1];
         const ev = evRaw.replace(/^on\./, '');
         if (!_RP1_EVENTS.has(ev) && !_RP1_EVENTS.has(evRaw)) continue;
-        const vs = am.index + am[0].length;
+        // 事件值有两种写法：+click="..." / +click=[...] / +click={...}，以及多 case 的 +on.click {json}（无等号、空格分隔）
+        let vs = am.index + am[0].length;
+        while (line[vs] === ' ') vs++;
+        if (line[vs] === '=') { vs++; while (line[vs] === ' ') vs++; }
         let val = null, vend = vs;
         const c0 = line[vs];
         if (c0 === '"') {
@@ -1281,11 +1284,14 @@ export function summarizeRp1Interactions(rp1Text) {
       continue;
     }
     if (/^\s*\+/.test(line)) {
-      const hm = /^\s*\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*):\s*$/.exec(line);
+      // 块级事件两种写法：+click:（多行）与 +on.click {json}（一行多 case，表单校验用）
+      const hm = /^\s*\+((?:on\.)?[A-Za-z][A-Za-z0-9_-]*)\s*:?\s*(.*)$/.exec(line);
       if (hm) {
         const ev = hm[1].replace(/^on\./, '');
         if (_RP1_EVENTS.has(ev) || _RP1_EVENTS.has(hm[1])) {
           addEvent(ev);
+          const rest = String(hm[2] || '').trim();
+          if (rest) countInlineActions(rest);
           if (declStack.length) eventDecls.add(declStack[declStack.length - 1].idx);
         }
       }
@@ -1304,7 +1310,7 @@ export function summarizeRp1Interactions(rp1Text) {
  * 组装 interactionSummary：rp1 文本统计 + 合并校验 warning +（可选）导入报告。
  * 稳定字段：schemaVersion, pages, actions, interactiveWidgets, states, warnings, warningsCount。
  */
-export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null, ix = null } = {}) {
+export function buildInteractionSummary({ rp1Text = '', importSummaries = [], mergeWarnings = [], layout = null, capture = null, ix = null, viewNavLinks = 0 } = {}) {
   const stats = summarizeRp1Interactions(rp1Text);
   const warnings = (mergeWarnings || []).map((w) => (typeof w === 'string' ? w : ((w && w.message) || String(w)))).filter(Boolean);
   const out = {
@@ -1320,38 +1326,84 @@ export function buildInteractionSummary({ rp1Text = '', importSummaries = [], me
     droppedActions: warnings.length,
   };
   if (Array.isArray(importSummaries) && importSummaries.length) {
-    let detected = 0, converted = 0, dropped = 0, skipped = 0;
+    // 口径：detected = converted + dropped + skipped，且 skippedByKind（未转换分类合计）≤ detected。
+    // 旧实现把 report.items 里的每条 dropped/panel-skipped 都记进 skippedByKind，却不计 detected；
+    // 面板折叠失败的诊断条目和 interactionsSkipped 也重复展开，u7 出现 detected 198 / 分类合计 258。
+    let rawDetected = 0, converted = 0, skipped = 0;
     const skippedByKind = {};
+    const droppedByKind = {};
+    const skippedOnlyByKind = {};
+    const listenersByEvent = {};
     const droppedItems = [];
+    let listenerDetected = 0;
     for (const sm of importSummaries) {
       if (!sm) continue;
       const br = sm.behaviorReport || {};
       const ir = sm.interactionReport || {};
-      detected += Number(br.detected) || 0; detected += Number(ir.detected) || 0;
-      converted += Number(br.converted) || 0; converted += Number(ir.converted) || 0;
-      dropped += Number(br.dropped) || 0; dropped += Number(ir.dropped) || 0;
-      for (const it of [...(br.items || []), ...(ir.items || [])]) {
-        if (!it || typeof it !== 'object') continue;
-        if (it.status === 'dropped' || it.status === 'panel-skipped' || it.skipped) {
+      const brDetected = Number(br.detected) || 0;
+      const brConverted = Number(br.converted) || 0;
+      const irDetected = Number(ir.detected) || 0;
+      const irConverted = Number(ir.converted) || 0;
+      rawDetected += brDetected + irDetected;
+      converted += brConverted + irConverted;
+      const countDropItems = (items, budget) => {
+        let left = Math.max(0, budget);
+        // dropped 优先；panel-skipped 多为折叠诊断条目，只有预算内（确实对应一条 detected 交互）才计数
+        const ordered = [...(items || [])].sort((a, b) => {
+          const rank = (x) => (x && x.status === 'dropped' ? 0 : 1);
+          return rank(a) - rank(b);
+        });
+        for (const it of ordered) {
+          if (left <= 0) break;
+          if (!it || typeof it !== 'object') continue;
+          if (!(it.status === 'dropped' || it.status === 'panel-skipped' || it.skipped || it.status === 'skipped')) continue;
           const k = String(it.kind || it.trigger || 'dropped');
-          skippedByKind[k] = (skippedByKind[k] || 0) + 1;
-          if (droppedItems.length < 20) droppedItems.push({ kind: k, reason: String(it.reason || it.source || '').slice(0, 160) });
+          droppedByKind[k] = (droppedByKind[k] || 0) + 1;
+          if (it.scriptListener) {
+            const ev = String(it.trigger || 'listener');
+            listenersByEvent[ev] = (listenersByEvent[ev] || 0) + 1;
+            listenerDetected++;
+          }
+          if (droppedItems.length < 20) droppedItems.push({
+            kind: k, reason: String(it.reason || it.source || '').slice(0, 160),
+            ...(it.scriptListener ? { jsListener: true } : {}),
+          });
+          left--;
         }
-      }
+      };
+      countDropItems(br.items, Math.max(0, brDetected - brConverted));
+      countDropItems(ir.items, Math.max(0, irDetected - irConverted));
       const sk = Array.isArray(sm.interactionsSkipped) ? sm.interactionsSkipped : [];
       skipped += sk.length;
       for (const s of sk) {
         const k = String((s && s.kind) || 'skipped');
-        skippedByKind[k] = (skippedByKind[k] || 0) + 1;
+        skippedOnlyByKind[k] = (skippedOnlyByKind[k] || 0) + 1;
       }
     }
-    out.detected = detected;
+    const dropped = Math.max(0, rawDetected - converted);
+    for (const [k, n] of Object.entries(droppedByKind)) skippedByKind[k] = (skippedByKind[k] || 0) + n;
+    for (const [k, n] of Object.entries(skippedOnlyByKind)) skippedByKind[k] = (skippedByKind[k] || 0) + n;
+    // 报告计数与条目数对不上时（旧数据/异常报告），用 other 补齐 dropped，保证等式成立
+    const dropCount = Object.values(droppedByKind).reduce((a, b) => a + b, 0);
+    if (dropCount < dropped) {
+      const rest = dropped - dropCount;
+      droppedByKind.other = (droppedByKind.other || 0) + rest;
+      skippedByKind.other = (skippedByKind.other || 0) + rest;
+    }
+    out.detected = converted + dropped + skipped;
     out.converted = converted;
     out.dropped = dropped;
     out.skipped = skipped;
     out.skippedByKind = skippedByKind;
+    out.droppedByKind = droppedByKind;
+    out.skippedOnlyByKind = skippedOnlyByKind;
+    if (listenerDetected > 0) {
+      out.listenersByEvent = listenersByEvent;
+      out.listenerDetected = listenerDetected;
+    }
     if (droppedItems.length) out.droppedItems = droppedItems;
   }
+  if (Number(viewNavLinks) > 0) out.viewNavLinks = Number(viewNavLinks);
   if (layout) out.layout = layout;
   if (capture) { out.statesCaptured = Number(capture.captured) || 0; out.statesFailed = Number(capture.failed) || 0; }
   // M1 交互版报告：开启时带 {enabled, applied, skipped, interactions[]}；默认关不写（旧产物摘要不变）。

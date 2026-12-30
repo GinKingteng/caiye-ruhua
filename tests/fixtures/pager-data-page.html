@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>分页器夹具 · 订单列表</title>
+<style>
+  body{margin:0;padding:24px;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;background:#fff;color:#1f2937}
+  h1{font-size:20px;margin:0 0 16px}
+  .list{border:1px solid #e2e8f0;border-radius:8px}
+  .row{padding:12px 16px;border-bottom:1px solid #eef2f7}
+  .row:last-child{border-bottom:0}
+  .pager{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-top:1px solid #e2e8f0}
+  .pager-ctrl{display:flex;gap:6px}
+  .pg{padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer}
+  .pg.on{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+</style>
+</head>
+<body>
+  <h1>订单分页示例</h1>
+  <div class="list" id="rows">
+    <div class="row" data-p="1">R01 白桃乌龙冷萃茶 · 待付款</div>
+    <div class="row" data-p="1">R02 茉莉初雪 · 待发货</div>
+    <div class="row" data-p="1">R03 青提气泡水 · 已完成</div>
+    <div class="row" data-p="1">R04 西柚乌龙 · 已完成</div>
+    <div class="row" data-p="2">R05 桂花龙井 · 待付款</div>
+    <div class="row" data-p="2">R06 白桃乌龙冷萃茶 · 待发货</div>
+    <div class="row" data-p="2">R07 茉莉初雪 · 已完成</div>
+    <div class="row" data-p="2">R08 青提气泡水 · 已完成</div>
+    <div class="row" data-p="3">R09 西柚乌龙 · 待付款</div>
+    <div class="row" data-p="3">R10 桂花龙井 · 待发货</div>
+    <div class="row" data-p="3">R11 白桃乌龙冷萃茶 · 已完成</div>
+    <div class="row" data-p="3">R12 茉莉初雪 · 已完成</div>
+  </div>
+  <div class="pager" id="pager">
+    <div class="pager-info">共 <b>12</b> 条 · 第 <span id="curPage">1</span> / 3 页</div>
+    <div class="pager-ctrl">
+      <button class="pg pg-nav" data-page="0" type="button" disabled>‹ 上一页</button>
+      <button class="pg on" data-page="1" type="button">1</button>
+      <button class="pg" data-page="2" type="button">2</button>
+      <button class="pg" data-page="3" type="button">3</button>
+      <button class="pg pg-nav" data-page="2" type="button">下一页 ›</button>
+    </div>
+  </div>
+<script>
+(function () {
+  var pager = document.getElementById('pager');
+  var rows = document.querySelectorAll('.row');
+  var cur = document.getElementById('curPage');
+  function show(page) {
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].hidden = rows[i].getAttribute('data-p') !== String(page);
+    }
+    cur.textContent = String(page);
+    var btns = pager.querySelectorAll('button[data-page]');
+    for (var j = 0; j < btns.length; j++) {
+      var b = btns[j];
+      var p = Number(b.getAttribute('data-page'));
+      var isNum = /^[0-9]+$/.test((b.textContent || '').trim());
+      b.classList.toggle('on', isNum && p === page);
+    }
+  }
+  pager.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('button[data-page]') : null;
+    if (!b || b.disabled) return;
+    var txt = (b.textContent || '').trim();
+    var page = Number(b.getAttribute('data-page'));
+    if (page < 1) page = 1;
+    if (/下一页/.test(txt)) page = Math.min(3, page);
+    else if (/上一页/.test(txt)) page = Math.max(1, page);
+    show(page);
+  });
+  show(1);
+})();
+</script>
+</body>
+</html>
