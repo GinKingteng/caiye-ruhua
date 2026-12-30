@@ -5512,6 +5512,10 @@ const server = http.createServer(async (req, res) => {
           const uniq = Array.from(new Set(tableSkips.map(x => x.name).filter(Boolean)));
           srcWarnings.push(`页面有 ${uniq.length || tableSkips.length} 个表格内含按钮/链接/表单控件（${uniq.slice(0, 3).map(n => '「' + n + '」').join('、')}${uniq.length > 3 ? ' 等' : ''}）：为保住这些交互控件已按形状组还原，不作为 Axure 原生表格；文字内容与控件都在，但不能像原生表格一样整体增删行列。`);
         }
+        // M4b：表单校验/弹窗行为降级项（谓词/控件类型做不到的）如实展示，不静默失败
+        for (const w of (Array.isArray(sm.formModalWarnings) ? sm.formModalWarnings : [])) {
+          if (w && !srcWarnings.includes(String(w))) srcWarnings.push(String(w));
+        }
 
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))

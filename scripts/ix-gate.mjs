@@ -46,6 +46,9 @@ export const IX_CASES = [
   { file: 'focus-input.html', expect: { pages: 1, minActions: 4, minInteractiveWidgets: 2 }, note: 'hover/focus/input 画面（目前是画面固化 + hover 交互）' },
   { file: 'spa-tabs.html', expect: { pages: 2, minActions: 2, minLinkActions: 2, minInteractiveWidgets: 1 }, note: 'JS 重渲染 tabs → 2 页 + 页面跳转（页面引用校验有真实数据）' },
   { file: 'dynamic-panel-stack.html', expect: { pages: 3, minActions: 12, minInteractiveWidgets: 3, minDynamicPanels: 1 }, note: '3 页 + 动态面板状态布局' },
+  // M4b（表单交互与弹窗行为）：结构下限 + 关键事件。条件细节（when 谓词/动作目标/复位）由 tests/form-ix.test.mjs 断言。
+  { file: 'form-validation.html', expect: { pages: 1, minActions: 50, minInteractiveWidgets: 1, minEvents: ['OnClick'] }, note: '表单校验：提交按钮 click 多 Case（when 空值/长度/格式）→ show/hide 错误/成功提示 + focus + 成功分支' },
+  { file: 'modal-overlay.html', expect: { pages: 1, minActions: 5, minInteractiveWidgets: 2, minDynamicPanels: 1, minPanelStates: 1, minEvents: ['OnClick', 'OnKeyUp'] }, note: '弹窗：多入口同一面板 lightbox、遮罩 click hide、页面 OnKeyUp 关闭、关闭复位' },
 ];
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -187,6 +190,8 @@ async function main() {
           ...process.env, PORT: String(PORT), PROTO_DATA: path.join(isoDir, 'data'), PROTO_OUT: path.join(isoDir, 'out'),
           PROTO_API_TOKEN: 'gate-tok', PROTO_USAGE_DISABLED: '1', PROTO_USAGE_TEST: '1',
           PROTO_USAGE_ENDPOINT: 'http://127.0.0.1:1/usage', PROTO_OPEN_NOOP: '1',
+          // 受限沙箱/CI 里 Chrome 自身沙箱起不来 → 测试用隔离实例显式放开（仅该子进程）
+          ZEE_CHROME_NO_SANDBOX: process.env.ZEE_CHROME_NO_SANDBOX ?? '1',
           ...(hasPy ? { PYTHONPATH: [pySite, process.env.PYTHONPATH].filter(Boolean).join(':') } : {}),
         },
         stdio: ['ignore', 'ignore', 'pipe'],

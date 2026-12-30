@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>弹窗遮罩与复位</title>
+<style>
+body{font:14px -apple-system,"PingFang SC",sans-serif;background:#f5f6f8;color:#1f2a37;margin:0;padding:32px}
+.wrap{max-width:820px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 4px 16px rgba(0,0,0,.06)}
+h1{font-size:22px;margin:0 0 14px}p{color:#4b5563;line-height:1.6}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
+.btn{border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:9px 16px;cursor:pointer;font-size:14px}
+.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+.modal{position:fixed;inset:0;z-index:50}
+.modal[hidden]{display:none}
+.modal-mask{position:absolute;inset:0;background:rgba(15,23,42,.45)}
+.modal-box{position:relative;width:420px;margin:90px auto 0;background:#fff;border-radius:14px;padding:22px;box-shadow:0 12px 32px rgba(0,0,0,.18)}
+.modal-title{font-size:17px;font-weight:700;margin:0 0 14px}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:13px;color:#374151}
+.field input[type=text],.field select{border:1px solid #cbd5e1;border-radius:7px;padding:8px 9px;font:inherit;background:#fbfcfd}
+.check{display:flex;align-items:center;gap:8px;font-size:13px;color:#374151;margin-bottom:14px}
+.footer{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
+.close{position:absolute;right:12px;top:10px;border:0;background:#f1f5f9;border-radius:8px;width:28px;height:28px;cursor:pointer}
+</style></head>
+<body>
+<div class="wrap">
+  <h1>服务工单</h1>
+  <p>两个入口打开同一个「意见反馈」弹窗；弹窗支持点遮罩关闭、Esc 关闭，关闭后表单恢复初始值。</p>
+  <div class="row">
+    <button class="btn primary" id="openFeedbackTop" data-modal-open="feedbackModal" aria-haspopup="dialog" aria-controls="feedbackModal">顶部：填写反馈</button>
+  </div>
+  <p class="hint">提交问题后可在下方再次打开同一个弹窗。</p>
+  <div class="row">
+    <button class="btn" id="openFeedbackBottom" data-modal-open="feedbackModal" aria-haspopup="dialog" aria-controls="feedbackModal">再次打开：意见反馈</button>
+  </div>
+</div>
+
+<div class="modal" id="feedbackModal" role="dialog" aria-modal="true" aria-label="意见反馈" hidden>
+  <div class="modal-mask" data-modal-close aria-label="点击遮罩关闭"></div>
+  <div class="modal-box">
+    <button type="button" class="close" data-close aria-label="关闭">×</button>
+    <div class="modal-title">意见反馈</div>
+    <div class="field">
+      <label for="fbName">联系人</label>
+      <input id="fbName" type="text" value="李四" placeholder="请输入联系人">
+    </div>
+    <div class="field">
+      <label for="fbTopic">问题类型</label>
+      <select id="fbTopic">
+        <option value="">请选择</option>
+        <option value="product" selected>产品咨询</option>
+        <option value="bug">故障报修</option>
+      </select>
+    </div>
+    <label class="check"><input id="fbAnon" type="checkbox"> 匿名提交</label>
+    <div class="footer">
+      <button type="button" class="btn" data-close>取消</button>
+      <button type="button" class="btn primary" id="fbSend">提交反馈</button>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelectorAll('[data-modal-open]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    document.getElementById(btn.getAttribute('data-modal-open')).hidden = false;
+  });
+});
+document.querySelectorAll('[data-close]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var modal = btn.closest('.modal');
+    if (modal) modal.hidden = true;
+  });
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') {
+    var modal = document.getElementById('feedbackModal');
+    if (modal && !modal.hidden) modal.hidden = true;
+  }
+});
+</script>
+</body></html>
