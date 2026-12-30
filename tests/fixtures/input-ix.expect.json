@@ -1,0 +1,17 @@
+{
+  "fixture": "input-ix.html",
+  "note": "按操作还原 · 交互版夹具：输入关键词后出现建议框。源意图见 HTML 内 expect-source-intent 注释。",
+  "intent": [
+    { "trigger": "#keyword", "event": "input", "target": "#suggestions", "effect": "输入后（change）显示建议框；清空后隐藏（本验收只要求显示动作）" }
+  ],
+  "sceneOptions": { "ix": true },
+  "expect": {
+    "selectedKinds": ["input/input"],
+    "pages": 2,
+    "ixEvents": ["OnTextChange"],
+    "actions": [
+      { "event": "OnTextChange", "type": "show", "target": "#suggestions" }
+    ],
+    "defaultOff": { "forbiddenEvents": ["OnMouseOver", "OnMouseOut", "OnFocus", "OnLostFocus", "OnTextChange"] }
+  }
+}

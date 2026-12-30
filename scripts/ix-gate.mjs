@@ -50,6 +50,32 @@ export const IX_CASES = [
   { file: 'repeater-row-action.html', expect: { pages: 1, minActions: 20, minInteractiveWidgets: 8, minEvents: ['OnClick', 'OnBeforeItemLoad', 'OnItemLoad'] }, note: 'M2：行按钮/展开行 OnItemLoad when/排序/筛选/分页 → repeater-sort/filter/set-repeater-page + 逐条 warning' },
 ];
 
+// M1 交互版（按操作还原）：把已采集的 hover / focus / input 状态写成 Axure 原生交互。
+// 每个夹具分别验证「开交互版」（初始页出现对应事件/动作/可解析目标）与「默认关」（初始页不出现新事件，画面页仍在）。
+export const SCENE_IX_CASES = [
+  {
+    file: 'hover-ix.html', stateFilter: (s) => s.kind === 'hover',
+    expect: { pages: 2, ixEvents: ['OnMouseOver', 'OnMouseOut'], actions: [
+      { event: 'OnMouseOver', type: 'show' }, { event: 'OnMouseOut', type: 'hide' },
+    ], defaultOff: { forbiddenEvents: ['OnMouseOver', 'OnMouseOut', 'OnFocus', 'OnLostFocus', 'OnTextChange'] } },
+    note: 'CSS :hover 下拉 → mouseover 显示 / mouseout 隐藏（目标初始隐藏）',
+  },
+  {
+    file: 'focus-ix.html', stateFilter: (s) => s.kind === 'input' && s.trigger === 'focus',
+    expect: { pages: 2, ixEvents: ['OnFocus', 'OnLostFocus'], actions: [
+      { event: 'OnFocus', type: 'show' }, { event: 'OnLostFocus', type: 'hide' },
+    ], defaultOff: { forbiddenEvents: ['OnMouseOver', 'OnMouseOut', 'OnFocus', 'OnLostFocus', 'OnTextChange'] } },
+    note: '聚焦建议框 → focus 显示 / blur 隐藏（聚焦边框高亮只保留在画面页）',
+  },
+  {
+    file: 'input-ix.html', stateFilter: (s) => s.kind === 'input' && s.trigger === 'input',
+    expect: { pages: 2, ixEvents: ['OnTextChange'], actions: [
+      { event: 'OnTextChange', type: 'show' },
+    ], defaultOff: { forbiddenEvents: ['OnMouseOver', 'OnMouseOut', 'OnFocus', 'OnLostFocus', 'OnTextChange'] } },
+    note: '输入后建议框 → change（Axure OnTextChange）显示目标',
+  },
+];
+
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_REF_RE = /打开页面「([^」]+)」/;
 
@@ -151,6 +177,70 @@ export function evaluateCase(c, rp, convOk, convError = '') {
   return { file: c.file, note: c.note || '', ok: fails.length === 0, failures: fails, metrics, pageRefs };
 }
 
+/** 动作 human 文本里的目标元件名：「显示 列表 1（250ms）」「隐藏 列表 1（250ms）」 */
+function actionTargetName(a) {
+  const m = /(?:显示|隐藏|切换显示|show|hide|toggle)\s+([^（(]+?)(?:（\d+ms|\(|$)/.exec(String(a.human || ''));
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * 纯函数：按操作还原 · 交互版的结构评估（供 CLI 使用）。
+ * ix=true：初始页（01 …）必须出现期望事件类型 + 动作类型，且每个显隐动作的目标在页内/全部页元件名里可解析；
+ * ix=false：初始页不得出现 defaultOff.forbiddenEvents（旧行为：只有画面页 + 页面跳转）。
+ */
+export function evaluateSceneIxCase(c, rp, convOk, convError = '', { ix = true } = {}) {
+  const fails = [];
+  const chk = (cond, msg) => { if (!cond) fails.push(msg); };
+  chk(convOk === true, `转换失败：${convError || '未知错误'}`);
+  chk(!!rp, 'rp-read 读不出结构');
+  const exp = c.expect || {};
+  const pages = rp && rp.pages ? rp.pages : [];
+  const names = pages.map((p) => p.name);
+  const initial = pages.find((p) => /^01\s/.test(p.name) || String(p.name).includes('初始页面')) || pages[0];
+  const events = new Set();
+  const actions = [];
+  if (initial) {
+    for (const w of (initial.widgets || [])) {
+      for (const ixed of (w.interactions || [])) {
+        events.add(ixed.event);
+        for (const k of (ixed.cases || [])) for (const a of (k.actions || [])) actions.push({ event: ixed.event, widget: w.name || w.id, type: a.type, human: a.human, target: actionTargetName(a) });
+      }
+    }
+    for (const ixed of (initial.interactions || [])) {
+      events.add(ixed.event);
+      for (const k of (ixed.cases || [])) for (const a of (k.actions || [])) actions.push({ event: ixed.event, widget: '(页面)', type: a.type, human: a.human, target: actionTargetName(a) });
+    }
+  }
+  const widgetNames = new Set();
+  for (const pg of pages) for (const w of (pg.widgets || [])) if (w.name) widgetNames.add(w.name);
+  if (rp) {
+    chk((rp.records && rp.records.unparseable || 0) === 0, `rp-read records.unparseable=${rp.records && rp.records.unparseable}`);
+    chk(names.length === (exp.pages ?? 2), `页数 ${names.length} ≠ 期望 ${exp.pages ?? 2}`);
+    chk((rp.problems || []).length === 0, `rp-read problems（warnings）=${(rp.problems || []).length} ≠ 0`);
+    chk(((rp.counts && rp.counts.danglingRefs) || 0) === 0, `danglingRefs=${rp.counts && rp.counts.danglingRefs} ≠ 0`);
+    if (ix) {
+      for (const ev of (exp.ixEvents || [])) chk(events.has(ev), `初始页缺少事件 ${ev}（实际：${[...events].join('、') || '无'}）`);
+      for (const want of (exp.actions || [])) {
+        const hit = actions.find((a) => a.event === want.event && a.type === want.type && a.target && widgetNames.has(a.target));
+        chk(!!hit, `缺动作 ${want.event} ${want.type} <目标可解析>（实际：${actions.map((a) => `${a.event}:${a.type}:${a.target || '?'}`).join(' | ') || '无'}）`);
+      }
+      for (const a of actions) {
+        if (['show', 'hide', 'toggle'].includes(a.type)) chk(!!a.target && widgetNames.has(a.target), `动作 ${a.event} ${a.type} 的目标「${a.target || '?'}」在元件名里找不到`);
+      }
+    } else {
+      for (const ev of ((exp.defaultOff && exp.defaultOff.forbiddenEvents) || [])) chk(!events.has(ev), `默认关时初始页不应出现事件 ${ev}`);
+    }
+    // 画面页仍保留（交互版不删画面页）
+    chk(names.some((n) => /^(0[2-9]|[1-9]\d)\s/.test(n)), '除初始页外还应保留勾选的画面页');
+  }
+  const metrics = {
+    file: c.file, mode: ix ? 'ix-on' : 'ix-off', pages: names.length,
+    events: [...events].sort(), actions: actions.map((a) => ({ event: a.event, type: a.type, target: a.target, widget: a.widget })),
+    danglingRefs: rp && rp.counts ? rp.counts.danglingRefs : null, problems: rp && rp.problems ? rp.problems.length : null,
+  };
+  return { file: c.file, note: c.note || '', mode: metrics.mode, ok: fails.length === 0, failures: fails, metrics };
+}
+
 // ── CLI ──
 function parseCli(argv) {
   const out = { port: 0, rpVersion: '11', out: '', verbose: false };
@@ -206,6 +296,52 @@ async function main() {
       if (m) { try { token = JSON.parse(m[1]); } catch {} }
     } catch {}
   };
+  const postScene = async (c, ixOn) => {
+    const html = fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', c.file), 'utf8');
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['X-Caiye-Token'] = token;
+    const post = async (p, body) => {
+      const r = await fetch(BASE + p, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(180000) });
+      const t = await r.text(); let d; try { d = JSON.parse(t); } catch { d = { ok: false, error: t.slice(0, 200) }; }
+      return { status: r.status, data: d };
+    };
+    const get = async (p) => {
+      const r = await fetch(BASE + p, { headers });
+      const t = await r.text(); let d; try { d = JSON.parse(t); } catch { d = { ok: false, error: t.slice(0, 200) }; }
+      return { status: r.status, data: d };
+    };
+    const created = await post('/api/tasks', { htmlBase64: Buffer.from(html, 'utf8').toString('base64'), name: c.file, kind: 'web', subkind: 'scene', method: 'snapshot', deferArtifact: true, rpVersionRequested: cli.rpVersion });
+    if (created.status !== 200 || !created.data.ok) return { ok: false, error: `创建任务失败：HTTP ${created.status} ${created.data.error || created.data.code || ''}` };
+    const tid = created.data.taskId, vid = created.data.versionId;
+    const g = await get(`/api/tasks/${encodeURIComponent(tid)}/versions/${encodeURIComponent(vid)}/snapshot-groups`);
+    if (g.status !== 200 || !g.data.ok) return { ok: false, error: `读取画面分组失败：HTTP ${g.status} ${g.data.error || ''}` };
+    const allStates = ((g.data.groups || []).flatMap((x) => x.states || []));
+    const picked = allStates.filter(c.stateFilter);
+    if (!picked.length) return { ok: false, error: `没有识别到期望的交互候选（${c.file}）；实际候选：${allStates.map((s) => s.kind + ':' + (s.trigger || s.label)).join('、')}` };
+    const sub = await post(`/api/tasks/${encodeURIComponent(tid)}/versions/${encodeURIComponent(vid)}/artifacts`, {
+      method: 'snapshot', rpVersion: cli.rpVersion, clientRequestId: `ix-gate-scene-${c.file}-${ixOn ? 'on' : 'off'}-${picked.map((s) => s.stateId).join('-')}`,
+      options: { selectedStateIds: picked.map((s) => s.stateId), layout: 'collection', ix: !!ixOn },
+    });
+    if (sub.status !== 200 || !sub.data.ok) return { ok: false, error: `提交生成失败：HTTP ${sub.status} ${sub.data.error || sub.data.code || ''}` };
+    const aid = (sub.data.artifactIds || [])[0];
+    let art = null;
+    for (let i = 0; i < 300; i++) {
+      await new Promise((r) => setTimeout(r, 700));
+      const t = await get(`/api/tasks/${encodeURIComponent(tid)}`);
+      const list = t.data.artifacts || (t.data.task && t.data.task.artifacts) || (t.data.version && t.data.version.artifacts) || [];
+      art = list.find((a) => a.id === aid) || null;
+      if (art && ['done', 'failed', 'canceled', 'interrupted'].includes(art.status)) break;
+    }
+    if (!art) return { ok: false, error: '产物记录一直没出现' };
+    if (art.status !== 'done') return { ok: false, error: `产物未完成：${art.status} ${art.error ? JSON.stringify(art.error).slice(0, 300) : ''}` };
+    const rpName = art.rpName || art.relPath;
+    const candidates = [isoDir ? path.join(isoDir, 'out', rpName) : '', path.join(ROOT, 'out', rpName)];
+    const rpPath = candidates.find((p) => p && fs.existsSync(p));
+    if (!rpPath) return { ok: false, error: `找不到生成的 rp：${rpName}（${candidates.join(' / ')}）` };
+    try { return { ok: true, rp: readRp(fs.readFileSync(rpPath), { path: rpPath }), rpPath, artifact: art }; }
+    catch (e) { return { ok: false, error: 'rp-read 失败：' + (e.message || e) }; }
+  };
+
   const postImport = async (file) => {
     const html = fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', file), 'utf8');
     const headers = { 'Content-Type': 'application/json' };
@@ -249,7 +385,33 @@ async function main() {
       else console.log(`  OK   ${file.padEnd(28)} pages ${m.pages}  actions ${String(m.actions).padStart(2)}  interactiveWidgets ${m.interactiveWidgets}  dynamicPanels ${m.dynamicPanels}  panelStates ${m.panelStates}  linkActions ${m.linkActions}/${m.pageRefsTotal} valid  danglingRefs ${m.danglingRefs}  warnings ${m.warnings}  namedWidgets ${m.widgetsNamed}/${m.widgets}  pagesReadable ${m.pagesReadable}/${m.pages}  readableRate ${m.readableRate ?? '—'}`);
       if (cli.verbose) console.log('       ' + JSON.stringify({ note: c.note, events: m.events, pageRefs: ev.pageRefs }));
     }
-    const fail = results.filter(r => !r.ok);
+    // ---- M1：按操作还原 · 交互版（开 / 默认关）结构断言 ----
+    const sceneResults = [];
+    const sceneOutPath = cli.out ? cli.out.replace(/\.json$/i, '') + '-scene-ix.json' : '/tmp/caiye-ix-gate-scene-ix.json';
+    if (cli.port) {
+      console.log('  ix-gate：指定了 --port 外部实例，跳过按操作还原·交互版断言（需要自起隔离实例以读取产物 rp 文件）');
+    } else {
+      for (const c of SCENE_IX_CASES) {
+        for (const ixOn of [true, false]) {
+          if (!fs.existsSync(path.join(ROOT, 'tests', 'fixtures', c.file))) {
+            const ev = evaluateSceneIxCase(c, null, false, `夹具不存在：${c.file}`, { ix: ixOn });
+            sceneResults.push(ev); console.log(`  FAIL [scene ${ixOn ? 'ix-on' : 'ix-off'}] ${c.file} — ${ev.failures.join('；')}`);
+            continue;
+          }
+          let res = { ok: false, error: '' };
+          try { res = await postScene(c, ixOn); } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
+          const ev = evaluateSceneIxCase(c, res.rp || null, res.ok === true, res.error || '', { ix: ixOn });
+          sceneResults.push({ ...ev, file: c.file, mode: ixOn ? 'ix-on' : 'ix-off' });
+          const m = ev.metrics;
+          if (!ev.ok) console.log(`  FAIL [scene ${ixOn ? 'ix-on' : 'ix-off'}] ${c.file} — ${ev.failures.join('；')}`);
+          else console.log(`  OK   [scene ${ixOn ? 'ix-on' : 'ix-off'}] ${c.file.padEnd(16)} pages ${m.pages}  events ${m.events.join(',')}  actions ${m.actions.map((a) => `${a.event}:${a.type}:${a.target}`).join(' | ')}  danglingRefs ${m.danglingRefs}  problems ${m.problems}`);
+          if (cli.verbose) console.log('       ' + JSON.stringify({ note: c.note, intent: c.expect }));
+        }
+      }
+      try { fs.writeFileSync(sceneOutPath, JSON.stringify({ generatedAt: new Date().toISOString(), rpVersion: cli.rpVersion, results: sceneResults }, null, 2), 'utf8'); console.log('  交互版结果已写 ' + sceneOutPath); } catch (e) { console.log('  交互版结果写盘失败：' + e.message); }
+    }
+    const sceneFail = sceneResults.filter((r) => !r.ok);
+    const fail = results.filter(r => !r.ok).concat(sceneFail);
     const sum = k => results.reduce((s, r) => s + (Number(r.metrics[k]) || 0), 0);
     const summary = {
       cases: results.length, passed: results.length - fail.length, failed: fail.length,
@@ -262,7 +424,10 @@ async function main() {
     console.log('\n  ix-gate 指标汇总：' + JSON.stringify(summary));
     const outPath = cli.out || '/tmp/caiye-ix-gate.json';
     try { fs.writeFileSync(outPath, JSON.stringify({ generatedAt: new Date().toISOString(), rpVersion: cli.rpVersion, summary, results }, null, 2), 'utf8'); console.log('  结果已写 ' + outPath); } catch (e) { console.log('  结果写盘失败：' + e.message); }
-    console.log(`  ix gate: ${summary.passed} passed, ${summary.failed} failed`);
+    summary.sceneIxCases = sceneResults.length;
+    summary.sceneIxPassed = sceneResults.length - sceneFail.length;
+    summary.sceneIxFailed = sceneFail.length;
+    console.log(`  ix gate: ${summary.passed} passed, ${summary.failed} failed（含按操作还原·交互版 ${summary.sceneIxPassed}/${summary.sceneIxCases}）`);
     cleanup();
     process.exit(fail.length ? 1 : 0);
   } catch (e) {

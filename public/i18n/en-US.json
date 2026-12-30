@@ -1622,6 +1622,8 @@
     "已应用到新产物（旧产物保留，可在产物切换条里对比）。": "Applied to a new output (the old one is kept for comparison in the output switcher).",
     "已应用到新产物；产物列表已刷新。": "Applied to a new output; the output list has been refreshed.",
     "只在本机处理": "Processed on this device only",
+    "交互版（悬停 / 聚焦 / 输入写成 Axure 交互）": "Interactive mode (write hover / focus / input as Axure interactions)",
+    "勾选的悬停、聚焦、输入画面会写成 Axure 原生交互（悬停显示、聚焦显示、输入后显示等）；只覆盖能识别的显示/隐藏目标，其余保留画面页并在结果里提示。Axure 9 / 11 均可用（基础事件）。": "Selected hover, focus and input views are written as native Axure interactions — e.g. show a menu on hover, show a suggestion box on focus or after typing. Only recognizable show / hide targets are covered; other views stay as static pages with a note in the results. Works in both Axure 9 and 11 (basic events).",
     "选择画面": "Choose views",
     "正在扫描网页…": "Scanning webpage…",
     "已选 0 个": "0 selected",

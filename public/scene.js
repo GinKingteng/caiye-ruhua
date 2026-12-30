@@ -95,6 +95,9 @@
         <label class="sc-layout-opt"><input type="checkbox" value="collection" data-r="layCollection" checked><span><b>多页跳转（推荐）</b><em>每个画面一页，保留画面间跳转</em></span></label>
         <label class="sc-layout-opt"><input type="checkbox" value="flat" data-r="layFlat" checked><span><b>平铺一页</b><em>所有画面放在同一页，一次看全</em></span></label>
       </div>
+      <div class="sc-ixopt">
+        <label class="sc-layout-opt"><input type="checkbox" data-r="ix"><span><b>交互版（悬停 / 聚焦 / 输入写成 Axure 交互）</b><em>勾选的悬停、聚焦、输入画面会写成 Axure 原生交互（悬停显示、聚焦显示、输入后显示等）；只覆盖能识别的显示/隐藏目标，其余保留画面页并在结果里提示。Axure 9 / 11 均可用（基础事件）。</em></span></label>
+      </div>
       <div class="sc-goal">
         <div class="sc-goal-hd"><b data-r="planTitle">多页 Axure 原型</b><span data-r="planInfo"></span></div>
       </div>
@@ -141,7 +144,7 @@
     host.classList.add('sc-root');
     host.innerHTML = TPL;
     const r = n => $r(host, n);
-    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null, lightboxId: null, lightboxPrevFocus: null, lbView: 'after', renaming: false, customLabels: new Map(), search: '', onlySelected: false, groupMode: 'category', collapsed: new Set(), _displayGroups: null, restored: false };
+    const st = { seq: 0, taskId: '', versionId: 'v1', fileName: '', info: null, selected: new Set(), layouts: new Set(['collection', 'flat']), ix: false, busy: '', gen: null, pollTimer: null, pollBusy: false, lastArts: [], previews: new Map(), previewQueue: new Set(), previewBusy: false, previewTimer: null, previewObs: null, lightboxId: null, lightboxPrevFocus: null, lbView: 'after', renaming: false, customLabels: new Map(), search: '', onlySelected: false, groupMode: 'category', collapsed: new Set(), _displayGroups: null, restored: false };
     const lbEl = r('lightbox');
     if (lbEl) {
       lbEl.addEventListener('click', (e) => { if (e.target === lbEl) closeLightbox(); });
@@ -212,7 +215,7 @@
       } catch (e) {}
     }
     function resetPicking() {
-      st.customLabels = new Map(); st.search = ''; st.onlySelected = false; st.groupMode = 'category'; st.collapsed = new Set(); st._displayGroups = null; st.restored = false;
+      st.customLabels = new Map(); st.search = ''; st.onlySelected = false; st.groupMode = 'category'; st.collapsed = new Set(); st._displayGroups = null; st.restored = false; st.ix = false;
       const se = r('search'); if (se) se.value = '';
       const os = r('onlySel'); if (os) os.checked = false;
       host.querySelectorAll('[data-gview]').forEach((b) => {
@@ -515,6 +518,7 @@
       const info = st.info;
       const initialFallback = !!(info && info.initialOnlyFallback);
       const rv = r('rpver'); if (rv) { rv.value = String(curRpVersion()); rv.disabled = !!(st.busy || st.gen); }
+      const ixEl = r('ix'); if (ixEl) { ixEl.checked = !!st.ix; ixEl.disabled = !!(st.busy || st.gen); }
       const lc = r('layCollection'); const lf = r('layFlat');
       if (lc) { lc.checked = initialFallback ? false : wantColl; lc.disabled = initialFallback || !!(st.busy || st.gen); }
       if (lf) { lf.checked = initialFallback ? false : wantFlat; lf.disabled = initialFallback || !!(st.busy || st.gen); }
@@ -548,8 +552,13 @@
           ' Estimated about ' + (estSec < 60 ? estSec + ' s' : Math.ceil(estSec / 60) + ' min') + ' (rough estimate only).');
       }
       if (pt) pt.textContent = ptxt;
-      r('planInfo').textContent = pinfo;
+      r('planInfo').textContent = pinfo + (st.ix ? L(' · 交互版', ' · Interactive') : '');
       const warnings = [];
+      if (st.ix && n > 0) {
+        let ixPick = 0;
+        for (const id of st.selected) { const sm = stateMetaOf(id); if (sm && (sm.kind === 'hover' || sm.kind === 'input')) ixPick++; }
+        if (!ixPick) warnings.push(L('交互版只对勾选的「悬停 / 聚焦 / 输入」画面生效；当前没有勾选这类画面，会按普通画面页生成。', 'Interactive mode only applies to selected hover / focus / input views; none are selected, so normal view pages will be generated.'));
+      }
       if (info && info.candidateCount > 0 && n === info.candidateCount && info.candidateCount > 16) warnings.push('已全选所有画面，生成页数较多、会更慢；建议只保留每类需要的代表。');
       if (n > 0 && cols.length === 0 && !initialFallback) warnings.push('至少勾选一种生成方式：多页跳转 / 平铺一页。');
       r('warn').hidden = warnings.length === 0; r('warn').textContent = warnings.join(' ');
@@ -620,6 +629,7 @@
         h += `<div class="sc-banner bad" style="margin-bottom:10px">${esc(typeof msg === 'string' ? msg : '生成没有完成，请重试')}</div>`;
       }
       for (const a of done) {
+        const ixUsed = !!(a.options && a.options.ix === true) || !!(a.snapshot && a.snapshot.ix === true) || !!(a.interactionSummary && a.interactionSummary.ix && a.interactionSummary.ix.enabled);
         const pg = Number(a.pageCount) || (Array.isArray(a.pages) ? a.pages.length : 0);
         const labels = (a.snapshot && Array.isArray(a.snapshot.stateLabels)) ? a.snapshot.stateLabels : [];
         const isFlat = !!(a.snapshot && a.snapshot.layout === 'flat');
@@ -632,16 +642,22 @@
         const pager = pg > 1 ? `<select class="sc-pagesel" data-pagefor="${esc(a.id)}" aria-label="选择要预览的页">${pageOpts.join('')}</select>` : '';
         const fails = (a.snapshot && Array.isArray(a.snapshot.failedStates)) ? a.snapshot.failedStates : [];
         const failTxt = fails.length ? `<div class="sc-ofail">${esc(L('有 ' + fails.length + ' 个画面未能采集，已跳过：' + fails.map((f) => '「' + (f.label || f.stateId) + '」' + (f.error ? '（' + f.error + '）' : '')).join('；'), 'Failed to capture ' + fails.length + ' views; skipped: ' + fails.map((f) => '“' + (f.label || f.stateId) + '”' + (f.error ? ' (' + f.error + ')' : '')).join('; ')))}</div>` : '';
+        const ixWarnList = (a.interactionSummary && Array.isArray(a.interactionSummary.warnings)) ? a.interactionSummary.warnings.filter((w) => /^交互版[:：]/.test(String(w))) : [];
+        const ixTxt = ixWarnList.length ? `<div class="sc-ofail">${esc(L('交互版提示：', 'Interactive mode notes: ') + ixWarnList.join('；'))}</div>` : '';
         const partTxt = (a.snapshot && a.snapshot.parts > 1) ? L(' · 第 ' + a.snapshot.part + '/' + a.snapshot.parts + ' 卷', ' · Volume ' + a.snapshot.part + '/' + a.snapshot.parts) : '';
-        const metaTxt = isFlat
+        const metaTxt = (isFlat
           ? L('平铺 1 页 · 含 ' + (1 + (Number(a.snapshot.stateCount) || labels.length)) + ' 个画面 · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x', '1 flat page · ' + (1 + (Number(a.snapshot.stateCount) || labels.length)) + ' views · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x')
-          : L(pg + ' 页' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x', pg + ' pages' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x');
-        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">${esc(L('含画面：初始页面、' + labels.join('、'), 'Views included: initial page, ' + labels.join(', ')))}</div>` : ''}${pager}${failTxt}</div><div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
+          : L(pg + ' 页' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x', pg + ' pages' + partTxt + ' · ' + fmtSize(a.bytes || 0) + ' · Axure ' + (a.rpVersionUsed || 11) + '.x')) + (ixUsed ? L(' · 交互版', ' · Interactive') : '');
+        h += `<div class="sc-out" data-art="${esc(a.id)}">${idx}<div class="sc-oinfo"><div class="sc-oname">${esc(a.rpName || a.artifactName || (isFlat ? '平铺一页原型.rp' : '多页原型.rp'))}</div><div class="sc-ometa">${metaTxt}</div>${labels.length ? `<div class="sc-oscenes">${esc(L('含画面：初始页面、' + labels.join('、'), 'Views included: initial page, ' + labels.join(', ')))}</div>` : ''}${pager}${failTxt}</div>${ixTxt}<div class="sc-oacts"><button class="sc-btn prim" type="button" data-open="${esc(a.id)}">用 Axure 打开</button><button class="sc-btn" type="button" data-reveal="${esc(a.id)}">在文件夹中显示</button></div></div>`;
       }
       box.innerHTML = h;
       sec.hidden = !(done.length || bad.length);
       const totalPages = done.reduce((n, a) => n + (Number(a.pageCount) || 0), 0);
       r('resMeta').textContent = done.length ? L(done.length + ' 份 · 共 ' + totalPages + ' 页', done.length + (done.length === 1 ? ' output' : ' outputs') + ' · ' + totalPages + (totalPages === 1 ? ' page' : ' pages') + ' total') : '';
+      const noteEl = r('outNote');
+      if (noteEl) noteEl.textContent = done.some((a) => (a.options && a.options.ix === true) || (a.snapshot && a.snapshot.ix === true))
+        ? L('说明：生成的是可编辑的 Axure 原型。交互版会把已勾选的悬停 / 聚焦 / 输入画面写成 Axure 原生交互（悬停显示 / 隐藏、聚焦显示 / 隐藏、输入后显示）；只覆盖能识别的显示/隐藏目标，其余画面保留为画面页并在结果里提示。Axure 9 / 11 都支持这些基础事件。', 'Note: the output is an editable Axure prototype. Interactive mode writes the selected hover / focus / input views as native Axure interactions (show / hide on hover or focus, show after input). Only recognizable show / hide targets are covered; other views stay as static pages with a note in the results. Axure 9 and 11 both support these basic events.')
+        : L('说明：生成的是可编辑的 Axure 原型，多页跳转保留画面间跳转，平铺一页把所有画面铺在同一页；原网页里的实时计算、拖拽等动态逻辑不在其中。', 'Note: the output is an editable Axure prototype; multi-page navigation keeps jumps between views, and the single flat page puts all views on one page. Live calculations, drag-and-drop and other dynamic logic from the original webpage are not included.');
     }
 
     async function scanFile(file) {
@@ -752,7 +768,7 @@
       const labelKey = Object.keys(labelOverrides).length
         ? '|L' + hashStr(Object.keys(labelOverrides).sort().map((k) => k + '\u0001' + labelOverrides[k]).join('\u0002')) : '';
       const rpVersion = curRpVersion();
-      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(',') + (initialFallback ? '|initial' : '') + labelKey);
+      const cidBase = 'm0snap-' + st.taskId + '-' + hashStr(rpVersion + '|' + layouts.join('+') + '|' + ids.join(',') + (initialFallback ? '|initial' : '') + labelKey + (st.ix ? '|ix' : ''));
       setBanner('');
       st.busy = 'generating'; refreshM0(); stopPoll();
       st.gen = { groupId: '', artifactIds: [], jobIds: [], partCount: layouts.length, totalPages: 0, t0: Date.now() };
@@ -766,7 +782,7 @@
           const layout = layouts[i];
           r('bar').style.width = (10 + Math.round((i / layouts.length) * 30)) + '%';
           r('detail').textContent = L(`已选 ${ids.length} 个画面 · 正在提交${layout === 'flat' ? '平铺一页' : '多页跳转'}…`, `Selected ${ids.length} views · Submitting ${layout === 'flat' ? 'single flat page' : 'multi-page navigation'}…`);
-          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout, ...(Object.keys(labelOverrides).length ? { stateLabels: labelOverrides } : {}) } });
+          const res = await post('/api/tasks/' + encodeURIComponent(st.taskId) + '/versions/' + encodeURIComponent(st.versionId) + '/artifacts', { method: 'snapshot', rpVersion, clientRequestId: cidBase + '-' + layout, options: { ...(initialFallback ? { selectedStateIds: [], initialOnly: true, layout: 'collection' } : { selectedStateIds: ids, layout, ...(Object.keys(labelOverrides).length ? { stateLabels: labelOverrides } : {}) }), ...(st.ix ? { ix: true } : {}) } });
           if (!st.gen) return;
           if (!res.ok) { firstErr = (res.error && (res.error.message || res.error)) || '提交生成失败'; continue; }
           const got = Array.isArray(res.artifactIds) ? res.artifactIds.slice() : [];
@@ -855,6 +871,8 @@
       });
       renderGroups();
     }));
+    const ixToggle = r('ix');
+    if (ixToggle) ixToggle.addEventListener('change', () => { if (st.gen || st.busy) { ixToggle.checked = !!st.ix; return; } st.ix = !!ixToggle.checked; renderStep3(); });
     host.querySelectorAll('input[type="checkbox"][data-r="layCollection"],input[type="checkbox"][data-r="layFlat"]').forEach(el => el.addEventListener('change', () => {
       if (st.gen || st.busy) { renderStep3(); return; }
       const v = el.value === 'flat' ? 'flat' : 'collection';

@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>输入后出现建议框（交互版）</title>
+<style>
+body{margin:0;padding:24px;font:14px "PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa;color:#1f2937}
+.field{width:360px}
+.field label{display:block;margin-bottom:6px;color:#374151}
+#keyword{width:100%;box-sizing:border-box;height:36px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;outline:none;font:inherit;background:#fff}
+.suggest{display:none;margin:8px 0 0;padding:6px;list-style:none;background:#fff;border:1px solid #e5e7eb;border-radius:8px}
+.suggest.show{display:block}
+.suggest li{padding:6px 8px;color:#374151}
+</style></head>
+<body>
+<!-- expect-source-intent: 在 #keyword 输入内容后 → #suggestions 显示“搜索…的相关结果 / 常见问题”建议；清空后隐藏。交互版应写成 change（Axure OnTextChange）显示建议框。 -->
+<div class="field" id="keyword-field">
+  <label for="keyword">关键词</label>
+  <input id="keyword" name="keyword" type="text" placeholder="输入关键词" autocomplete="off">
+  <ul class="suggest" id="suggestions"></ul>
+</div>
+<script>
+var keyword = document.getElementById('keyword');
+var box = document.getElementById('suggestions');
+keyword.addEventListener('input', function () {
+  var v = String(keyword.value || '');
+  if (!v) { box.classList.remove('show'); return; }
+  box.innerHTML = '<li>搜索“' + v + '”的相关结果</li><li>“' + v + '”的常见问题</li>';
+  box.classList.add('show');
+});
+</script>
+</body></html>
