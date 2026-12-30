@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>圆角 + 阴影最小夹具</title>
+<style>
+  body { margin: 40px; background: #3B2313; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #FFF7EC; box-shadow: 0 2px 4px rgba(0,0,0,.3); }
+  .pill { display: inline-flex; align-items: center; justify-content: center; height: 52px; padding: 0 30px; border-radius: 999px; background: #FFF7EC; color: #2A1C12; font-size: 16px; font-weight: 600; box-shadow: 0 10px 24px rgba(0,0,0,.18); border: 0; }
+  .pill-grad { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 20px; border-radius: 999px; background: linear-gradient(180deg, #ffffff, #eeeeee); color: #2A1C12; box-shadow: 0 6px 14px rgba(13,21,38,.2); }
+  .round-inset { width: 120px; height: 120px; border-radius: 50%; background: radial-gradient(circle, #ffffff, #cccccc); box-shadow: inset 0 1px 3px #000000, 0 4px 8px rgba(0,0,0,.2); }
+</style>
+</head>
+<body>
+  <div class="dot"></div>
+  <button class="pill" type="button">预约留座</button>
+  <button class="pill-grad" type="button">月付</button>
+  <div class="round-inset"></div>
+</body>
+</html>
