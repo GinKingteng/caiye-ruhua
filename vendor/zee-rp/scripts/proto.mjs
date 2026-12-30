@@ -823,6 +823,40 @@ export function buildInteractiveRp(
     }
     return out;
   };
+  // run2-hidden 后续修复：隐藏子树会逐节点生成 OnLoad/OnItemLoad「初始隐藏」动作；表格转中继器、
+  // 内联文本并入段落等物化会删/改部分元件名。绑定前按当前 .rp 里实际存在的元件名过滤「初始隐藏」
+  // 动作的目标，避免整页 E_NATIVE_EVENT（Expected exactly one widget ..., found 0）。
+  // 只过滤 description 含「初始隐藏」的 case；其它交互动作不受影响，其它错误仍照常抛出。
+  let widgetNamesByPage = null;
+  const existingWidgetNames = () => {
+    if (widgetNamesByPage) return widgetNamesByPage;
+    widgetNamesByPage = new Map();
+    try {
+      if (flatProject) {
+        const all = new Set((flatProject.widgets() || []).map(w => w.name).filter(Boolean));
+        widgetNamesByPage.set('*', all);
+      } else {
+        const snap = readRp(currentBuf, { path: absOut, includeMasterWidgets: true });
+        for (const p of (snap.pages || [])) {
+          const set = new Set();
+          for (const w of (p.widgets || [])) if (w && w.name) set.add(w.name);
+          widgetNamesByPage.set(p.name, set);
+        }
+        const extra = new Set();
+        for (const w of (snap.containedWidgets || [])) if (w && w.name) extra.add(w.name);
+        widgetNamesByPage.set('__contained__', extra);
+      }
+    } catch (e) { /* 读不出时不做过滤，沿用原行为 */ }
+    return widgetNamesByPage;
+  };
+  const widgetNameExists = (pageName, name) => {
+    const m = existingWidgetNames();
+    const set = m.get(pageName) || m.get('*');
+    if (set && set.has(name)) return true;
+    const extra = m.get('__contained__');
+    return !!(extra && extra.has(name));
+  };
+  let droppedInitialHiddenRefs = 0;
   for (const { pageName, masterName, ix } of deferredInteractions) {
     const isPageTrig = ix.trigger === 'page' || (typeof ix.trigger === 'object' && ix.trigger?.page && !ix.trigger?.widget);
     const owner = masterName ? { master: masterName } : { page: pageName };
@@ -853,6 +887,16 @@ export function buildInteractiveRp(
         description: c.literalLabel ? c.description : humanizeCaseDescription(c.description, pageName),
       })),
     }));
+    if (!masterName) {
+      for (const ev of normEvents) {
+        for (const c of (ev.cases || [])) {
+          if (!/初始隐藏/.test(String(c.description || '')) || !Array.isArray(c.actions)) continue;
+          const before = c.actions.length;
+          c.actions = c.actions.filter(a => !(a && typeof a.target === 'string' && a.target && !widgetNameExists(pageName, a.target)));
+          droppedInitialHiddenRefs += before - c.actions.length;
+        }
+      }
+    }
     let res;
     try {
       res = interactionWriter.add(trig, normEvents, { replaceEvent: true, version: rpVersion });

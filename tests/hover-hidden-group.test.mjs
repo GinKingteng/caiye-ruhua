@@ -200,7 +200,10 @@ test('隔离实例：hover+隐藏分组夹具，只选点击「打开说明」�
       const onLoad = (p.interactions || []).find((ix) => ix.event === 'OnLoad');
       assert.ok(onLoad, p.name + ' 应有 OnLoad 初始隐藏（由 hidden=true 合成）');
       const acts = (onLoad.cases || []).flatMap((c) => (c.actions || []).map((a) => a.human || ''));
-      assert.ok(acts.length === 2 && acts.every((s) => /隐藏 列表/.test(s)), p.name + ' OnLoad 动作应指到本页的 列表 组：' + JSON.stringify(acts));
+      // run2-hidden 起，页面里其他初始隐藏内容块（如说明面板）也会进入原生稿并生成初始隐藏动作；
+      // 这里只要求两个导航项对应的「列表」隐藏动作各有且只有一个、且指到本页的名字。
+      const listActs = acts.filter((s) => /隐藏 列表/.test(s));
+      assert.ok(listActs.length === 2, p.name + ' 两个导航项对应的 OnLoad 动作应指到本页的 列表 组：' + JSON.stringify(acts));
       const hoverWidgets = (p.widgets || []).filter((w) => (w.interactions || []).some((ix) => ix.event === 'OnMouseOver'));
       assert.equal(hoverWidgets.length, 2, p.name + ' 两个导航项各有悬停显示');
       const names = (p.widgets || []).map((w) => w.name || '');

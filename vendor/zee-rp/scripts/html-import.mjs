@@ -1672,6 +1672,9 @@ async function extractInBrowserDom() {
     const nativeTableModels = [];
     const nativeTableSkipped = [];
     let nativeTableCtlSeq = 0;
+    // run2-hidden：正在采集初始隐藏块时（临时显示量测期间）不把其中的表格收进原生表格/中继器模型。
+    // 物化会替换原表组、删/改单元格名，而隐藏子树会为子孙生成 OnLoad「初始隐藏」动作 → 悬空引用。
+    let hiddenCollectDepth = 0;
     const ensureTableCtlId = el => {
       if (!el) return null;
       if (!el.id) el.id = `zi_tbl_ctl_${++nativeTableCtlSeq}`;
@@ -1709,6 +1712,7 @@ async function extractInBrowserDom() {
       }
     };
     const collectNativeTable = (tableEl, geom, name) => {
+      if (hiddenCollectDepth > 0) return;
       // 含按钮/链接/表单控件的表格不再整表跳过：控件收集进模型，稍后转成中继器行模板内的独立元件。
       const rowHeights = [], columnWidths = [];
       for (let r = 0; r < geom.rowCount; r++) rowHeights.push(geom.rowEdge[r + 1] - geom.rowEdge[r]);
@@ -1915,6 +1919,20 @@ async function extractInBrowserDom() {
         nativeTableSkipped.push({ name, reason: 'interactive-merged', tag: (firstCtl && firstCtl.tag) || 'table', text: (firstCtl && firstCtl.text) || '' });
         return;
       }
+      // run2-hidden 后续修复：初始隐藏容器里的表格不做原生表格/中继器物化。
+      // 物化会替换原表组（行内单元格元件被删/改名），而隐藏块会给每个子孙生成 OnLoad「初始隐藏」动作，
+      // 这些动作仍按原元件名引用 → 编译期 "Expected exactly one widget ... found 0"（u5 看板列表视图）。
+      // 保留为普通表格组：内容仍在、初始隐藏仍由 hidden 标记生效；可见表格的原生中继器行为不变。
+      try {
+        let inHidden = false;
+        for (let p = tableEl; p && p !== document.documentElement; p = p.parentElement) {
+          const pcs = getComputedStyle(p);
+          if (p.hidden || pcs.display === 'none' || pcs.visibility === 'hidden' || p.getAttribute('aria-hidden') === 'true') { inHidden = true; break; }
+        }
+        if (inHidden) {
+          return;
+        }
+      } catch (e) {}
       nativeTableModels.push({
         kind: 'table', name,
         x: geom.table.left, y: geom.table.top,
@@ -2761,6 +2779,9 @@ async function extractInBrowserDom() {
         } catch (e) {}
       };
     };
+    // 整棵隐藏子树都标 hidden（防单子容器塌陷丢 hidden 标记）。
+    // 会被物化层删/改名的节点已在上游排除：隐藏容器里的表格不做中继器物化（见 collectNativeTable），
+    // 表格内部的隐藏行交给表格模型（walk 不再逐格收录）。
     const markHiddenDeep = (node) => {
       if (!node) return;
       if (Array.isArray(node)) { for (const n of node) markHiddenDeep(n); return; }
@@ -3774,6 +3795,21 @@ async function extractInBrowserDom() {
         const hidden = cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'
           || parseFloat(cs.opacity || '1') === 0;
         if (!hidden) return walkNode(el, depth);
+        // 多视图页面里“其他视图”天然是隐藏的：它们由多视图检测按页单独采集，
+        // 不能当成本页的隐藏块再塞进来（否则每页都会重复收录别的视图，如 baseline-full 设置页混入报表表格）。
+        try {
+          if (el.matches && el.matches('.view, .views, .page-view, [data-view], [data-page]')) return null;
+          if (el.closest && el.closest('.view, .views, .page-view, [data-view], [data-page]')) return null;
+        } catch (e) {}
+        // 悬停/点击弹出的菜单、下拉、建议、提示由交互采集负责（它们本来就是初始隐藏），
+        // 这里再收录会与交互目标重复、名字被重命名后产生悬空「初始隐藏」动作。
+        try {
+          const _hk = `${String(el.className || '')} ${String(el.id || '')}`;
+          if (/(^|[\s_-])(menus?|submenu|dropdown|popover|autocomplete|suggest|suggestions|tooltip)([\s_-]|$)/i.test(_hk)) return null;
+        } catch (e) {}
+        // 表格内部的隐藏行/单元格交给表格模型（rowHidden/detailHeights）处理，不在这里逐格入稿，
+        // 否则会给随后被中继器替换掉的单元格生成悬空的「初始隐藏」动作。
+        try { if (el.closest && el.closest('table')) return null; } catch (e) {}
         // 只纳入「有内容」的隐藏块：纯空占位（例如 u3 初始无字的 .err span，文案由脚本校验时写入）
         // 不凭空造空元件；这类动态内容不在本包保证范围。
         const probeText = String(el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -3785,8 +3821,9 @@ async function extractInBrowserDom() {
         hiddenIncludedEls.add(el);
         const restore = hiddenReveal(el);
         let node = null;
+        hiddenCollectDepth++;
         try { node = await walkNode(el, depth); }
-        finally { restore(); }
+        finally { hiddenCollectDepth--; restore(); }
         if (!node) { hiddenIncludedEls.delete(el); return null; }
         markHiddenDeep(node);
         try {
