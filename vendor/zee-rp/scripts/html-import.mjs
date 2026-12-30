@@ -2184,17 +2184,42 @@ async function extractInBrowserDom() {
       }
     } catch (e) {}
 
-    // 语义组名（R6）：不新增组件类型，沿用「表格 N」那套——把语义写进 box 组的 name，
-    // layout.py 的 _TABLE_GROUP_NAME_RE 命中后提升为原生编组，Axure 图层面板里就能读到
-    // 「导航 1 / 侧边栏 1 / 页头 1 / 主内容 1 / 表单 1 / 列表 1」。
+    // 语义组名（R6 + M4a 语义布局最小版）：不新增组件类型，把语义写进 box 组的 name，
+    // Axure 图层面板里可读；M4a 起关键区域命名更具体：
+    //   卡片-<标题>（有可见边界、含标题 + 内容的容器）
+    //   列表-<N>项（ul/ol 的 li≥3，或同 tag+class 的 ≥3 个同构重复项）
+    //   导航-<组名>（nav，或全为链接/按钮的菜单项组）
+    // 其余语义容器维持原来的「页头 1 / 主内容 1 / 表单 1」式命名（不抢既有测试/命名习惯）。
+    // 重名由 semanticGroupName 去重：新式可读名加「 (2)」，旧式编号保持「 2」。
     const SEMANTIC_SEQ = Object.create(null);
+    const SEMANTIC_EL_SET = new Set();   // 已识别为语义组的元素（未覆盖区域扫描用）
+    const CARD_EL_SET = new Set();       // 已识别为卡片的元素（卡片内部的子块不重复成卡片）
+    const cssText = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    const isOpaqueColor = c => !!c && c !== 'transparent' && !/^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(String(c));
+    const visibleBox = x => { try { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; } catch (e) { return false; } };
+    const hasVisibleBoundary = cs => {
+      try {
+        const bw = ['borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth']
+          .some(p => parseFloat(cs[p] || '0') > 0);
+        const bc = isOpaqueColor(cs.borderTopColor) || isOpaqueColor(cs.borderRightColor)
+          || isOpaqueColor(cs.borderBottomColor) || isOpaqueColor(cs.borderLeftColor);
+        return (bw && bc) || isOpaqueColor(cs.backgroundColor) || (cs.boxShadow && cs.boxShadow !== 'none');
+      } catch (e) { return false; }
+    };
     // 语义化假控件识别记录（样式画出来的输入框/下拉/按钮/开关）：写进采集 summary 供审计，
     // 不进 RP/1 属性（白名单会拒绝未知字段），节点类型本身（input/combobox/checkbox/button）就是语义。
     const semanticWidgets = [];
     const semanticOf = el => {
       const tag = (el.tagName || '').toUpperCase();
       const role = (el.getAttribute('role') || '').toLowerCase();
-      if (tag === 'NAV' || role === 'navigation') return '导航';
+      if (tag === 'NAV' || role === 'navigation') {
+        let label = cssText(el.getAttribute('aria-label') || '').slice(0, 14);
+        if (!label) {
+          const first = el.querySelector('a,button,[role="menuitem"],[role="tab"]');
+          label = cssText(first ? (first.innerText || first.textContent || '') : '').slice(0, 8);
+        }
+        return `导航-${label || '主导航'}`;
+      }
       if (tag === 'ASIDE' || role === 'complementary') return '侧边栏';
       if (tag === 'MAIN' || role === 'main') return '主内容';
       if (tag === 'FOOTER' || role === 'contentinfo') return '页脚';
@@ -2205,9 +2230,60 @@ async function extractInBrowserDom() {
         return '页头';
       }
       if (tag === 'FORM' || role === 'form' || role === 'search') return '表单';
+      // nav 内部的 ul / 菜单项组已经被外层「导航-」组覆盖，不再重复成组
+      if (el.closest && el.closest('nav,[role="navigation"]')) return null;
+      // 列表：ul/ol 的 li ≥ 3
       if (tag === 'UL' || tag === 'OL' || role === 'list') {
-        if (el.closest('nav')) return null;            // 导航里的 ul 是菜单，别降级成「列表」
-        if (el.querySelectorAll(':scope > li').length >= 3) return '列表';
+        const liCount = [...el.children].filter(k => k.nodeType === 1 && k.tagName === 'LI').length;
+        if (liCount >= 3) return `列表-${liCount}项`;
+      }
+      // 同构重复项组（div 等容器里 ≥3 个同 tag + 同 class、尺寸相近的子项）
+      const kids = [...(el.children || [])].filter(k => k.nodeType === 1);
+      if (kids.length >= 3) {
+        const sig = k => `${k.tagName}|${typeof k.className === 'string' ? k.className.trim().split(/\s+/).filter(Boolean).sort().join('.') : ''}`;
+        const firstSig = sig(kids[0]);
+        if (kids.every(k => sig(k) === firstSig)) {
+          const r0 = kids[0].getBoundingClientRect();
+          const rEl = el.getBoundingClientRect();
+          const sizesOk = r0.width > 0 && r0.height > 0 && kids.every(k => {
+            const r = k.getBoundingClientRect();
+            return Math.abs(r.width - r0.width) <= Math.max(6, r0.width * 0.35)
+              && Math.abs(r.height - r0.height) <= Math.max(6, r0.height * 0.5);
+          });
+          if (sizesOk && rEl.width >= 120) {
+            const menuItems = kids.every(k => /^(A|BUTTON)$/.test(k.tagName) || /^(menuitem|tab)$/.test((k.getAttribute('role') || '').toLowerCase()));
+            const meta = `${el.className || ''} ${el.id || ''} ${el.getAttribute('role') || ''}`;
+            if (menuItems && (el.closest('header,[role="banner"]') || /menu|nav|tab|breadcrumb|pager/i.test(meta))) {
+              let label = cssText(el.getAttribute('aria-label') || '').slice(0, 14);
+              if (!label) label = cssText((kids[0].innerText || kids[0].textContent || '')).slice(0, 8);
+              return `导航-${label || '菜单组'}`;
+            }
+            // 通用无 class 的 div 先要求 class 非空（降低把布局栅格误判为列表的概率）
+            if (/\|.+/.test(firstSig)) return `列表-${kids.length}项`;
+          }
+        }
+      }
+      // 卡片：有可见边界 + 标题元素 + 至少一个内容元素（描述/链接/按钮/图片…）
+      if (/^(DIV|SECTION|ARTICLE|LI)$/.test(tag)) {
+        let nested = false;
+        for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (CARD_EL_SET.has(p)) { nested = true; break; }
+        if (!nested) {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          const shown = r.width >= 140 && r.height >= 48 && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+          if (shown && hasVisibleBoundary(cs)) {
+            const titleEl = el.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],[class*="card-title"],[class*="cardTitle"],[class*="title"]');
+            const title = titleEl ? cssText(titleEl.innerText || titleEl.textContent || '').slice(0, 14) : '';
+            if (title) {
+              const hasContent = [...el.querySelectorAll('p,span,a,button,img,svg,li,dd,dt,[class*="desc"],[class*="body"]')]
+                .some(x => x !== titleEl && !titleEl.contains(x) && visibleBox(x));
+              if (hasContent) {
+                CARD_EL_SET.add(el);
+                return `卡片-${title}`;
+              }
+            }
+          }
+        }
       }
       return null;
     };
@@ -2218,8 +2294,11 @@ async function extractInBrowserDom() {
       if (!el || !el.children || el.children.length < 1) return null;
       const sem = semanticOf(el);
       if (!sem) return null;
+      SEMANTIC_EL_SET.add(el);
       SEMANTIC_SEQ[sem] = (SEMANTIC_SEQ[sem] || 0) + 1;
-      return `${sem} ${SEMANTIC_SEQ[sem]}`;
+      const n = SEMANTIC_SEQ[sem];
+      if (sem.includes('-')) return n > 1 ? `${sem} (${n})` : sem;
+      return `${sem} ${n}`;
     };
 
     const walk = async (el, depth) => {
@@ -3843,6 +3922,38 @@ async function extractInBrowserDom() {
         clippedBlocks.push({ id: el.id || null, cls: String(el.className || '').slice(0, 80), text: txt.slice(0, 40), overX, overY, scrollH: el.scrollHeight, clientH: ch, scrollW: el.scrollWidth, clientW: cw });
       }
     } catch (e) {}
+    // M4a 语义布局：未覆盖区域不静默。既不是语义组（或语义组内部成员），又带可见边界
+    // 或 position:absolute/fixed 的顶层容器 → 仍按绝对坐标还原，写进 summary 让上层出 warning。
+    const layoutUncovered = [];
+    try {
+      const uncoveredEls = new Set();
+      const all = document.querySelectorAll('body div, body section, body article, body aside');
+      for (const el of all) {
+        if (layoutUncovered.length >= 20) break;
+        const tag = (el.tagName || '').toUpperCase();
+        if (!/^(DIV|SECTION|ARTICLE|ASIDE)$/.test(tag)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 120 || r.height < 40) continue;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+        let covered = false;
+        for (let p = el; p && p !== document.body; p = p.parentElement) if (SEMANTIC_EL_SET.has(p)) { covered = true; break; }
+        if (covered) continue;
+        let under = false;
+        for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (uncoveredEls.has(p)) { under = true; break; }
+        if (under) continue;
+        const abs = cs.position === 'absolute' || cs.position === 'fixed';
+        if (!abs && !hasVisibleBoundary(cs)) continue;
+        const txt = cssText(el.innerText || el.textContent || '');
+        if (txt.length < 2 && !el.querySelector('a,button,img,svg,canvas')) continue;
+        const label = cssText(el.getAttribute('aria-label') || '').slice(0, 16) || txt.slice(0, 16) || cssText(el.id) || '未命名区域';
+        layoutUncovered.push({
+          name: label, tag: tag.toLowerCase(), reason: abs ? 'absolute' : 'unstyled-card',
+          cls: String(el.className || '').slice(0, 60), w: Math.round(r.width), h: Math.round(r.height), text: txt.slice(0, 40),
+        });
+        uncoveredEls.add(el);
+      }
+    } catch (e) {}
     return {
       title: document.title || 'HTML 导入页',
       url: location.href,
@@ -3855,6 +3966,7 @@ async function extractInBrowserDom() {
       interactions: ixInteractions,
       interactionsSkipped: ixSkipped,
       semanticWidgets,
+      layoutUncovered,
       nativeTables: nativeTableModels,
       nativeTableSkipped,
       canvasTotal: document.querySelectorAll('canvas').length,
@@ -5403,16 +5515,34 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       throw Object.assign(new Error(`HTML 转 RP/1 源码失败：${dslProc.stderr || dslProc.stdout || dslProc.error?.message}`), { code: 'E_HTML_TO_RP1' });
     }
 
+    // M4a 语义布局：数量摘要进 rp1 顶部注释（产物说明），未覆盖区域进 summary（上层汇总为 warning）
+    const _semCount = { card: 0, list: 0, nav: 0 };
+    try {
+      const walkSem = (n) => {
+        if (!n) return;
+        const nm = String(n.name || '');
+        if (nm.startsWith('卡片-')) _semCount.card++;
+        else if (nm.startsWith('列表-')) _semCount.list++;
+        else if (nm.startsWith('导航-')) _semCount.nav++;
+        for (const ch of n.children || []) walkSem(ch);
+      };
+      walkSem(rootNode);
+    } catch (e) {}
+    const _layoutUncovered = Array.isArray(extracted.layoutUncovered) ? extracted.layoutUncovered : [];
+    const _layoutNote = `# 语义布局：卡片 ${_semCount.card} 组 / 列表 ${_semCount.list} 组 / 导航 ${_semCount.nav} 组；`
+      + `未覆盖区域 ${_layoutUncovered.length} 处（仍为绝对定位/未语义化，改宽/改文案不会自动重排）。`;
+
     return {
       spec,
       nativeModels: { tables: Array.isArray(extracted.nativeTables) ? extracted.nativeTables : [] },
       nativeTableSkipped: Array.isArray(extracted.nativeTableSkipped) ? extracted.nativeTableSkipped : [],
-      rp1Text: `# HTML 行为接管：发现 ${behaviorReport.detected}，转换 ${behaviorReport.converted}，未转换 ${behaviorReport.dropped}。\n${dslProc.stdout}`,
+      rp1Text: `# HTML 行为接管：发现 ${behaviorReport.detected}，转换 ${behaviorReport.converted}，未转换 ${behaviorReport.dropped}。\n${_layoutNote}\n${dslProc.stdout}`,
       assets: state.savedAssets,
       summary: {
         behaviorReport, interactionReport, interactionsSkipped: extracted.interactionsSkipped || [], fitCanvas,
         nativeTableInteractive: (Array.isArray(extracted.nativeTables) ? extracted.nativeTables : []).filter(t => t && t.interactive).length,
         semanticWidgets: Array.isArray(extracted.semanticWidgets) ? extracted.semanticWidgets : [],
+        layoutUncovered: _layoutUncovered,
         url: localHtmlPath ? basename(localHtmlPath) : targetUrl,
         title: extracted.title || null,
         pageW,

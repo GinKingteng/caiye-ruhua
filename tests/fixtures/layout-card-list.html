@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>语义布局验收</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #f8fafc; font: 14px/1.5 "Helvetica Neue", Arial, sans-serif; color: #0f172a; }
+  .page { width: 1100px; margin: 0; }
+  header.topbar { display: flex; align-items: center; justify-content: space-between; width: 1100px; padding: 12px 16px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; }
+  .brand { font-size: 18px; font-weight: 700; color: #0f172a; }
+  nav.primary { display: flex; align-items: center; gap: 20px; }
+  nav.primary a { color: #334155; text-decoration: none; font-size: 14px; }
+  .cards { display: flex; gap: 16px; width: 1100px; margin: 20px 0 0; }
+  .card { width: 542px; padding: 16px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; }
+  .card h3 { margin: 0 0 8px; font-size: 16px; color: #0f172a; }
+  .card p { margin: 0 0 12px; color: #475569; font-size: 14px; }
+  .card a.more { color: #2563eb; text-decoration: none; font-size: 14px; }
+  ul.features { width: 1100px; margin: 20px 0 0; padding: 16px 16px 16px 36px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; }
+  ul.features li { height: 28px; line-height: 28px; color: #334155; font-size: 14px; }
+  .promo-banner { width: 1100px; margin: 20px 0 0; padding: 20px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 8px; color: #92400e; font-size: 16px; font-weight: 600; }
+  .floating-note { position: absolute; left: 24px; top: 460px; width: 300px; padding: 12px; background: #e0e7ff; border: 1px dashed #6366f1; border-radius: 6px; color: #3730a3; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="brand">裁页工作台</div>
+    <nav class="primary" aria-label="主导航">
+      <a href="#home">首页</a>
+      <a href="#features">功能</a>
+      <a href="#pricing">价格</a>
+      <a href="#docs">文档</a>
+    </nav>
+  </header>
+
+  <section class="cards" aria-label="套餐卡片">
+    <article class="card">
+      <h3>基础版</h3>
+      <p>适合个人使用的基本套餐</p>
+      <a class="more" href="#basic">查看详情</a>
+    </article>
+    <article class="card">
+      <h3>专业版</h3>
+      <p>适合团队协作的专业套餐</p>
+      <a class="more" href="#pro">查看详情</a>
+    </article>
+  </section>
+
+  <ul class="features" aria-label="核心能力列表">
+    <li>无限页面转换</li>
+    <li>语义成组布局</li>
+    <li>原生交互保留</li>
+  </ul>
+
+  <div class="promo-banner" aria-label="限时优惠横幅">
+    <span>限时优惠 2026 年度套餐立减 20%</span>
+  </div>
+
+  <div class="floating-note" aria-label="悬浮提示">
+    悬浮提示：这里仍为绝对定位
+  </div>
+</div>
+</body>
+</html>

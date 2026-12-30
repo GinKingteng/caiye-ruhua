@@ -5530,6 +5530,26 @@ const server = http.createServer(async (req, res) => {
         if (built.rpVersionUsed === 9 && (Number(sm.nativeTableInteractive) || 0) > 0) {
           srcWarnings.push(`已按 Axure 9 生成：Axure 9 不支持原生中继器的行内控件绑定、行展开、表头排序、筛选与分页（涉及 ${sm.nativeTableInteractive} 个交互表格），这些表格按形状组静态还原；需要原生行交互请选择 Axure 11。`);
         }
+        // M4a 语义布局：未覆盖区域（仍为绝对定位/未语义化）必须明示，不静默。
+        // 多视图时收集每页 summary 里的 layoutUncovered（按名称+文本去重）。
+        {
+          const layoutUncovered = [];
+          const seenUncovered = new Set();
+          for (const pg of pages) {
+            const list = pg && pg.summary && Array.isArray(pg.summary.layoutUncovered) ? pg.summary.layoutUncovered : [];
+            for (const u of list) {
+              const key = String((u && (u.name || u.text)) || '') + '|' + String((u && u.cls) || '');
+              if (seenUncovered.has(key)) continue;
+              seenUncovered.add(key);
+              layoutUncovered.push(u);
+            }
+          }
+          if (layoutUncovered.length) {
+            const shown = layoutUncovered.slice(0, 4).map(u => '「' + String((u && (u.name || u.text)) || (u && u.tag) || '未命名区域').slice(0, 16) + '」').join('、');
+            const reasons = [...new Set(layoutUncovered.map(u => u && u.reason === 'absolute' ? 'absolute/fixed 绝对定位' : '带边界但未识别为卡片'))].join('、');
+            srcWarnings.push(`页面有 ${layoutUncovered.length} 处未覆盖区域仍为绝对定位/未语义化（${shown}${layoutUncovered.length > 4 ? ' 等' : ''}）：${reasons}；这些区域只按绝对坐标还原，改宽/改文案后不会自动重排。`);
+          }
+        }
 
         const readableName = built.rpPath
           ? (publishReadable(built.rpPath, pageTitle || 'HTML 导入') || basename(built.rpPath))
@@ -5563,6 +5583,8 @@ const server = http.createServer(async (req, res) => {
           rpBytes: built.rpBytes || 0,
           rpVersionUsed: built.rpVersionUsed,
           rpWarning: built.rpWarning || '',
+          // M4a：转换告警（含语义布局未覆盖区域）随历史保存，回看历史时仍能看到，不静默丢提示
+          warnings: srcWarnings,
           pages: pages.length,
           nodes: sm.nodeCount || 0,
           images: sm.imageCount || 0,
