@@ -60,6 +60,12 @@
 
 Download the latest macOS / Windows build from the [official download page](https://www.jianqingteng.com/qingtengfang/en/app/caiye?c=gh); older versions and mirror packages are on [GitHub Releases](https://github.com/GinKingteng/caiye-ruhua/releases). A full feature guide is at [guides/caiye-complete-guide](https://www.jianqingteng.com/qingtengfang/en/guides/caiye-complete-guide?c=gh).
 
+## 许可
+
+本仓库源码采用 **PolyForm Noncommercial License 1.0.0**（全文见 [LICENSE](LICENSE)）：个人学习、研究、爱好等**非商业用途免费**；**商业用途需先获得作者授权**。作者保留另行授予商业许可的权利（付费授权、企业版等）。商业授权联系：<verify@jianqingteng.com>。
+
+第三方组件与素材按其各自许可证分发（详见仓库内相关说明与上游声明）。
+
 ## 问题反馈
 
 - [GitHub Issues](https://github.com/GinKingteng/caiye-ruhua/issues)
