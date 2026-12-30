@@ -1043,12 +1043,9 @@ function detectMobileViewport(html) {
     const inRange = maxNarrows.filter((n) => n >= 390 && n <= 430);
     if (inRange.length) return mobile(Math.max(...inRange));
     if (maxNarrows.length) return mobile(Math.max(...maxNarrows));
-    // 主体类名不在上面的白名单（如 .device/.frame-phone）时的兜底：任意规则 max-width 落在 390–430
-    const anyMax = [...s.matchAll(/\bmax-width\s*:\s*(\d{2,3})px/gi)].map((x) => Number(x[1])).filter((n) => n >= 390 && n <= 430);
-    if (anyMax.length) return mobile(Math.max(...anyMax));
-    // 只有窄屏媒体查询这类弱信号时回落 402×812（现有约定）；否则交给桌面默认
-    const narrowMq = [...s.matchAll(/@media[^{]*max-width\s*:\s*(\d{2,3})px/gi)].map((x) => Number(x[1])).filter((n) => n <= 480);
-    if (narrowMq.length) return mobile(402);
+    // 不再用“任意规则 / 任意媒体查询的 max-width”兜底：桌面营销页常有 .section{max-width:420px}、
+    // 响应式 @media (max-width:…) 等窄宽声明，按它们判移动会把桌面页误判成手机稿（u1 教训）。
+    // 只有主体容器（上面的白名单）窄宽或 meta width=N 才判移动。
   }
   if (fixedNarrow) return mobile(fixedNarrow);
   const inline = s.match(/<body[^>]*style\s*=\s*["'][^"']*(?<!max-)width\s*:\s*(\d{2,3})px/i);
