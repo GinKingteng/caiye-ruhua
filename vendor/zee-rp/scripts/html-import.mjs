@@ -2762,6 +2762,10 @@ async function extractInBrowserDom() {
           if (st.display === 'none') st.removeProperty('display');
           if (st.visibility === 'hidden' || st.visibility === 'collapse') st.removeProperty('visibility');
           if (st.opacity === '0') st.removeProperty('opacity');
+          // 过渡/动画：.detail{opacity:0;transition:opacity .18s} 这类弹窗，刚把 opacity 改 1 时
+          // getComputedStyle 仍读到过渡起点的 0（u4 订单详情走不进 walkNode）。量测期间先禁掉过渡。
+          st.setProperty('transition', 'none', 'important');
+          st.setProperty('animation', 'none', 'important');
         } catch (e) {}
         let cs = getComputedStyle(el);
         if (cs.display === 'none') el.style.setProperty('display', hiddenRevealDisplay(el) || 'block', 'important');
@@ -3788,13 +3792,13 @@ async function extractInBrowserDom() {
     const walk = async (el, depth) => {
       if (!el || el.nodeType !== 1) return null;
       try {
-        // 交互采集特意临时显示出来的目标由 applyImportedInteractions 统一打 hidden，不走本分支。
-        if (el.getAttribute && el.getAttribute('data-zi-ixshow') === '1') return walkNode(el, depth);
-        if (el.id && ixTargetDomIds.has(String(el.id))) return walkNode(el, depth);
         const cs = getComputedStyle(el);
         const hidden = cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'
           || parseFloat(cs.opacity || '1') === 0;
         if (!hidden) return walkNode(el, depth);
+        // 交互目标如果没被临时显示、此刻仍是隐藏的（例如触发的 JS 交互没被识别、role=dialog 弹窗没有可用入口），
+        // 也走隐藏纳入分支（临时显示量测 + 标 hidden），不能直接 walkNode —— walkNode 会因 display:none 跳过整块（u4 订单详情）。
+        // 已被 ixShow 临时显示的交互目标（data-zi-ixshow）此时是可见的，走上一条 walkNode 分支，行为不变。
         // 多视图页面里“其他视图”天然是隐藏的：它们由多视图检测按页单独采集，
         // 不能当成本页的隐藏块再塞进来（否则每页都会重复收录别的视图，如 baseline-full 设置页混入报表表格）。
         try {
