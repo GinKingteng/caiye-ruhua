@@ -2,46 +2,65 @@
 
 把网页转成可编辑的 Axure 原型（macOS / Windows）。
 
-官网下载（最新版）：https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh  
-历史版本：https://github.com/GinKingteng/caiye-ruhua/releases
+**[官网下载（最新版）](https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh)** · [English](https://www.jianqingteng.com/qingtengfang/en/app/caiye?c=gh) · [更新日志](https://www.jianqingteng.com/qingtengfang/changelog?app=caiye&c=gh) · [完整功能说明](https://www.jianqingteng.com/qingtengfang/guides/caiye-complete-guide?c=gh) · [历史版本](https://github.com/GinKingteng/caiye-ruhua/releases)
 
-裁页入画是一个桌面工具：把已上线的网页、本地 HTML 文件，或用一句话让 AI 起草的网页，转成能在 Axure 里继续编辑的原型，而不是一张只能看的截图。转换过程中就能在左侧看到原网页，像在浏览器里打开一样。
+![裁页入画主界面](https://www.jianqingteng.com/qingtengfang/assets/shots/caiye-1.png)
+
+裁页入画把已上线的网页、本地 HTML 文件（单个文件或整个网站文件夹），或者用一句话让 AI 起草的网页，转成能在 Axure 里继续编辑的原型——不是只能看的截图。转换时左侧显示原网页，完成后可在 Axure 9 或 Axure 11 里继续编辑。
+
+## 三个入口
+
+- **HTML 转原型**
+  - **按页面还原**：整页自动拆成元件；页签、菜单、导航切出的不同页面各自成页；长页面自动拆页。
+  - **按操作还原**：先扫描可交互控件并分组列出候选（弹窗、页签、展开收起、筛选、悬停显示、输入 / 聚焦提示等），由你勾选要保留的画面，生成「多页跳转」或「平铺一页」。
+  - **AI 增强**：先在本机生成基线，只把适合的静态 / 展示页交给你在设置里配置的模型做受控改写；候选通过审计且不弱于基线才采用，否则自动回退。
+- **AI 生成原型**：描述要什么页面，AI 先起草网页，再转成 Axure 原型（需先配置模型）。
+- **设计检查**：给已有 `.rp`（或 Axure 导出的 HTML、`.zip`、HTML 文件夹、单页 HTML）做原型体检（34 条规则，分结构 / 视觉 / 交互 / 规范 / 内容五类）；也能从网页或规范文档提炼设计规范（颜色、字体、间距、圆角、组件等）。
 
 ## 功能
 
-- 上传本地 HTML 文件，选完文件立刻显示网页预览；支持多页面和长页面
-- AI 起草：描述页面要做什么，先生成网页；满意后再转 Axure，也可以一步出原型
-- Axure 9 / Axure 11 两种版本可选；选择「一步出原型」时生效
-- 原生可编辑元件：文字、形状、图片、按钮、链接、表单控件（输入框、下拉、多选、单选等）
-- 原生表格（合并单元格自动回退为可编辑组）、动态面板标签页、中继器、弹窗显示/隐藏交互
-- 图表矢量化（折线 / 柱状 / 饼图 / 环图）、SVG 图标矢量化
-- 语义化中文组名与元件名，方便在 Axure 里查找和修改
-- 任务列表、历史任务、版本切换；转换中可看网页预览
-- 关于页可检查更新并跳转官网，无需登录；网页转换在本机完成，只有 AI 起草时会把需求发给你配置的模型服务商
-- 应用会发送版本、平台、使用概况等基础匿名使用统计，用于了解各版本与功能的使用情况、帮助改进产品
+- **整包上传网页文件夹**：CSS、JS、图片、字体一起带上，多个 HTML 时选择入口页；上限 500 个文件、单文件 8 MB、共 40 MB、12 层目录。
+- **按操作还原的新画面**：悬停才出现的菜单 / 浮层、聚焦高亮、输入后弹出的建议或校验提示可单独勾选，默认不勾；密码、验证码、银行卡等敏感输入不采集。
+- **原生可编辑元件**：文字、形状、图片、按钮、链接、表单控件（输入框、下拉、单选、多选等），Axure 9 / Axure 11 格式可选。
+- **原生表格、动态面板、中继器、弹窗**：表格可转为可编辑的中继器（每行显示真实数据）；页签可转为动态面板；弹窗生成真实的显示 / 隐藏交互。
+- **文字样式**：真实字体度量、行高、字重、斜体、下划线、删除线、字距、换行与省略等按源页写入 Axure；一段里多种颜色 / 字重 / 链接的富文本保留为一个元件的多段样式，不拆成多个文本框。
+- **原生渐变、阴影、页面底色与对齐**：线性渐变按 Axure 原生渐变写入，卡片外阴影、页面背景色、左对齐一并还原。
+- **图表与图标**：折线 / 柱状 / 饼图 / 环图尽量重建为可编辑图形；SVG 图标矢量化。
+- **任务与版本**：任务列表、历史任务、多版本、A|B 并排对比、Axure 9 / 11 已生成版本复用。
+- **隐私**：本地转换不联网（按页面还原 / 按操作还原 / 设计检查离线规则）；AI 功能只把页面内容或需求发给你自己配置的模型服务商；无需账号。匿名使用统计可在设置里关闭。
 
-## 下载
+当前版本 **1.1.1**：对还原与稳定性做了大量底层改进（字体 / 行高 / 文字样式、富文本、中继器绑定、渐变阴影与页面底色 / 对齐、Axure 官方渲染对比门禁；macOS 文件选择面板改为窗口内 sheet 并前置）。详见[更新日志](https://www.jianqingteng.com/qingtengfang/changelog?app=caiye&c=gh)。
 
-- 最新版（macOS Apple 芯片 / Windows x64）：https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh
-- 历史版本：https://github.com/GinKingteng/caiye-ruhua/releases
+## 下载与系统要求
 
-安装后需要自行安装 Axure 才能打开生成的 `.rp` 文件。
-
-## 系统要求
-
-- macOS：Apple Silicon，macOS 12 及以上
-- Windows：x64，Windows 10 及以上
-- AI 起草需要先在设置里配置模型服务商
+- 最新版（macOS Apple 芯片 / Windows x64）：[官网下载页](https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh)
+- 历史版本 / 备用：[GitHub Releases](https://github.com/GinKingteng/caiye-ruhua/releases)
+- macOS：Apple Silicon，macOS 12 及以上；下载 zip 解压后把应用拖入「应用程序」。
+- Windows：x64，Windows 10 及以上；下载 zip 解压后运行 `setup.exe`，按向导安装。
+- 需要自行安装 Axure RP 9 或 Axure RP 11 才能打开生成的 `.rp` 文件。
+- 使用 AI 功能需要先在「设置 → 模型」配置你自己的模型服务商与 Key。
 
 ## 使用
 
-1. 下载并打开应用
-2. 「网页转原型」上传 HTML，或「AI 起草」描述页面
-3. 转换中左侧可看原网页；完成后点「用 Axure 打开」或到保存位置取 `.rp`
-4. 在 Axure 中继续编辑
+1. 打开应用，选择顶部的「HTML 转原型」「AI 生成原型」或「设计检查」。
+2. HTML 转原型：选文件或整个网页文件夹；按页面还原会在选好后自动开始；按操作还原扫描后勾选画面再生成。
+3. 结果页：左侧原网页、右侧 Axure 原型，可切换对照 / 网页 / 结果图、缩放、切页签、切换 Axure 9|11；完成后点「用 Axure 打开」继续编辑。
+4. 设计检查：导入已有 `.rp` 或 HTML 做体检，或上传设计规范 / 网页提炼规范；报告可导出 HTML / Word / PDF。
 
 > 如果页面包含 Axure 11 不支持的原生表单控件，会自动按 Axure 9 生成，并在结果页用红字提示。
 
+## English
+
+**Caiye turns a web page into an editable Axure prototype (macOS / Windows).** Point it at a local HTML file or a whole website folder (CSS, JS, images and fonts included), or describe a page in one sentence for the AI generator. It rebuilds the page with native Axure widgets (text, shapes, images, buttons, form controls, tables / repeaters, dynamic panels) instead of pasting a screenshot, and exports `.rp` for Axure 9 or Axure 11.
+
+- **Page restore** converts the full page including tab / menu / navigation views and long pages.
+- **Interaction restore** lists click, hover, focus and input states for you to pick and generates a multi-page or tiled prototype.
+- **Design check** audits an existing `.rp` against 34 rules and extracts design tokens / specs from web pages or documents.
+- Conversion runs locally and offline; AI features send page content only to the model provider you configure. No account needed.
+
+Download the latest macOS / Windows build from the [official download page](https://www.jianqingteng.com/qingtengfang/en/app/caiye?c=gh); older versions and mirror packages are on [GitHub Releases](https://github.com/GinKingteng/caiye-ruhua/releases). A full feature guide is at [guides/caiye-complete-guide](https://www.jianqingteng.com/qingtengfang/en/guides/caiye-complete-guide?c=gh).
+
 ## 问题反馈
 
-https://github.com/GinKingteng/caiye-ruhua/issues
+- [GitHub Issues](https://github.com/GinKingteng/caiye-ruhua/issues)
+- 官网：https://www.jianqingteng.com/qingtengfang/app/caiye?c=gh

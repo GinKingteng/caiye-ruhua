@@ -22,6 +22,8 @@ env:
 jobs:
   smoke:
     runs-on: windows-latest
+    # 文档类提交带 [skip ci] 时跳过两个 job（避免改 README 触发 Windows 重打包并 --clobber 覆盖 Release 资产）
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]') }}
     timeout-minutes: 30
 
     steps:
@@ -144,6 +146,7 @@ jobs:
 
   package:
     runs-on: windows-latest
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]') }}
     timeout-minutes: 60
     permissions:
       contents: write
