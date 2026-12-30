@@ -257,6 +257,10 @@ export async function launchChrome({ headless = true, width = 1440, height = 900
     '--use-mock-keychain',
     `--window-size=${width},${height}`,
     `--force-device-scale-factor=${dpr}`,
+    // 受限沙箱（如自动化/测试环境）里 Chrome 自己的进程沙箱起不来（GPU/renderer 报
+    // "sandbox initialization failed: Operation not permitted"）。默认不放开；仅在显式设置
+    // ZEE_CHROME_NO_SANDBOX=1 时追加 --no-sandbox/--disable-gpu，供测试环境兜底。
+    ...(process.env.ZEE_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-gpu'] : []),
     ...(headless ? ['--headless=new', '--hide-scrollbars'] : []),
     'about:blank',
   ];
