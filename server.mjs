@@ -5531,13 +5531,22 @@ const server = http.createServer(async (req, res) => {
           const ixDetected = Number(ix.detected) || 0;
           const ixConverted = Number(ix.converted) || 0;
           const ixDropped = Number(ix.dropped) || 0;
-          if (ixDetected > 0 && ixDropped > 0) {
-            const kinds = Object.entries(ix.skippedByKind || {})
+          const ixSkipped = Number(ix.skipped) || 0;
+          const fmtKinds = (obj) => {
+            const kinds = Object.entries(obj || {})
               .filter(([, n]) => Number(n) > 0)
               .sort((a, b) => Number(b[1]) - Number(a[1]))
               .map(([k, n]) => `${k} ${Number(n)}`);
-            const kindText = kinds.length ? `（${kinds.slice(0, 6).join('、')}${kinds.length > 6 ? ' 等' : ''}）` : '';
-            srcWarnings.push(`交互还原提示：检测到 ${ixDetected} 个交互，已转换为 ${ixConverted} 个，${ixDropped} 个未转换${kindText}。未转换的交互不会出现在 Axure 原生稿中，需要手动补；完整交互请用「可交互原页」查看。`);
+            return kinds.length ? `（${kinds.slice(0, 6).join('、')}${kinds.length > 6 ? ' 等' : ''}）` : '';
+          };
+          if (ixDetected > 0 && (ixDropped > 0 || ixSkipped > 0)) {
+            const dropText = fmtKinds(ix.droppedByKind || ix.skippedByKind);
+            const skipText = ixSkipped > 0 ? `，另有 ${ixSkipped} 个已跳过自动识别${fmtKinds(ix.skippedOnlyByKind)}` : '';
+            srcWarnings.push(`交互还原提示：检测到 ${ixDetected} 个交互，已转换为 ${ixConverted} 个，${ixDropped} 个未转换${dropText}${skipText}。未转换的交互不会出现在 Axure 原生稿中，需要手动补；完整交互请用「可交互原页」查看。`);
+          }
+          const ixListeners = Number(ix.listenerDetected) || 0;
+          if (ixListeners > 0) {
+            srcWarnings.push(`JS 事件监听未转换：页面有 ${ixListeners} 个由 addEventListener 绑定的脚本事件${fmtKinds(ix.listenersByEvent)}，静态采集无法还原其脚本逻辑，请在 Axure 里手动补交互，或用「可交互原页」演示。`);
           }
         }
         if (sourceEncoding !== 'utf-8') srcWarnings.push(`页面是 ${sourceEncoding} 编码，已自动识别并转换，中文不会乱码。`);
@@ -6245,6 +6254,36 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
         return parts.join(' > ');
       };
       const groups = [];
+      // 分页器 / 筛选控件不是「视图导航」：点它们只是翻页或过滤同一份内容。
+      // 以前把 data-page 分页按钮、城市筛选芯片当成视图，整页被克隆成多份
+      //（u4 分页 3 页、u7 城市筛选 6 页、u2 月付/年付 2 页等）。真正的多视图
+      //（tab/tablist、spa-tabs、baseline-full、seg 切换）不命中下面这些语义标记。
+      const normTx = (x) => String(x && (x.innerText || x.getAttribute('aria-label') || '') || '').replace(/\\s+/g, ' ').trim();
+      const clsIdOf = (n) => String((n && n.className) || '') + ' ' + String((n && n.id) || '');
+      const pagerFilterOf = (el, clicky) => {
+        for (let cur = el, depth = 0; cur && cur !== document.body && depth < 4; cur = cur.parentElement, depth++) {
+          const c = clsIdOf(cur);
+          const al = String(cur.getAttribute('aria-label') || '');
+          if (cur.hasAttribute('data-pagination') || /(^|[-_\\s])(pager|pagination|paging|pager-ctrl|pagination-ctrl)([-_\\s]|$)/i.test(c)) return 'pagination';
+          if (/分页|页码|上一页|下一页/.test(al)) return 'pagination';
+          if (cur.hasAttribute('data-filter') || cur.hasAttribute('data-filters') || cur.hasAttribute('data-facet') ||
+              /(^|[-_\\s])(filters?|filter-row|filter-bar|filter-chips|filter-list|chips?|chip-tabs|chip-list|chip-row|facets?|tag-list)([-_\\s]|$)/i.test(c)) return 'filter';
+          if (/筛选|过滤/.test(al) && /group|tablist|list/i.test(String(cur.getAttribute('role') || ''))) return 'filter';
+        }
+        let pagerAttr = 0, filterAttr = 0, numeric = 0, navWord = 0;
+        for (const k of clicky) {
+          const t = normTx(k);
+          if (k.hasAttribute('data-page')) pagerAttr++;
+          if (['data-filter','data-city','data-type','data-tag','data-category','data-facet','data-sort'].some((a) => k.hasAttribute(a))) filterAttr++;
+          if (/(^|[-_\\s])(pg|page-btn|pager-btn)([-_\\s]|$)/i.test(String(k.className || ''))) pagerAttr++;
+          if (/^\\d+$/.test(t)) numeric++;
+          if (/上一页|下一页|上页|下页|首页|末页/.test(t) || /^(?:‹|«|<|prev|next)(?:\\s|$)/i.test(t)) navWord++;
+        }
+        if (pagerAttr >= 1 && (numeric >= 1 || navWord >= 1)) return 'pagination';
+        if (numeric >= 2 && navWord >= 1) return 'pagination';
+        if (filterAttr >= Math.max(2, Math.ceil(clicky.length * 0.6))) return 'filter';
+        return '';
+      };
       for (const el of document.querySelectorAll('*')) {
         const kids = [...el.children];
         if (kids.length < 2 || kids.length > 12) continue;
@@ -6256,6 +6295,7 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
         });
         // 允许组里有标题之类的非点击元素，只要可点击的占多数且至少 2 个
         if (clicky.length >= 2 && clicky.length >= Math.ceil(kids.length * 0.6)) {
+          if (pagerFilterOf(el, clicky)) continue;
           el.__ziClicky = clicky;
           groups.push(el);
         }

@@ -65,11 +65,14 @@ test('buildInteractionSummary：汇总导入报告（detected/converted/dropped/
   assert.equal(sum.actions, 1);
   assert.equal(sum.interactiveWidgets, 1);
   assert.equal(sum.states, 0);
-  assert.equal(sum.detected, 5);
+  // r3-state 口径：skipped 也属于 detected（detected = converted + dropped + skipped）
+  assert.equal(sum.detected, 6);
   assert.equal(sum.converted, 3);
   assert.equal(sum.dropped, 2);
   assert.equal(sum.skipped, 1);
+  assert.equal(sum.detected, sum.converted + sum.dropped + sum.skipped);
   assert.equal(sum.skippedByKind.details, 1);
+  assert.equal(Object.values(sum.skippedByKind).reduce((a, b) => a + b, 0), 3);
   assert.equal(sum.warningsCount, 1);
   assert.equal(sum.droppedActions, 1);
   assert.equal(sum.layout, 'collection');

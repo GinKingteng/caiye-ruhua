@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>JS 事件监听夹具</title>
+<style>body{margin:0;padding:24px;font:14px -apple-system,sans-serif}button{display:block;margin:8px 0;padding:6px 14px}</style>
+</head>
+<body>
+  <h1>JS 事件监听示例</h1>
+  <button id="openModal" type="button">打开弹窗</button>
+  <button class="switch" type="button" aria-checked="false">消息通知</button>
+  <button class="switch" type="button" aria-checked="true">免打扰</button>
+  <div id="panel" hidden>弹窗内容</div>
+<script>
+(function () {
+  var openBtn = document.getElementById('openModal');
+  var panel = document.getElementById('panel');
+  openBtn.addEventListener('click', function () {
+    panel.hidden = false;
+  });
+  var switches = document.querySelectorAll('.switch');
+  for (var i = 0; i < switches.length; i++) {
+    switches[i].addEventListener('click', function () {
+      this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+    });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') panel.hidden = true;
+  });
+})();
+</script>
+</body>
+</html>
