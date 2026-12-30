@@ -19,6 +19,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { computeGates } from './gates.mjs';
+import { evaluateM7bGate, pickFirstPage, summarizeM7b } from './m7b.mjs';
 import { evaluateCase, IX_CASES } from '../ix-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -166,6 +167,98 @@ function pureJsonTests() {
   return out;
 }
 
+// ── M7b（Axure 官方渲染）门禁纯函数构造（不依赖实例，不真跑 Axure）──
+function m7bPureTests() {
+  const out = [];
+  const manifestInfo = { rel: 'tests/baseline/manifest.json', schema: 'x', version: 1, fingerprint: 'a'.repeat(64), fixtures: [{ id: 'f1', file: 'f1.html', hasExpect: true }] };
+  const mkRes = (m7b) => ({ file: 'f1.html', ok: true, nativeRatio: 1.0, contentRasterRatio: 0, plateRasterRatio: 0, textCoverage: 1.0, multiPageRate: 1.0, textBasis: 'dom', visual: { mean: 0.2 }, ...(m7b !== undefined ? { m7b } : {}) });
+  const mkTotal = (m = {}) => ({ files: 1, failed: 0, avgNativeRatio: 1.0, avgContentRasterRatio: 0, avgPlateRasterRatio: 0, avgTextCoverage: 1.0, avgVisualDiff: 0.2, visualCount: 1, totalLinks: 0, totalPages: 1, maxElapsedMs: 1000, textBasis: 'dom', ...m });
+  const mkPrev = (res, total = {}) => ({ path: '构造-m7b-prev.json', stamp: 't', total: mkTotal(total), results: [res], manifestFingerprint: manifestInfo.fingerprint, fileSet: ['f1.html'] });
+  const completed = (mean) => ({ status: 'completed', mean, worstBlock: { index: 2, row: 0, col: 2, mean: +(mean + 1).toFixed(2) }, pages: [] });
+  const notRun = () => ({ status: 'not-run', mean: null, worstBlock: null, reason: '缺 Axure RP 9（构造）' });
+  const failed = () => ({ status: 'failed', mean: null, worstBlock: null, error: { code: 'E_PREVIEW', message: '构造的官方导出失败' } });
+
+  // (m7b-b1) 上一份 m7b.mean=4.0 → 当前 4.8（+0.8pp > 0.5pp 容差）→ FAIL，总量与逐样本两行都记退化
+  {
+    const g = computeGates(
+      manifestInfo,
+      mkPrev(mkRes(completed(4.0)), { avgM7bMean: 4.0, m7bCompleted: 1, m7bNotRun: 0, m7bFailed: 0 }),
+      [mkRes(completed(4.8))],
+      mkTotal({ avgM7bMean: 4.8, m7bCompleted: 1, m7bNotRun: 0, m7bFailed: 0 }),
+    );
+    const fails = g.rows.filter(r => r.status === 'fail').map(r => `${r.level}:${r.metric}`);
+    const ok = g.ok === false && g.conclusion === 'FAIL'
+      && fails.includes('total:avgM7bMean') && fails.includes('sample:m7b.mean');
+    out.push({ id: '(m7b-b1) 构造 m7b.mean 变差 +0.8pp → --prev 判定 FAIL', ok, detail: `conclusion=${g.conclusion} ok=${g.ok} fail=${fails.join(',') || '无'}` });
+  }
+  // (m7b-b2) 当前 m7b not-run（mean=null）→ avgM7bMean / m7b.mean 卡在未验证，整体 UNVERIFIED 且非 pass
+  {
+    const g = computeGates(
+      manifestInfo,
+      mkPrev(mkRes(completed(4.0)), { avgM7bMean: 4.0, m7bCompleted: 1, m7bNotRun: 0, m7bFailed: 0 }),
+      [mkRes(notRun())],
+      mkTotal({ avgM7bMean: null, m7bCompleted: 0, m7bNotRun: 1, m7bFailed: 0 }),
+    );
+    const row = g.rows.find(r => r.metric === 'avgM7bMean');
+    const srow = g.rows.find(r => r.level === 'sample' && r.metric === 'm7b.mean');
+    const ok = g.ok === false && g.conclusion === 'UNVERIFIED' && row && row.status === 'unverified' && srow && srow.status === 'unverified';
+    out.push({ id: '(m7b-b2) 当前 m7b not-run → 未验证且非 pass', ok, detail: `avgM7bMean=${row && row.status} sample.m7b.mean=${srow && srow.status} conclusion=${g.conclusion} ok=${g.ok}` });
+  }
+  // (m7b-b3) 上一份 m7b not-run（prev mean=null）→ 当前 completed 也判未验证（不能假装比上份好）
+  {
+    const g = computeGates(
+      manifestInfo,
+      mkPrev(mkRes(notRun()), { avgM7bMean: null, m7bCompleted: 0, m7bNotRun: 1, m7bFailed: 0 }),
+      [mkRes(completed(4.3))],
+      mkTotal({ avgM7bMean: 4.3, m7bCompleted: 1, m7bNotRun: 0, m7bFailed: 0 }),
+    );
+    const row = g.rows.find(r => r.metric === 'avgM7bMean');
+    const srow = g.rows.find(r => r.level === 'sample' && r.metric === 'm7b.mean');
+    const ok = g.ok === false && g.conclusion === 'UNVERIFIED' && row && row.status === 'unverified' && srow && srow.status === 'unverified';
+    out.push({ id: '(m7b-b3) 上一份 m7b not-run → 未验证且非 pass', ok, detail: `avgM7bMean=${row && row.status} sample.m7b.mean=${srow && srow.status} conclusion=${g.conclusion} ok=${g.ok}` });
+  }
+  // (m7b-b4) 两侧都没有 m7b 记录 → 不产生任何 m7b 行，旧门禁（51 项）形状与结论不变
+  {
+    const res = mkRes(undefined);
+    const g = computeGates(manifestInfo, mkPrev(res), [res], mkTotal());
+    const m7bRows = g.rows.filter(r => r.metric === 'avgM7bMean' || r.metric === 'm7b.mean');
+    const ok = m7bRows.length === 0 && g.conclusion === 'PASS' && g.ok === true;
+    out.push({ id: '(m7b-b4) 两侧无 m7b → 不产生 m7b 行（旧门禁不变）', ok, detail: `m7bRows=${m7bRows.length} conclusion=${g.conclusion} rows=${g.rows.length}` });
+  }
+  // (m7b-gate) 硬门禁纯函数：阈值内 PASS；超阈值 FAIL；not-run 未验证；failed FAIL
+  {
+    const pass = evaluateM7bGate([{ file: 'a.html', ok: true, m7b: completed(2.5) }], 3);
+    const over = evaluateM7bGate([{ file: 'a.html', ok: true, m7b: completed(3.2) }], 3);
+    const nr = evaluateM7bGate([{ file: 'a.html', ok: true, m7b: notRun() }], 3);
+    const fl = evaluateM7bGate([{ file: 'a.html', ok: true, m7b: failed() }], 3);
+    const ok = pass.conclusion === 'PASS' && pass.ok === true
+      && over.conclusion === 'FAIL' && over.ok === false
+      && nr.conclusion === 'UNVERIFIED' && nr.ok === false
+      && fl.conclusion === 'FAIL' && fl.ok === false;
+    out.push({ id: '(m7b-gate) 官方渲染硬门禁：阈值内 PASS / 超阈 FAIL / not-run 未验证 / failed FAIL', ok, detail: `pass=${pass.conclusion} over=${over.conclusion} notRun=${nr.conclusion} failed=${fl.conclusion}` });
+  }
+  // (m7b-pick) 首屏页选择：report.pages 反转（首屏页在末尾）时按 sitemap 第一页 url 匹配；无 sitemap 时回退末尾
+  {
+    const pages = [{ name: '设置', url: '设置.html' }, { name: '概览', url: '概览.html' }];
+    const p1 = pickFirstPage(pages, { name: '概览', url: '概览.html' });
+    const p2 = pickFirstPage(pages, null);
+    const ok = p1.page && p1.page.name === '概览' && p1.basis === 'sitemap-first'
+      && p2.page && p2.page.name === '概览' && p2.basis === 'pages-last-fallback';
+    out.push({ id: '(m7b-pick) report.pages 反转时首屏页选择正确', ok, detail: `sitemap-first=${p1.page && p1.page.name}(${p1.basis}) fallback=${p2.page && p2.page.name}(${p2.basis})` });
+  }
+  // (m7b-summary) 汇总：只按 completed 求均值，not-run/failed 不参与也不填 0
+  {
+    const s = summarizeM7b([
+      { file: 'a.html', ok: true, m7b: completed(4.0) },
+      { file: 'b.html', ok: true, m7b: notRun() },
+      { file: 'c.html', ok: true, m7b: failed() },
+    ]);
+    const ok = s.total === 3 && s.completed === 1 && s.notRun === 1 && s.failed === 1 && s.avgMean === 4;
+    out.push({ id: '(m7b-summary) 汇总只统计 completed 均值', ok, detail: `completed=${s.completed}/${s.total} notRun=${s.notRun} failed=${s.failed} avgMean=${s.avgMean}` });
+  }
+  return out;
+}
+
 // ── ix-gate 的纯函数可失败断言（构造 rp-read 结构，不依赖实例）──
 function ixGatePureTests() {
   const out = [];
@@ -214,6 +307,8 @@ async function main() {
     for (const p of pure) record(p.id, p.ok, p.detail);
     const ixPure = ixGatePureTests();
     for (const p of ixPure) record(p.id, p.ok, p.detail);
+    const m7bPure = m7bPureTests();
+    for (const p of m7bPure) record(p.id, p.ok, p.detail);
 
     // ── (a) 同一 manifest 双跑 ──
     const manifestArg = path.join('tests', 'baseline', 'manifest.json');

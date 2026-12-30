@@ -83,6 +83,9 @@ import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { loadManifest, loadPrev, computeGates, printGates } from './fidelity/gates.mjs';
+import {
+  measureM7b, summarizeM7b, evaluateM7bGate, m7bGateDetail, m7bThresholdPct, M7B_PREV_TOL_PCT,
+} from './fidelity/m7b.mjs';
 
 const PORT = process.env.PORT || 7788;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -128,6 +131,7 @@ const PREV_ARG = flagValue('--prev');
 const OUT_ARG = flagValue('--out');
 const SHOW_HELP = ARGS.includes('--help') || ARGS.includes('-h');
 const VERBOSE = ARGS.includes('--verbose');
+const M7B = ARGS.includes('--m7b') || ARGS.includes('--axure-render');   // 真实 Axure 官方渲染（可选；不带时旧行为不变）
 
 const USAGE = [
   '用法：',
@@ -141,6 +145,13 @@ const USAGE = [
   '                      任何一项退化 → exit 1；指标缺失/null/unknown/not-run → 「未验证」，不算 PASS，整体也不能通过。',
   '  --out <path>        结果 JSON 写到指定路径（默认 tests/baseline/<stamp>.json）。',
   '  --verbose           打印逐样本门禁的全部行（默认只打印非 PASS 明细）。',
+  '  --m7b, --axure-render  同时评估 M7b（真实 Axure 官方渲染）：每个样本转换出的 .rp → axure-official-preview',
+  '                      官方 HTML + Chrome 1280×900 首屏，并用 capture-ref 的源页首屏图按 3×3 块 RGB 均值差',
+  '                      计算 m7b.mean（越低越好；与 M7a 的 Pillow 离线代理是两把尺）。',
+  '                      每个样本写 m7b:{status:completed|not-run|failed, mean, worstBlock, pages, ...}；',
+  '                      无 Axure / 导出失败 → not-run/failed（整体不能是 pass）。绝对阈值 M7B_GATE_PCT 默认 3%；',
+  '                      --prev 时按 +0.5pp 容差比对退化（gates 里为 avgM7bMean / m7b.mean；任一侧 not-run 或缺失 → 未验证）。',
+  '                      不带此开关不调用官方渲染，旧的 --manifest --prev 门禁结果不变。',
   '',
   '  不带 --prev 时默认行为与原脚本一致（仍只有旧的 M7>阈值 硬门禁）；--prev 是增量门禁，不替换它。',
 ].join('\n');
@@ -923,6 +934,24 @@ async function measure(file) {
     }
   }
 
+  // ── M7b：真实 Axure 官方渲染（仅 --m7b）──
+  //   .rp → axure-official-preview（Axure 官方 HTML + Chrome 1280×900 首屏）→ 与 capture-ref 的源页首屏对比。
+  //   拿不到 Axure / 导出失败 → not-run / failed（带原因），绝不当 pass。
+  let m7b = null;
+  if (M7B) {
+    const srcHtmlForM7b = locateSourceHtml(productDir, d.htmlName);
+    m7b = await measureM7b({
+      rpPath: d.rpPath,
+      srcHtml: srcHtmlForM7b,
+      workRoot: join(tmpdir(), 'cyrh-m7b-audit'),
+    });
+    if (m7b.status === 'not-run') {
+      warn(`${basename(file)}：M7b not-run（${m7b.reason || '未知原因'}），不能算 pass`);
+    } else if (m7b.status === 'failed') {
+      warn(`${basename(file)}：M7b failed（${(m7b.error && m7b.error.code) || '?'}: ${(m7b.error && m7b.error.message) || '未知原因'}），不能算 pass`);
+    }
+  }
+
   return {
     file: basename(file),
     ok: true,
@@ -970,10 +999,13 @@ async function measure(file) {
     imageBreakdown: breakdown,
     // M7 视觉差异（源页 vs Axure 渲染）：算不出时为 null，原因见 warnings
     visual,
+    // M7b 真实 Axure 官方渲染（仅 --m7b 时有此键；不带时连键都没有，保持旧 baseline 形状）
+    ...(M7B ? { m7b } : {}),
     // 便于人读的比例
     rates: {
       pages: pagesExpected ? `${pages}/${pagesExpected}=${(multiPageRate * 100).toFixed(1)}%` : `${pages}/?`,
       visual: visual ? `${visual.mean}%` : '—',
+      ...(M7B ? { m7b: m7b && m7b.status === 'completed' && Number.isFinite(m7b.mean) ? `${m7b.mean}%` : (m7b ? m7b.status : '—') } : {}),
     },
   };
 }
@@ -1031,6 +1063,7 @@ for (const f of targets) {
       `底板${(r.plateRasterRatio * 100).toFixed(1)}% ` +
       `文字${(r.textCoverage * 100).toFixed(1)}%(${r.textUnitsHit}/${r.textUnits}) ` +
       `跳转${r.links} M7 视觉差异${r.visual ? r.visual.mean.toFixed(1) + '%' : ' —（见 warn）'} ` +
+      (M7B ? `M7b 官方渲染${r.m7b ? (r.m7b.status === 'completed' && Number.isFinite(r.m7b.mean) ? r.m7b.mean.toFixed(2) + '%' : r.m7b.status) : '—'} ` : '') +
       `耗时${(r.elapsedMs / 1000).toFixed(1)}s`
     );
   } catch (e) {
@@ -1043,6 +1076,8 @@ if (browserHandle) await browserHandle.close().catch(() => {});
 
 // 汇总
 const ok = results.filter(r => r.ok);
+const m7bSummary = M7B ? summarizeM7b(results) : null;
+const m7bGate = M7B ? evaluateM7bGate(results, m7bSummary.thresholdPct) : null;
 if (ok.length) {
   const avg = k => +(ok.reduce((s, r) => s + (r[k] || 0), 0) / ok.length).toFixed(4);
   const sumPages = ok.reduce((s, r) => s + r.pages, 0);
@@ -1063,6 +1098,14 @@ if (ok.length) {
     multiPageRate: sumPagesExpected ? `${sumPages}/${sumPagesExpected}=${(sumPages / sumPagesExpected * 100).toFixed(1)}%` : `${sumPages}/?`,
     avgVisualDiff,                       // M7 均值，null=一个都没算出来
     visualCount: withVisual.length,
+    // M7b（仅 --m7b）：均值只统计 completed 的样本，not-run/failed 不参与、不填 0；
+    // 备注：这些字段只在 --m7b 时加入 total；旧 baseline 没有它们，gates 的 m7b 行只在任一侧有 m7b 时启用。
+    ...(M7B ? {
+      avgM7bMean: m7bSummary.avgMean,
+      m7bCompleted: m7bSummary.completed,
+      m7bNotRun: m7bSummary.notRun,
+      m7bFailed: m7bSummary.failed,
+    } : {}),
     totalLinks: ok.reduce((s, r) => s + r.links, 0),
     totalPages: sumPages,
     textBasis: ok.every(r => r.textBasis === 'dom') ? 'dom' : 'static',
@@ -1070,6 +1113,11 @@ if (ok.length) {
   };
   console.log('\n  汇总  ' + JSON.stringify(total));
   console.log(`  M7 视觉差异 ${avgVisualDiff == null ? '无可用样本' : avgVisualDiff + '%（' + withVisual.length + '/' + ok.length + ' 个样本算出）'}`);
+  if (M7B) {
+    console.log(`  M7b 官方渲染 ${m7bSummary.avgMean == null
+      ? '无 completed 样本'
+      : m7bSummary.avgMean + '%（' + m7bSummary.completed + '/' + m7bSummary.total + ' 个样本 completed；not-run ' + m7bSummary.notRun + '，failed ' + m7bSummary.failed + '）'}`);
+  }
   if (warnings.length) {
     console.log('\n  注意：');
     for (const w of warnings) console.log('  ! ' + w);
@@ -1100,6 +1148,14 @@ if (ok.length) {
       manifestFingerprint: prevInfo.manifestFingerprint,
     };
     payload.gates = gates;
+  }
+  if (M7B) {
+    payload.m7b = {
+      thresholdPct: m7bSummary.thresholdPct,
+      prevTolerancePp: M7B_PREV_TOL_PCT,
+      summary: m7bSummary,
+      gate: m7bGate,
+    };
   }
   const outFile = OUT_ARG ? resolve(OUT_ARG) : join(outDir, `${stamp}.json`);
   const outParent = dirname(outFile);
@@ -1148,6 +1204,17 @@ if (!ok.length && prevInfo) {
     : (unknown.length ? `无可用样本：${unknown.map(s => s.file).join('、')}` : '全部样本在阈值内');
   console.log(`  M7a 离线代理门禁 ${gate.ok ? 'PASS' : 'FAIL'}（阈值 ${VISUAL_GATE_PCT}%）：${detail}`);
   console.log(`  门禁结果已写 ${gatePath}`);
+  if (!gate.ok) process.exitCode = 1;
+}
+
+// ── M7b 官方渲染门禁（仅 --m7b）：completed 且 mean ≤ 阈值才算通过；not-run / failed / 缺测都不算 pass ──
+if (M7B) {
+  const gate = m7bGate || evaluateM7bGate(results, m7bThresholdPct());
+  const gatePath = '/tmp/p2-m7b-gate.json';
+  try { writeFileSync(gatePath, JSON.stringify(gate, null, 2), 'utf8'); } catch (e) { warn(`M7b 门禁结果写不到 ${gatePath}：${e.message}`); }
+  const mark = gate.conclusion === 'PASS' ? 'PASS' : gate.conclusion === 'FAIL' ? 'FAIL' : '未验证（不能算通过）';
+  console.log(`  M7b 官方渲染门禁 ${mark}（阈值 ${gate.thresholdPct}%）：${m7bGateDetail(gate)}`);
+  console.log(`  M7b 门禁结果已写 ${gatePath}`);
   if (!gate.ok) process.exitCode = 1;
 }
 
