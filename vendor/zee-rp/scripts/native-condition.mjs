@@ -44,6 +44,15 @@ export function editableCondition(when, widgetType) {
   }
   function predicate(ast) {
     if (!ast) return null;
+    // M4b：按键谓词 —— keyPressed("Escape")（rp_language 函数）→ 原生可编辑条件
+    // GetKeyPressed() == KeyPressLiteral（keys 存 Axure.Constants.AxKeys 枚举值：Escape=13；
+    // ix-actions 写对象，Axure 11 官方导出 data.js 的 keyPressLiteral.keyCode 由它映射而来）。
+    if (ast.kind === 'call' && ast.fn === 'keyPressed') {
+      const arg = ast.args?.length === 1 ? ast.args[0] : null;
+      if (arg?.kind === 'literal' && typeof arg.value === 'string' && arg.value)
+        return { left: { fn: 'GetKeyPressed', args: [] }, op: '==', right: { keyPress: { key: arg.value } } };
+      return null;
+    }
     if (ast.kind === 'widget' || (ast.kind === 'call' && ast.fn === 'not' && ast.args?.length === 1)) {
       const left = checkSide(ast.kind === 'widget' ? ast : ast.args[0]);
       return left?.widget ? { left, op: '==', right: { value: ast.kind === 'widget' } } : null;

@@ -858,6 +858,19 @@
       "aliases": [],
       "example": "isNotOver(drag_box, drop_zone)",
       "description": "判断同页两个元件边界框是否不重叠。"
+    },
+    {
+      "name": "keyPressed",
+      "category": "runtime",
+      "signature": "keyPressed(name)",
+      "minArity": 1,
+      "maxArity": 1,
+      "argTypes": ["text"],
+      "returnType": "boolean",
+      "contexts": ["rp1-runtime", "native-axure"],
+      "aliases": [],
+      "example": "keyPressed(\"Escape\")",
+      "description": "判断当前键盘事件（OnKeyUp/OnKeyDown）按下的键是否为指定键（原生 GetKeyPressed() == KeyPressLiteral，仅用于条件）。"
     }
   ]
 }

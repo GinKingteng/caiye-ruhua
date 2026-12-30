@@ -272,7 +272,7 @@ const DEFAULT_CONFIG = {
   rpVersion: 11,
   // Axure 11 原生高级元件开关（tables/panels/repeaters 默认开启；关掉时产物与旧版一致）。
   // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
-  nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, iconVector: false },
+  nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, forms: true, iconVector: false },
   // 界面语言：auto = 跟随系统（系统英文默认英文，否则中文）；zh-CN / en-US 由用户在设置里指定
   language: 'auto',
   // 匿名使用统计开关（默认开；关闭后清空本地队列并停止采集/上报）
@@ -5134,6 +5134,8 @@ const server = http.createServer(async (req, res) => {
           panels: body.nativeWidgets.panels === undefined ? !!(cur.panels) : !!body.nativeWidgets.panels,
           repeaters: body.nativeWidgets.repeaters === undefined ? !!(cur.repeaters) : !!body.nativeWidgets.repeaters,
           modals: body.nativeWidgets.modals === undefined ? !!(cur.modals) : !!body.nativeWidgets.modals,
+          // M4b：表单校验/弹窗复位开关（默认 on）；保存其它开关时不能把它丢掉
+          forms: body.nativeWidgets.forms === undefined ? !!(cur.forms ?? true) : !!body.nativeWidgets.forms,
         };
       }
       const c = saveConfig({ ...cfg, ...merge });
@@ -5336,7 +5338,7 @@ const server = http.createServer(async (req, res) => {
         // nativeWidgets.modals：弹窗交互增强（隐藏容器识别 / 遮罩点击 / data-dismiss 关闭）。
         // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         const nativeWidgetsOpt = _targetRpVersion === 11
-          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals }
+          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals, forms: !!_nw.forms }
           : null;
         // Axure 9 永远走旧方案；额外做一次只读表格采集，仅用于把「9 不支持中继器行交互」如实写进 warning，
         // 不改 9 的任何产物（nativeModels 在 nativeWidgetsOpt 为 null 时会被丢弃）。
@@ -5569,6 +5571,10 @@ const server = http.createServer(async (req, res) => {
             const reasons = [...new Set(layoutUncovered.map(u => u && u.reason === 'absolute' ? 'absolute/fixed 绝对定位' : '带边界但未识别为卡片'))].join('、');
             srcWarnings.push(`页面有 ${layoutUncovered.length} 处未覆盖区域仍为绝对定位/未语义化（${shown}${layoutUncovered.length > 4 ? ' 等' : ''}）：${reasons}；这些区域只按绝对坐标还原，改宽/改文案后不会自动重排。`);
           }
+        }
+        // M4b：表单校验/弹窗行为降级项（谓词/控件类型做不到的）如实展示，不静默失败
+        for (const w of (Array.isArray(sm.formModalWarnings) ? sm.formModalWarnings : [])) {
+          if (w && !srcWarnings.includes(String(w))) srcWarnings.push(String(w));
         }
 
         const readableName = built.rpPath

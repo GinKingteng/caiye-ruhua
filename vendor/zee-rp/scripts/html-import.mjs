@@ -2268,6 +2268,142 @@ async function extractInBrowserDom() {
         }
       }
 
+      // (c3) 表单校验语义（M4b，仅 11 + nativeWidgets.forms）：采集 form / 控件约束（required /
+      // pattern / type / min / max / minlength / maxlength）+ 错误提示 / 成功提示 / 提交按钮，
+      // 供 Node 侧生成 Axure 原生校验交互（提交按钮 OnClick 多 Case：when 条件 → show 错误提示 +
+      // focus；else → hide 错误 + show 成功提示）。错误/成功提示初始 display:none，这里先 ixShow
+      // 让 walk 采到，之后由 applyImportedInteractions 按 kind='form' 打回 hidden 并写 on.click cases。
+      if (typeof window !== 'undefined' && window.__ZI_FORMS__) try {
+        const zfEsc = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/[^A-Za-z0-9_-]/g, '\\$&');
+        const zfText = el => String((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const zfLabel = (form, el) => {
+          let l = null;
+          try { l = (el.labels && el.labels[0]) || (el.id ? form.querySelector('label[for="' + zfEsc(el.id) + '"]') : null) || el.closest('label'); } catch (e) { l = el.closest('label'); }
+          return l ? zfText(l).replace(/\s*[*＊]\s*$/, '').slice(0, 40) : '';
+        };
+        const zfErrorEl = (form, el) => {
+          for (const id of String(el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)) {
+            const e = document.getElementById(id);
+            if (e && e !== el && !e.contains(el)) return e;
+          }
+          if (el.id) {
+            let e = null;
+            try { e = form.querySelector('[data-error-for="' + zfEsc(el.id) + '"]') || document.querySelector('[data-error-for="' + zfEsc(el.id) + '"]'); } catch (err) {}
+            if (e && e !== el) return e;
+          }
+          return null;
+        };
+        for (const form of [...document.querySelectorAll('form')]) {
+          const controls = [...form.querySelectorAll('input,textarea,select')].filter(el => {
+            const t = el.tagName === 'INPUT' ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
+            return !['hidden', 'submit', 'button', 'reset', 'image', 'file'].includes(t);
+          });
+          const submits = [...form.querySelectorAll('button[type="submit"],button:not([type]),input[type="submit"]')]
+            .filter(el => !el.disabled && (el.tagName !== 'BUTTON' || String(el.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
+          if (!controls.length || !submits.length) continue;
+          const fields = [];
+          for (const el of controls) {
+            if (el.disabled) continue;
+            const tag = String(el.tagName || '').toLowerCase();
+            const ttype = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : tag;
+            const kind = tag === 'select' ? 'combobox' : (ttype === 'checkbox' ? 'checkbox' : ttype === 'radio' ? 'radio' : 'input');
+            // 包裹式 <label><input type=checkbox>文字</label> 在提取侧被合并成一个原生勾选控件，
+            // 元件的 domId 是 label 的（html-import 的 LABEL 分支），引用要用 label 的 domId 才能对上节点。
+            const wrapLbl = (kind === 'checkbox' || kind === 'radio') && el.closest('label') && !el.getAttribute('for') ? el.closest('label') : null;
+            const cid = ixId(wrapLbl || el);
+            const errEl = zfErrorEl(form, el);
+            if (errEl && !ixVisible(errEl)) ixShow(errEl);
+            const f = { domId: cid, kind, type: ttype, label: zfLabel(form, el), required: !!el.required };
+            const pat = el.getAttribute('pattern');
+            if (pat) f.pattern = String(pat).slice(0, 200);
+            const min = el.getAttribute('min'), max = el.getAttribute('max');
+            if (min !== null && min !== '') f.min = String(min).slice(0, 20);
+            if (max !== null && max !== '') f.max = String(max).slice(0, 20);
+            if (tag === 'textarea') f.multiline = true;
+            const minl = Number(el.getAttribute('minlength')) || 0, maxl = Number(el.getAttribute('maxlength')) || 0;
+            if (minl > 0) f.minLength = minl;
+            if (maxl > 0) f.maxLength = maxl;
+            if (errEl) { f.errorDomId = ixId(errEl); f.errorText = zfText(errEl).slice(0, 100); }
+            fields.push(f);
+          }
+          if (!fields.length) continue;
+          let okEl = null;
+          try {
+            if (form.id) okEl = document.querySelector('[data-success-for="' + zfEsc(form.id) + '"]');
+            if (!okEl) okEl = form.querySelector('[data-form-success],.form-success,.success-message,[role="status"]');
+          } catch (e) {}
+          if (okEl && !ixVisible(okEl)) ixShow(okEl);
+          const targetIds = [];
+          for (const f of fields) if (f.errorDomId) targetIds.push(f.errorDomId);
+          let successDomId = null;
+          if (okEl) { successDomId = ixId(okEl); targetIds.push(successDomId); }
+          for (const b of submits) {
+            ixInteractions.push({
+              kind: 'form', event: 'click', triggerId: ixId(b), targetIds: targetIds.slice(), successDomId,
+              submitDomId: ixId(b), formDomId: form.id ? ixId(form) : null,
+              fields: fields.map(f => ({ ...f })), initiallyHidden: targetIds.length > 0,
+            });
+          }
+        }
+      } catch (e) {
+        ixSkipped.push({ kind: 'form', reason: `表单校验识别失败: ${String((e && e.message) || e)}` });
+      }
+
+      // (c3b) 弹窗关闭复位与弹窗内遮罩（M4b，仅 11 + nativeWidgets.forms）：给 modal / modal-close
+      // 交互补上控件初始态与遮罩关闭动作。复位动作在 Node 侧按控件类型生成（set-text / set-check /
+      // set-option）；文本框/勾选/下拉才有原生复位动作，多行文本（TextArea）ix-actions 的 set-text 不支持 → 如实 warning。
+      if (typeof window !== 'undefined' && window.__ZI_FORMS__) try {
+        const zfIsMask = el => {
+          if (!el || el.nodeType !== 1) return false;
+          if (el.hasAttribute && (el.hasAttribute('data-modal-mask') || el.hasAttribute('data-modal-close'))) return true;
+          const nm = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+          return /(^|[\s_-])(mask|backdrop|scrim|遮罩)([\s_-]|$)/i.test(` ${nm} `);
+        };
+        const zfSeenMask = new Set();
+        const zfModalIxs = ixInteractions.filter(i => i.kind === 'modal');
+        for (const item of zfModalIxs) {
+          const dialogEl = document.getElementById(item.targetIds[0]);
+          if (!dialogEl) continue;
+          if (!item.resets) {
+            const resets = [];
+            for (const el of dialogEl.querySelectorAll('input,textarea,select')) {
+              const tag = String(el.tagName || '').toLowerCase();
+              const t = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : tag;
+              if (['hidden', 'submit', 'button', 'reset', 'image', 'file'].includes(t) || el.disabled) continue;
+              const kind = tag === 'select' ? 'combobox' : (t === 'checkbox' ? 'checkbox' : t === 'radio' ? 'radio' : 'input');
+              const wrapLbl = (kind === 'checkbox' || kind === 'radio') && el.closest('label') && !el.getAttribute('for') ? el.closest('label') : null;
+              const rid = ixId(wrapLbl || el);
+              const r = { domId: rid, kind, type: t, value: '', checked: false };
+              if (kind === 'checkbox' || kind === 'radio') r.checked = !!el.checked;
+              else if (kind === 'combobox') {
+                const o = el.options && el.options[el.selectedIndex];
+                r.value = o ? String(o.textContent || '').trim() : '';
+              } else r.value = String(el.value || '');
+              if (tag === 'textarea') r.multiline = true;
+              resets.push(r);
+            }
+            item.resets = resets;
+          }
+          for (const el of dialogEl.querySelectorAll('*')) {
+            if (!zfIsMask(el)) continue;
+            const mid = ixId(el);
+            const key = mid + '|' + item.targetIds.join(',');
+            if (zfSeenMask.has(key)) continue;
+            zfSeenMask.add(key);
+            // 现有 modal 增强（zm）可能已把同一遮罩加为关闭入口：复用，避免同一按钮重复动作
+            if (ixInteractions.some(i => i.kind === 'modal-close' && i.triggerId === mid
+              && (i.targetIds || []).join(',') === item.targetIds.join(','))) continue;
+            ixInteractions.push({ kind: 'modal-close', event: 'click', mode: 'hide', triggerId: mid, targetIds: item.targetIds.slice(), initiallyHidden: false, source: 'mask', resets: item.resets });
+          }
+        }
+        for (const item of ixInteractions.filter(i => i.kind === 'modal-close' && !i.resets)) {
+          const owner = zfModalIxs.find(m => m.targetIds[0] === item.targetIds[0]);
+          if (owner && owner.resets) item.resets = owner.resets;
+        }
+      } catch (e) {
+        ixSkipped.push({ kind: 'modal', reason: `弹窗复位/遮罩识别失败: ${String((e && e.message) || e)}` });
+      }
+
       // (d) :hover 触发的下拉菜单：读样式表里含 :hover 且声明 display 非 none 的规则
       const hoverRules = [];
       const collectRules = (list, depth) => {
@@ -4688,7 +4824,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     return out;
   };
   // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
-  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close';
+  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close' || k === 'form';
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
   for (const ix of interactions) {
@@ -4696,6 +4832,190 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     const ns = (ix.targetIds || []).map(nodeOf);
     for (const n of subtreeOf(ns)) initialHiddenIds.add(n.id);
   }
+  // ── M4b：表单校验（原生 cases）与弹窗关闭复位 ────────────────────────────────
+  // 表单约束 → Axure 原生条件谓词（与 native-condition.mjs 的编辑态谓词边界对齐）：
+  //   必填空值：GetWidgetText / GetSelectedOption == ""；checkbox/radio：GetCheckState == false
+  //   长度：length(v) 比较数字 → GetWidgetValueLength 比较数字（条件构建器可编辑）
+  //   格式（email / pattern）：换算成 contains / startsWith / charAt / indexOf 组成的公式条件
+  //   （Axure 原生 STO 公式，仍写入 case.when；条件构建器里不可逐项编辑）
+  const reportWarnings = [];
+  const presentAst = f => ({ op: '!=', left: { widget: { ref: f.node.id } }, right: '' });
+  const textRef = f => ({ widget: { ref: f.node.id } });
+  const astAnd = (a, b) => (a ? (b ? { op: '&&', left: a, right: b } : a) : b);
+  const astOr = (a, b) => (a ? (b ? { op: '||', left: a, right: b } : a) : b);
+  const patternClassSet = cls => {
+    let set = '';
+    for (let i = 0; i < cls.length; i++) {
+      if (cls[i] === '\\') return null;
+      if (i + 2 < cls.length && cls[i + 1] === '-') {
+        const a = cls.charCodeAt(i), b = cls.charCodeAt(i + 2);
+        if (b < a || b - a > 64) return null;
+        for (let c = a; c <= b; c++) set += String.fromCharCode(c);
+        i += 2;
+      } else set += cls[i];
+    }
+    return set;
+  };
+  // 保守地把常见 HTML pattern 翻译成 valid 条件（AST）；做不到就返回 unsupported 原因（调用处 warning）。
+  const translatePattern = pattern => {
+    if (typeof pattern !== 'string' || !pattern) return { unsupported: 'pattern 为空' };
+    const head = pattern.startsWith('^'), tail = pattern.endsWith('$');
+    if (!head || !tail) return { unsupported: 'pattern 未同时以 ^ 开头、$ 结尾' };
+    const body = pattern.slice(1, -1);
+    if (!body) return { unsupported: 'pattern 为空串' };
+    if (/[|()*+?]/.test(body)) return { unsupported: '含 |、分组、*、+、? 等复杂结构' };
+    const tokens = [];
+    for (let i = 0; i < body.length;) {
+      let set = null;
+      if (body[i] === '\\' && body[i + 1] === 'd') { set = '0123456789'; i += 2; }
+      else if (body[i] === '\\' && body[i + 1] === 'w') { set = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'; i += 2; }
+      else if (body[i] === '[') {
+        const end = body.indexOf(']', i);
+        if (end < 0) return { unsupported: '字符集缺少 ]' };
+        const inner = body.slice(i + 1, end);
+        if (inner === '\\d') set = '0123456789';
+        else set = patternClassSet(inner);
+        if (!set) return { unsupported: `字符集 [${inner}] 过大或包含转义，无法展开为字面集合` };
+        i = end + 1;
+      } else if (body[i] === '\\') {
+        if (i + 1 >= body.length) return { unsupported: '转义不完整' };
+        set = body[i + 1]; i += 2;
+      } else if (body[i] === '{' || body[i] === '}') return { unsupported: '量词位置不合法' };
+      else { set = body[i]; i += 1; }
+      let count = 1;
+      if (body[i] === '{') {
+        const m = /^\{(\d+)\}/.exec(body.slice(i));
+        if (!m) return { unsupported: '只支持 {n} 形式的确切量词' };
+        count = Number(m[1]);
+        if (!(count >= 1) || count > 64) return { unsupported: `量词 {n} 超出可表达范围（${m[1]}）` };
+        i += m[0].length;
+      } else if (body[i] === '*' || body[i] === '+' || body[i] === '?') {
+        return { unsupported: '变长量词（* + ?）无法在原生条件里逐位展开' };
+      }
+      tokens.push({ set, count });
+    }
+    if (!tokens.length) return { unsupported: '没有可解析的字符片段' };
+    const total = tokens.reduce((n, t) => n + t.count, 0);
+    let valid = { op: '==', left: { fn: 'length', args: [textRef({ node: { id: '__ID__' } })] }, right: total };
+    // 长度条件（稍后用真实字段替换 __ID__）
+    let pos = 0;
+    const parts = [valid];
+    for (const t of tokens) {
+      for (let k = 0; k < t.count; k++, pos++) {
+        const at = { fn: 'charAt', args: [{ widget: { ref: '__ID__' } }, pos] };
+        if (t.set.length === 1) parts.push({ op: '==', left: at, right: t.set });
+        else parts.push({ op: '>=', left: { fn: 'indexOf', args: [t.set, at] }, right: 0 });
+      }
+    }
+    valid = parts.reduce((a, b) => astAnd(a, b), null);
+    return { valid, length: total };
+  };
+  const bindPatternAst = (ast, id) => JSON.parse(JSON.stringify(ast).replaceAll('__ID__', id));
+  const resetActionsFor = (resets, prefixOf) => {
+    const acts = [];
+    const seen = new Set();
+    for (const c of resets || []) {
+      const n = nodeOf(c.domId);
+      if (!n) { reportWarnings.push(`弹窗复位：控件 ${c.domId} 没有对应元件，已跳过`); continue; }
+      const target = prefixOf ? prefixOf(n) : n.id;
+      if (c.kind === 'checkbox' || c.kind === 'radio') {
+        if (n.type !== 'checkbox' && n.type !== 'radio') { reportWarnings.push(`弹窗复位：「${n.name || n.id}」不是勾选控件，无法 set-check`); continue; }
+        const k = `check:${target}`; if (seen.has(k)) continue; seen.add(k);
+        acts.push({ type: 'set-check', target, checked: !!c.checked });
+      } else if (c.kind === 'combobox') {
+        if (n.type !== 'combobox') { reportWarnings.push(`弹窗复位：「${n.name || n.id}」不是下拉框，无法 set-option`); continue; }
+        const k = `opt:${target}`; if (seen.has(k)) continue; seen.add(k);
+        acts.push({ type: 'set-option', target, value: String(c.value || '') });
+      } else if (c.multiline || n.multiline) {
+        reportWarnings.push(`弹窗复位：「${n.name || n.id}」是多行文本框，原生 set-text 只支持单行 TextBox/VectorShape，未生成复位动作`);
+      } else if (n.type === 'input') {
+        const k = `text:${target}`; if (seen.has(k)) continue; seen.add(k);
+        acts.push({ type: 'set-text', target, text: String(c.value ?? '') });
+      } else {
+        reportWarnings.push(`弹窗复位：「${n.name || n.id}」类型 ${n.type} 不支持原生复位`);
+      }
+    }
+    return acts;
+  };
+  // 每个控件字段的校验规则（按源页顺序；每个违规一个 case，最后 else = 合法）
+  const formCasesFor = ix => {
+    const fields = [];
+    for (const f of ix.fields || []) {
+      const node = nodeOf(f.domId);
+      if (!node) { reportWarnings.push(`表单控件「${f.label || f.domId}」没有对应的可编辑元件，已跳过它的校验`); continue; }
+      if (!['input', 'combobox', 'checkbox', 'radio'].includes(node.type)) { reportWarnings.push(`表单控件「${f.label || f.domId}」类型 ${node.type} 不支持原生校验，已跳过`); continue; }
+      fields.push({ ...f, node });
+    }
+    if (!fields.length) return null;
+    const errNodes = fields.map(f => (f.errorDomId ? nodeOf(f.errorDomId) : null));
+    const successNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
+    const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id, duration: 0 }));
+    const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id, duration: 0 }] : [];
+    const cases = [];
+    const pushViolation = (f, when, label) => {
+      const acts = [];
+      // 先隐藏其它字段的错误提示（if/else-if 组只执行首个命中 case，避免旧提示残留）
+      for (let i = 0; i < fields.length; i++) {
+        if (i === fields.indexOf(f)) continue;
+        const en = errNodes[i];
+        if (en) acts.push({ type: 'hide', target: en.id, duration: 0 });
+      }
+      const en = errNodes[fields.indexOf(f)];
+      if (en) acts.push({ type: 'show', target: en.id, duration: 0 });
+      if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
+      acts.push(...hideSuccess);
+      if (!en) reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby），未生成 show 动作`);
+      if (!en && !acts.length) return;
+      let cond = when;
+      if (!f.required && f.kind !== 'checkbox' && f.kind !== 'radio') cond = astAnd(presentAst(f), when);
+      cases.push({ label, when: cond, actions: acts });
+    };
+    for (const f of fields) {
+      const label = f.label || '该项';
+      const inputish = f.node.type === 'input' || f.node.type === 'combobox';
+      if (f.required) {
+        let when;
+        if (f.node.type === 'checkbox' || f.node.type === 'radio') when = { op: '==', left: { widget: { ref: `${f.node.id}.checked` } }, right: false };
+        else when = { op: '==', left: textRef(f), right: '' };
+        pushViolation(f, when, `${label}未填写：显示错误提示`);
+      }
+      if (!inputish) continue;
+      if (f.minLength > 0) pushViolation(f, { op: '<', left: { fn: 'length', args: [textRef(f)] }, right: f.minLength }, `${label}长度不足 ${f.minLength} 位：显示错误提示`);
+      if (f.maxLength > 0) pushViolation(f, { op: '>', left: { fn: 'length', args: [textRef(f)] }, right: f.maxLength }, `${label}超过 ${f.maxLength} 位：显示错误提示`);
+      if (f.type === 'email') {
+        const valid = astAnd({ fn: 'contains', args: [textRef(f), '@'] }, { fn: 'contains', args: [textRef(f), '.'] });
+        pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不正确：显示错误提示`);
+      } else if (f.type === 'url') {
+        reportWarnings.push(`表单控件「${label}」的 url 格式校验无法用 Axure 原生谓词表达（没有 URL 解析函数），未生成该格式校验，请手动补充`);
+      }
+      if (f.type === 'number') {
+        if (f.min !== undefined && Number.isFinite(Number(f.min))) {
+          const v = { fn: 'number', args: [textRef(f)] };
+          pushViolation(f, { fn: 'not', args: [{ op: '>=', left: v, right: Number(f.min) }] }, `${label}小于最小值 ${f.min}：显示错误提示`);
+        }
+        if (f.max !== undefined && Number.isFinite(Number(f.max))) {
+          const v = { fn: 'number', args: [textRef(f)] };
+          pushViolation(f, { fn: 'not', args: [{ op: '<=', left: v, right: Number(f.max) }] }, `${label}大于最大值 ${f.max}：显示错误提示`);
+        }
+      }
+      if (f.pattern && f.kind === 'input') {
+        const tp = translatePattern(f.pattern);
+        if (tp.unsupported) {
+          reportWarnings.push(`表单控件「${label}」的 pattern（${f.pattern}）无法拆成原生条件：${tp.unsupported}；未生成该格式校验，请手动补充`);
+        } else {
+          const valid = bindPatternAst(tp.valid, f.node.id);
+          pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不符合要求：显示错误提示`);
+        }
+      }
+    }
+    // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
+    cases.push({ label: '校验通过：隐藏错误提示并显示成功提示', else: true, actions: [...hideAllErrors, ...(successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [])] });
+    if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for），合法分支只隐藏错误提示`);
+    return cases;
+  };
+  // ── 表单校验交互处理（kind='form'）──────────────────────────────────────────
+  const modalResetPlans = []; // [{ panelId, resets }] 供页面级 Esc 关闭使用
+  const seenModalClose = new Set(); // 多入口/多模态检测会对同一关闭按钮重复登记，按 触发+目标 去重
   // panels 开关（仅 Axure 11 产物，由调用方决定）：把「一组标签页的互斥 show/hide」折叠成
   // 一个动态面板 + 每标签页一个状态，交互改写成 set-panel-state。
   // 只在这组目标都能定位、同父容器、互不重叠时启用；任何一条不满足就整组回退原方案。
@@ -4951,6 +5271,27 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         t.hidden = true;
       }
     }
+    if (ix.kind === 'form') {
+      // 表单校验：提交按钮 OnClick 多 Case（when 条件 → show 错误提示 + focus；else → hide 错误 + show 成功提示）。
+      // 已有普通动作数组（内联 onclick 接管）时并进每个 case 的 actions，保证原动作不丢；
+      // 已有 cases 结构的按钮不叠加，如实 warning。
+      const cases = formCasesFor(ix);
+      if (!cases) continue;
+      const prev = trigger.on?.click;
+      if (prev && !Array.isArray(prev)) {
+        reportWarnings.push(`提交按钮「${trigger.name || trigger.id}」已有交互事件，未叠加表单校验（请手动合并）`);
+        report.items.push({ kind: 'form', trigger: trigger.id, status: 'panel-skipped', reason: '提交按钮已有非数组 click 交互，无法安全叠加' });
+        continue;
+      }
+      const prior = Array.isArray(prev) ? prev.slice() : [];
+      const merged = cases.map(c => ({ ...c, actions: [...prior, ...c.actions] }));
+      if (!trigger.on) trigger.on = {};
+      trigger.on.click = { cases: merged };
+      report.items.push({ kind: 'form', trigger: trigger.id, status: 'converted', cases: merged.length,
+        conditionalCases: merged.filter(c => c.when).length, event: 'click' });
+      report.converted++;
+      continue;
+    }
     if (ix.kind === 'details') {
       // 展开/收起：Axure 的「切换显示」正好对应 summary 的折叠语义
       push(trigger, 'click', { type: 'toggle', target: targets[0].id });
@@ -4982,13 +5323,30 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         // 目标已折成动态面板：一次 show 整个面板，并用 Axure 的 lightbox 显示方式 = 原生模态弹窗
         //（居中文档、自动遮罩、点击蒙层外可选关闭由 Axure 运行时处理；不再逐个显隐弹窗内部控件）。
         (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: foldPanel, showType: 'lightbox', duration: 0 });
+        // 同一模态里未折进面板的其它目标（例如独立遮罩层）：一并 show（面板走 lightbox）
+        for (const t of targets) {
+          if (foldedNodePanel.get(t.id)) continue;
+          (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
+        }
+        if (Array.isArray(ix.resets) && ix.resets.length) modalResetPlans.push({ panelId: foldPanel, resets: ix.resets });
       } else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
+      const closeKey = `${trigger.id}|${targets.map(t => (t ? t.id : '?')).join(',')}`;
+      if (seenModalClose.has(closeKey)) continue;
+      seenModalClose.add(closeKey);
       const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
         ? foldedNodePanel.get(targets[0].id).panelId : null;
-      if (foldPanel) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel });
-      else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
+      if (foldPanel) {
+        // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）。
+        // 复位动作必须排在 hide 之前：Axure 运行时 SetCheckState/SetSelectedOption 对已隐藏的控件不生效。
+        const resets = resetActionsFor(ix.resets);
+        for (const a of resets) (ix.dedupe ? pushModal : push)(trigger, ev, a);
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
+        if (resets.length) modalResetPlans.push({ panelId: foldPanel, resets: ix.resets });
+      } else {
+        for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
+      }
     } else if (ix.kind === 'hover') {
       push(trigger, 'mouseover', { type: 'show', target: targets[0].id });
       push(trigger, 'mouseout', { type: 'hide', target: targets[0].id });
@@ -5102,6 +5460,48 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       for (const st of (host.states || [])) if (st && st.root) for (const h of subtreeOf([st.root])) remapHost(h, false);
     }
   }
+  // ── M4b：页面级 Esc 关闭（页面 OnKeyUp）────────────────────────────────────
+  // Axure 11 预览运行时把 window 的 keyup 派发成页面级 onKeyUp（events.js initKeyEvents($(window))），
+  // 所以关闭动作挂在页面事件上；精确的“仅 Escape”由 keyPressed('Escape') 条件表达：
+  // native-condition 把它转成原生条件 GetKeyPressed() == KeyPressLiteral，ix-actions 写 KeyPressLiteral 对象。
+  if (modalResetPlans.length) {
+    const panels = new Map();
+    for (const p of modalResetPlans) if (!panels.has(p.panelId)) panels.set(p.panelId, p.resets);
+    const actions = [];
+    const pathInPanel = (panelId, n) => {
+      const panel = (state.rootNode?.children || []).find(c => c.type === 'dynamic-panel' && c.id === panelId);
+      if (!panel) return null;
+      for (const s of panel.states || []) {
+        // RP/1 的逻辑 id 是「作用域 + 节点 id」：同一面板状态里的元件不论视觉上嵌套几层，
+        // 逻辑上都在 panelId/stateId/<id> 下（children 共用同一 scope）。
+        let found = false;
+        const walk = node => {
+          for (const x of node.children || []) {
+            if (x === n) found = true;
+            walk(x);
+          }
+        };
+        walk(s.root);
+        if (found) return `${panelId}/${s.id}/${n.id}`;
+      }
+      return null;
+    };
+    for (const [panelId, resets] of panels) {
+      // 页面作用域引用面板状态内的控件必须用完整相对路径（panelId/s1/<控件id>）
+      actions.push(...resetActionsFor(resets, n => pathInPanel(panelId, n) || `${panelId}/s1/${n.id}`));
+    }
+    // 复位排在隐藏之前（隐藏后 SetCheckState/SetSelectedOption 不再生效）
+    for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId, duration: 0 });
+    state.pageOn = state.pageOn || {};
+    // 条件：keyPressed('Escape')（rp_language）→ native-condition 转成原生可编辑条件
+    // GetKeyPressed() == KeyPressLiteral（keys=AxKeys.Escape=13）；ix-actions 写 KeyPressLiteral。
+    const escCase = { label: '按 Esc 关闭弹窗并复位控件', when: { fn: 'keyPressed', args: ['Escape'] }, actions };
+    const existing = state.pageOn.keyup;
+    if (existing && Array.isArray(existing.cases)) existing.cases.push(escCase);
+    else state.pageOn.keyup = { cases: [escCase] };
+    report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
+  }
+  report.warnings = reportWarnings;
   return report;
 }
 
@@ -5537,6 +5937,8 @@ export async function importHtmlToRp1Spec(input, {
     // modals 开关（默认开，仅 11）：采集端在 aria 弹窗之外补「隐藏容器识别 / 遮罩点击 / data-dismiss 关闭」。
     // 关着时不设这个页面变量，采集结果与改动前逐字段一致。
     if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
+    // 表单校验 / 弹窗复位（M4b，仅 11 且开关打开）：关着时采集结果与改动前逐字段一致（9 产物不变）
+    if (nativeWidgets?.forms) await page.evaluate('window.__ZI_FORMS__ = true').catch(() => {});
     let extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
@@ -5726,6 +6128,7 @@ export async function importHtmlToRp1Spec(input, {
           id: 'page_1',
           name: safeName(extracted.title || 'Page 1', 60),
           canvas: { w: pageW, h: pageH },
+          ...(state.pageOn ? { on: state.pageOn } : {}),
           root: rootNode,
         },
       ],
@@ -5774,6 +6177,7 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
       summary: {
         behaviorReport, interactionReport, interactionsSkipped: extracted.interactionsSkipped || [], fitCanvas,
         nativeTableInteractive: (Array.isArray(extracted.nativeTables) ? extracted.nativeTables : []).filter(t => t && t.interactive).length,
+        formModalWarnings: Array.isArray(interactionReport.warnings) ? interactionReport.warnings : [],
         semanticWidgets: Array.isArray(extracted.semanticWidgets) ? extracted.semanticWidgets : [],
         layoutUncovered: _layoutUncovered,
         url: localHtmlPath ? basename(localHtmlPath) : targetUrl,
