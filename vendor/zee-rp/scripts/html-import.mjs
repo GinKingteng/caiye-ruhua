@@ -3810,8 +3810,10 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     type: (cur.kind === 'box' || cur.kind === 'vector') ? 'box' : cur.kind,
     // 负偏移是真实布局（负 margin、居中溢出、定位图标外挂），夹到 0 会让多个元件叠在父左上角；
     // 交给布局层按父内区叠加，Axure 也允许元件落在父边界外。
-    x: cur === state.rootRef ? 0 : relX,
-    y: cur === state.rootRef ? 0 : relY,
+    // 根节点保留源页视口里的偏移（页面裁剪时是 bounds.x/y，例如 body padding 28px）；
+    // 非裁剪页面 rootTree 从 (0,0) 起，absX/absY 本来就是 0，行为不变。
+    x: cur === state.rootRef ? Math.round(cur.absX || 0) : relX,
+    y: cur === state.rootRef ? Math.round(cur.absY || 0) : relY,
     w: Math.max(1, Math.round(cur.w)),
     h: Math.max(1, Math.round(cur.h)),
   };
@@ -4973,9 +4975,13 @@ export async function importHtmlToRp1Spec(input, {
     const narrow = bounds && bounds.right - bounds.x <= vp.width * 0.75;
     const cropContent = bounds && (fitCanvas === 'content' || (fitCanvas === 'auto' && narrow));
     if (cropContent) {
+      // 画布保留内容在源页视口里的偏移（body padding / 居中留白）：根节点原点是 bounds 左上角，
+      // 画布宽高取到 bounds 右下角（见 normalizeImportedTree 不再把 root 强制归零）。
+      // 旧实现把根挪到 (0,0) 且画布只取内容包围盒：官方渲染里内容整体左上偏移（visual-gradient 差 28px）。
+      const contentW = Math.max(32, Math.round(bounds.right - bounds.x));
       Object.assign(extracted.root, { absX: Math.round(bounds.x), absY: Math.round(bounds.y),
-        w: Math.max(32, Math.round(bounds.right - bounds.x)), h: Math.max(32, Math.round(bounds.bottom - bounds.y)) });
-      if (!domain && extracted.root.w <= 520) effectiveDomain = 'mobile';
+        w: Math.max(32, Math.round(bounds.right)), h: Math.max(32, Math.round(bounds.bottom)) });
+      if (!domain && contentW <= 520) effectiveDomain = 'mobile';
     }
     const rootNode = normalizeImportedTree(extracted.root, 0, 0, state);
     rootNode.id = 'root';

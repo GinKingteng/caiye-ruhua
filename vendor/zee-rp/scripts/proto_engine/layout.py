@@ -752,9 +752,9 @@ def _node_border_sides(node):
 
 def _axvg_shadows(items):
     """[{type,color,opacity,x,y,blur,spread}] → Axure 原生 effects（可编辑，不栅格化）
-    注意：原生写入器 native-scene.mjs 尚不支持 effects，默认关闭；
-    打开前必须先给 native-scene.mjs 补上 effects 序列化，否则编译直接失败。"""
-    if os.environ.get("AXURE_NATIVE_SHADOWS") != "1":
+    native-scene.mjs 已把 effects 写成 Axure Style DOA 72（外阴影）/ 73（内阴影），
+    所以默认开启；AXURE_NATIVE_SHADOWS=0 可退回全部栅格化的旧行为（排查/对比用）。"""
+    if os.environ.get("AXURE_NATIVE_SHADOWS") == "0":
         return []
     out = []
     for sh in (items or []):
@@ -1267,12 +1267,15 @@ def _has_optical_fx(node):
 
 def _native_fx_only(node):
     """阴影能走 Axure 原生效果时才跳过栅格化。
-    原生写入器 native-scene.mjs 目前不支持 effects（见其 :188 的 fail），
-    所以默认返回 False：带阴影的节点仍整块栅格化成位图以保住视觉，
-    等 native-scene 补上 effects 序列化后，把 AXURE_NATIVE_SHADOWS=1 打开即可切到原生。"""
-    if os.environ.get("AXURE_NATIVE_SHADOWS") != "1":
+    native-scene.mjs 已支持 effects（DOA 72 外阴影 / 73 内阴影），默认走原生。
+    Axure 每种类型只有一个槽位：同一节点有多个外阴影/内阴影，或阴影与其它光效
+    （backdropBlur/aurora/innerGlow/noise/gradient）叠加时仍整块栅格化成位图保住视觉。"""
+    if os.environ.get("AXURE_NATIVE_SHADOWS") == "0":
         return False
-    if not node.get("shadow"):
+    shadows = [s for s in (node.get("shadow") or []) if isinstance(s, dict)]
+    if not shadows:
+        return False
+    if sum(1 for s in shadows if s.get("type") == "inner") > 1 or sum(1 for s in shadows if s.get("type") != "inner") > 1:
         return False
     return not any(node.get(k) for k in ("backdropBlur", "aurora", "innerGlow", "noise", "gradient"))
 
