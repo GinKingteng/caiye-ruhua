@@ -469,64 +469,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                  runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
+        // 面板是「选目录」还是「选文件」只认 WKOpenPanelParameters.allowsDirectories：
+        //   true  → 目录选择（input[webkitdirectory]）
+        //   false → 文件选择（一律可选文件）
+        // __pickKind 只用来改写标题/提示/文件类型过滤；页面残留的 html-dir / proto-dir 绝不能把文件面板锁成「只能选文件夹」。
         webView.evaluateJavaScript("window.__pickKind || ''") { result, _ in
             let kind = (result as? String) ?? ""
-            let panel = NSOpenPanel()
-            panel.allowsMultipleSelection = false
-            panel.canChooseDirectories = parameters.allowsDirectories
-            panel.canChooseFiles = true
-            panel.nameFieldLabel = T("文件名：", "File name:")
-            // 只有页面真的要选文件夹时才允许“不能选文件”；否则旧的 __pickKind 残留会把网页选择框锁成文件夹选择。
-            if kind == "proto-dir" && parameters.allowsDirectories {
-                panel.canChooseDirectories = true
-                panel.canChooseFiles = false
-                panel.title = T("选一个原型文件夹", "Choose a prototype folder")
-                panel.message = T("选择包含 .rp / .zip 或 HTML 文件的文件夹，会先打包再上传", "Choose a folder containing .rp / .zip or HTML files; it will be zipped and uploaded")
-                panel.prompt = T("选择这个文件夹", "Choose This Folder")
-            } else if kind == "html-dir" {
-                // 「HTML 转原型」选择文件夹（input[webkitdirectory]）：只选目录，把整包 HTML/CSS/JS/图片等交给网页上传。
+            // AppKit 面板必须在主线程创建并展示；不对 evaluateJavaScript 回调所在线程作假设，统一切回主线程。
+            DispatchQueue.main.async {
+                let wv = webView
+                let canPickDirectory = parameters.allowsDirectories
+                let panel = NSOpenPanel()
                 panel.allowsMultipleSelection = false
-                panel.canChooseDirectories = true
-                panel.canChooseFiles = false
-                panel.title = T("选一个网页文件夹", "Choose a webpage folder")
-                panel.message = T("选择包含 HTML 和它引用的 CSS、JS、图片等资源的文件夹", "Choose a folder containing an HTML page and the CSS, JS and images it references")
-                panel.prompt = T("选择这个文件夹", "Choose This Folder")
-            } else if kind == "proto" {
-                panel.title = T("选一个原型文件", "Choose a prototype file")
-                panel.message = T("选 .rp / .zip / .html / .htm，检查原型问题并对规范做比对", "Pick an .rp / .zip / .html / .htm file to check prototype issues and spec compliance")
-                panel.prompt = T("选择这个文件", "Choose This File")
-                if #available(macOS 11.0, *) {
-                    var types: [UTType] = [.html, .zip]
-                    if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
-                    panel.allowedContentTypes = types
+                panel.canChooseDirectories = canPickDirectory
+                panel.canChooseFiles = !canPickDirectory
+                panel.nameFieldLabel = T("文件名：", "File name:")
+
+                if canPickDirectory {
+                    // 目录选择：__pickKind 只决定文案，面板始终只能选文件夹
+                    switch kind {
+                    case "proto-dir":
+                        panel.title = T("选一个原型文件夹", "Choose a prototype folder")
+                        panel.message = T("选择包含 .rp / .zip 或 HTML 文件的文件夹，会先打包再上传", "Choose a folder containing .rp / .zip or HTML files; it will be zipped and uploaded")
+                        panel.prompt = T("选择这个文件夹", "Choose This Folder")
+                    case "html-dir":
+                        // 「HTML 转原型」选择文件夹（input[webkitdirectory]）：只选目录，把整包 HTML/CSS/JS/图片等交给网页上传。
+                        panel.title = T("选一个网页文件夹", "Choose a webpage folder")
+                        panel.message = T("选择包含 HTML 和它引用的 CSS、JS、图片等资源的文件夹", "Choose a folder containing an HTML page and the CSS, JS and images it references")
+                        panel.prompt = T("选择这个文件夹", "Choose This Folder")
+                    default:
+                        panel.title = T("选一个文件夹", "Choose a folder")
+                        panel.message = T("选择一个文件夹", "Choose a folder")
+                        panel.prompt = T("选择这个文件夹", "Choose This Folder")
+                    }
                 } else {
-                    panel.allowedFileTypes = ["rp", "zip", "html", "htm"]
+                    // 文件选择：kind 只决定标题/提示/类型过滤；无论 kind 是什么（含残留的 html-dir / proto-dir），都一定可以选文件
+                    switch kind {
+                    case "proto":
+                        panel.title = T("选一个原型文件", "Choose a prototype file")
+                        panel.message = T("选 .rp / .zip / .html / .htm，检查原型问题并对规范做比对", "Pick an .rp / .zip / .html / .htm file to check prototype issues and spec compliance")
+                        panel.prompt = T("选择这个文件", "Choose This File")
+                        if #available(macOS 11.0, *) {
+                            var types: [UTType] = [.html, .zip]
+                            if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
+                            panel.allowedContentTypes = types
+                        } else {
+                            panel.allowedFileTypes = ["rp", "zip", "html", "htm"]
+                        }
+                    case "spec":
+                        panel.title = T("选一个规范文件", "Choose a spec file")
+                        panel.message = T("选 HTML / Axure（.rp / .zip）或 .docx / .pdf / .md / .txt / .json，用于提炼或对比设计规范", "Pick HTML / Axure (.rp / .zip) or a .docx / .pdf / .md / .txt / .json document to extract or compare a design spec")
+                        panel.prompt = T("选择这个文件", "Choose This File")
+                        if #available(macOS 11.0, *) {
+                            var types: [UTType] = [.html, .zip, .pdf, .json, .plainText]
+                            if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
+                            if let md = UTType(filenameExtension: "md") { types.append(md) }
+                            if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
+                            panel.allowedContentTypes = types
+                        } else {
+                            panel.allowedFileTypes = ["html", "htm", "rp", "zip", "docx", "pdf", "md", "txt", "json"]
+                        }
+                    default:
+                        // 普通网页文件入口（含 kind 残留的 html-dir / proto-dir）：一律按网页文件处理并给网页类型过滤
+                        panel.title = T("选一个网页文件", "Choose a webpage file")
+                        panel.message = T("选 .html 或 .htm，转成能改的 Axure 原型", "Pick an .html or .htm file to turn into an editable Axure prototype")
+                        panel.prompt = T("转换这个文件", "Convert This File")
+                        if #available(macOS 11.0, *) {
+                            panel.allowedContentTypes = [.html]
+                        } else {
+                            panel.allowedFileTypes = ["html", "htm"]
+                        }
+                    }
                 }
-            } else if kind == "spec" {
-                panel.title = T("选一个规范文件", "Choose a spec file")
-                panel.message = T("选 HTML / Axure（.rp / .zip）或 .docx / .pdf / .md / .txt / .json，用于提炼或对比设计规范", "Pick HTML / Axure (.rp / .zip) or a .docx / .pdf / .md / .txt / .json document to extract or compare a design spec")
-                panel.prompt = T("选择这个文件", "Choose This File")
-                if #available(macOS 11.0, *) {
-                    var types: [UTType] = [.html, .zip, .pdf, .json, .plainText]
-                    if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
-                    if let md = UTType(filenameExtension: "md") { types.append(md) }
-                    if let rp = UTType(filenameExtension: "rp") { types.append(rp) }
-                    panel.allowedContentTypes = types
+
+                // 一定显示到最前：有可用主窗口时挂在窗口上作 sheet；否则先激活 App 再以 modal 面板显示。
+                if let win = wv.window, win.isVisible, !win.isMiniaturized, win.attachedSheet == nil {
+                    NSApp.activate(ignoringOtherApps: true)
+                    win.makeKeyAndOrderFront(nil)
+                    // completion 闭包持有 panel，用户操作期间不会被释放；completionHandler 在主线程回调
+                    panel.beginSheetModal(for: win) { resp in
+                        completionHandler(resp == .OK ? panel.urls : nil)
+                    }
                 } else {
-                    panel.allowedFileTypes = ["html", "htm", "rp", "zip", "docx", "pdf", "md", "txt", "json"]
+                    NSApp.activate(ignoringOtherApps: true)
+                    panel.makeKeyAndOrderFront(nil)
+                    let resp = panel.runModal()
+                    completionHandler(resp == .OK ? panel.urls : nil)
                 }
-            } else {
-                panel.title = T("选一个网页文件", "Choose a webpage file")
-                panel.message = T("选 .html 或 .htm，转成能改的 Axure 原型", "Pick an .html or .htm file to turn into an editable Axure prototype")
-                panel.prompt = T("转换这个文件", "Convert This File")
-                if #available(macOS 11.0, *) {
-                    panel.allowedContentTypes = [.html]
-                } else {
-                    panel.allowedFileTypes = ["html", "htm"]
-                }
-            }
-            panel.begin { resp in
-                completionHandler(resp == .OK ? panel.urls : nil)
             }
         }
     }
