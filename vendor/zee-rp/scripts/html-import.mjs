@@ -2602,7 +2602,97 @@ async function extractInBrowserDom() {
       return `${sem} ${n}`;
     };
 
-    const walk = async (el, depth) => {
+    // ── 初始隐藏内容入稿（run2-hidden）────────────────────────────────
+    // walk 以前遇到 display:none/visibility:hidden/opacity:0 直接跳过，隐藏块里的文字/控件整块丢失。
+    // 这里在 walk 外层加一层：对有内容的隐藏块「临时显示 → 量完子树 → 立刻复原」，
+    // 量完把整棵子树标成 hidden，由 Node 侧写成初始隐藏的 Axure 元件（等价 hidden=true）。
+    // 只改 inline style / hidden / aria-hidden，原值完整保存并在 finally 还原，不改 class、不触发页面脚本。
+    // 已被交互采集临时显示（data-zi-ixshow）或本身就是交互目标（targetIds）的隐藏块不重复采集。
+    const MAX_HIDDEN_BLOCKS = 48;
+    const hiddenIncludedEls = new Set();
+    const hiddenIncludedInfo = [];
+    const ixTargetDomIds = new Set();
+    try {
+      for (const ix of ixInteractions) {
+        for (const id of (ix && ix.targetIds) || []) ixTargetDomIds.add(String(id));
+      }
+    } catch (e) {}
+    // 隐藏元素的「展示态 display」推断：先看样式表里对当前 tag/id/class 的非 none display 声明
+    // （典型 .mask{display:flex} + .hidden{display:none!important}），找不到再按 block 兜底。
+    const hiddenRevealDisplay = (el) => {
+      try {
+        const tag = el.tagName.toLowerCase();
+        const id = el.id || '';
+        const classes = new Set([...el.classList]);
+        let partial = null;
+        for (const sheet of document.styleSheets) {
+          let rules;
+          try { rules = sheet.cssRules; } catch (e) { continue; }
+          for (const rule of rules || []) {
+            if (!rule || !rule.selectorText || !rule.style) continue;
+            const d = rule.style.display;
+            if (!d || d === 'none') continue;
+            for (const rawSel of String(rule.selectorText).split(',')) {
+              let sel = rawSel.trim();
+              if (!sel || /:(hover|focus|active|visited|checked|disabled|first-child|last-child|nth-|not\(|before|after|placeholder)/i.test(sel)) continue;
+              sel = sel.split(/[\s>+~]+/).pop().replace(/::?[\w-]+(\([^)]*\))?/g, '');
+              if (!sel) continue;
+              const reqIds = [...sel.matchAll(/#([\w-]+)/g)].map(m => m[1]);
+              const reqCls = [...sel.matchAll(/\.([\w-]+)/g)].map(m => m[1]);
+              const reqTag = (/^([a-zA-Z][\w-]*)/.exec(sel) || [])[1];
+              if (reqTag && reqTag.toLowerCase() !== tag) continue;
+              if (!reqIds.length && !reqCls.length && !reqTag) continue;
+              const idOk = reqIds.every(x => x === id);
+              const clsOk = reqCls.length && reqCls.every(c => classes.has(c));
+              if (idOk && clsOk && (reqIds.length || reqCls.length || reqTag)) return d;
+              if (!partial && ((id && reqIds.includes(id)) || reqCls.some(c => classes.has(c)))) partial = d;
+            }
+          }
+        }
+        return partial || 'block';
+      } catch (e) { return 'block'; }
+    };
+    const hiddenReveal = (el) => {
+      const saved = {
+        style: el.getAttribute('style'),
+        hiddenAttr: el.hasAttribute('hidden'),
+        ariaHidden: el.getAttribute('aria-hidden'),
+        tmpAttr: el.getAttribute('data-zi-hidden-tmp'),
+      };
+      try {
+        if (saved.hiddenAttr) el.removeAttribute('hidden');
+        if (saved.ariaHidden === 'true') el.removeAttribute('aria-hidden');
+        // 先移除造成隐藏的 inline 声明，让 class 上的展示态 display 生效（例如 style="display:none" + .modal{display:flex}）
+        try {
+          const st = el.style;
+          if (st.display === 'none') st.removeProperty('display');
+          if (st.visibility === 'hidden' || st.visibility === 'collapse') st.removeProperty('visibility');
+          if (st.opacity === '0') st.removeProperty('opacity');
+        } catch (e) {}
+        let cs = getComputedStyle(el);
+        if (cs.display === 'none') el.style.setProperty('display', hiddenRevealDisplay(el) || 'block', 'important');
+        cs = getComputedStyle(el);
+        if (cs.visibility === 'hidden' || cs.visibility === 'collapse') el.style.setProperty('visibility', 'visible', 'important');
+        if (parseFloat(cs.opacity || '1') === 0) el.style.setProperty('opacity', '1', 'important');
+        el.setAttribute('data-zi-hidden-tmp', '1');
+      } catch (e) {}
+      return () => {
+        try {
+          if (saved.style == null) el.removeAttribute('style'); else el.setAttribute('style', saved.style);
+          if (saved.hiddenAttr) el.setAttribute('hidden', ''); else el.removeAttribute('hidden');
+          if (saved.ariaHidden == null) el.removeAttribute('aria-hidden'); else el.setAttribute('aria-hidden', saved.ariaHidden);
+          if (saved.tmpAttr == null) el.removeAttribute('data-zi-hidden-tmp'); else el.setAttribute('data-zi-hidden-tmp', saved.tmpAttr);
+        } catch (e) {}
+      };
+    };
+    const markHiddenDeep = (node) => {
+      if (!node) return;
+      if (Array.isArray(node)) { for (const n of node) markHiddenDeep(n); return; }
+      if (typeof node !== 'object') return;
+      if (node.kind || node.type) node.hidden = true;
+      if (Array.isArray(node.children)) for (const c of node.children) markHiddenDeep(c);
+    };
+    const walkNode = async (el, depth) => {
       if (!el || depth > 40 || count >= MAX_NODES) return null;
       const tag = (el.tagName || '').toUpperCase();
       if (SKIP.has(tag)) return null;
@@ -3595,6 +3685,47 @@ async function extractInBrowserDom() {
       return { ...base, ...(semName ? { name: semName, tableGroup: true } : {}), kind: 'box', children };
     };
 
+    // 隐藏块包装：量完立即复原原页面状态；隐藏根及其整棵子树都标 hidden（否则容器隐藏后子元件仍会铺在页面上）。
+    const walk = async (el, depth) => {
+      if (!el || el.nodeType !== 1) return null;
+      try {
+        // 交互采集特意临时显示出来的目标由 applyImportedInteractions 统一打 hidden，不走本分支。
+        if (el.getAttribute && el.getAttribute('data-zi-ixshow') === '1') return walkNode(el, depth);
+        if (el.id && ixTargetDomIds.has(String(el.id))) return walkNode(el, depth);
+        const cs = getComputedStyle(el);
+        const hidden = cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'
+          || parseFloat(cs.opacity || '1') === 0;
+        if (!hidden) return walkNode(el, depth);
+        // 只纳入「有内容」的隐藏块：纯空占位（例如 u3 初始无字的 .err span，文案由脚本校验时写入）
+        // 不凭空造空元件；这类动态内容不在本包保证范围。
+        const probeText = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        const hasPayload = probeText.length > 0
+          || !!el.querySelector('input:not([type="hidden"]),select,textarea,button,img,svg,canvas,[role="button"],[role="dialog"]');
+        if (!hasPayload) return null;
+        if (hiddenIncludedEls.has(el)) return null;
+        if (hiddenIncludedEls.size >= MAX_HIDDEN_BLOCKS) return null;
+        hiddenIncludedEls.add(el);
+        const restore = hiddenReveal(el);
+        let node = null;
+        try { node = await walkNode(el, depth); }
+        finally { restore(); }
+        if (!node) { hiddenIncludedEls.delete(el); return null; }
+        markHiddenDeep(node);
+        try {
+          hiddenIncludedInfo.push({
+            id: el.id || null, tag: el.tagName.toLowerCase(),
+            cls: String(el.className || '').slice(0, 80),
+            text: probeText.slice(0, 60) || String(el.getAttribute('aria-label') || '').slice(0, 60),
+            controls: el.querySelectorAll('input,select,textarea,button,a').length,
+          });
+        } catch (e) {}
+        return node;
+      } catch (e) {
+        try { if (hiddenIncludedEls.has(el)) hiddenIncludedEls.delete(el); } catch (e2) {}
+        return null;
+      }
+    };
+
     const bodyCs = getComputedStyle(document.body);
     // 整页内容边界：逐元素迭代聚合，绝不把上千个矩形 spread 成一次调用的实参。
     // 旧写法 Math.min(...content.map(r => r.left)) 在 big.html（14 万个 body 子元素）上
@@ -4193,11 +4324,15 @@ async function extractInBrowserDom() {
     } catch (e) {}
     // 交互目标是为提取临时显示出来的：量完立刻还原，页面高度/滚动条回到原状再算 pageH
     try { ixRestore(); } catch (e) {}
-    // 记录初始隐藏且未被交互采集覆盖的内容块（自定义条件显隐/向导步骤等），用于向上层如实告警。
+    // 记录初始隐藏且「未被纳入原生稿」的内容块（超过采集上限/无法量测等），用于向上层如实告警。
+    // 已由 walk 包装纳入的块、已作为交互目标采集的块不再重复报「未纳入」。
     const hiddenBlocks = [];
+    // 初始隐藏的空占位（典型：校验错误提示 span，文案由页面脚本在提交时写入）：
+    // 页面源码里没有文字，静态采集无内容可入稿 → 单独记下来如实告警，而不是静默丢掉。
+    const hiddenPlaceholders = [];
     try {
       const _skipTags = /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/;
-      const _knownOverlay = /(^|\s|[-_])(modal|dialog|drawer|popup|overlay|menu|dropdown|toast|tooltip)(\s|$|[-_])/i;
+      const _placeholderHint = /(^|[\s_-])(err|error|msg|message|alert|hint|tip|placeholder)([\s_-]|$)/i;
       // 已被采集为交互目标（hover 菜单/点击展开/探针浮层）的隐藏块不是“丢失内容”。
       const _keptHidden = new Set();
       try {
@@ -4212,13 +4347,15 @@ async function extractInBrowserDom() {
         const hidden = !!el.hidden || cs.display === 'none' || cs.visibility === 'hidden';
         if (hidden) {
           const cls = String(el.className || '');
+          // 已经由 run2-hidden 包装纳入原生稿（hidden 元件）：不再告警未纳入。
+          if (hiddenIncludedEls.has(el)) return;
           if (el.id && _keptHidden.has(String(el.id))) return;
-          if (el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true') return;
-          if (_knownOverlay.test(cls)) return;
           const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
           const ctrls = el.querySelectorAll('input,select,textarea,button,a').length;
           if (txt.length >= 8 || ctrls > 0) {
             hiddenBlocks.push({ id: el.id || null, tag: el.tagName.toLowerCase(), cls: cls.slice(0, 80), text: txt.slice(0, 60), controls: ctrls });
+          } else if (!txt && !ctrls && (el.matches && el.matches('[role="alert"],[aria-live]') || _placeholderHint.test(cls))) {
+            hiddenPlaceholders.push({ id: el.id || null, tag: el.tagName.toLowerCase(), cls: cls.slice(0, 80) });
           }
           return;
         }
@@ -4322,6 +4459,8 @@ async function extractInBrowserDom() {
       canvasTotal: document.querySelectorAll('canvas').length,
       canvasSeen: (typeof window !== 'undefined' && window.__canvasSeen) || 0,
       hiddenBlocks,
+      hiddenIncluded: hiddenIncludedInfo,
+      hiddenPlaceholders,
       fixedBlocks,
       clippedBlocks,
       expandedScrolls,
@@ -4477,6 +4616,8 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     && Array.isArray(cur.children)
     && cur.children.length === 1
     && cur !== state.rootRef
+    // 初始隐藏（run2-hidden）的块必须保留自己的节点，不然 hidden 标记会随单子容器塌陷丢掉。
+    && !cur.hidden
     // 交互目标/触发元素必须保留自己的节点：被塌陷合并后，Axure 交互就没有可指向的元件了
     && !(state.interactionIds && cur.domId && state.interactionIds.has(cur.domId))
   ) {
@@ -4512,6 +4653,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 
   if (cur.domId && !state.nodesByDomId.has(cur.domId)) state.nodesByDomId.set(cur.domId, out);
   if (cur.nav) out.nav = cur.nav;
+  if (cur.hidden) out.hidden = true;
   if (out.type === 'box') out.layout = 'stack';
   // 表格结构语义：table/tr 的组名即结构标记（layout.py 按「表格 N/表格行 N」前缀提升为
   // 原生编组）。rp1 的 rplang 白名单不接受 isGroup 扩展键（编译 E_PROPERTY），故只用 name。
@@ -6198,6 +6340,8 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         } : null,
         nodeCount: state.nodeCount,
         hiddenBlocks: Array.isArray(extracted.hiddenBlocks) ? extracted.hiddenBlocks : [],
+        hiddenIncluded: Array.isArray(extracted.hiddenIncluded) ? extracted.hiddenIncluded : [],
+        hiddenPlaceholders: Array.isArray(extracted.hiddenPlaceholders) ? extracted.hiddenPlaceholders : [],
         fixedBlocks: Array.isArray(extracted.fixedBlocks) ? extracted.fixedBlocks : [],
         clippedBlocks: Array.isArray(extracted.clippedBlocks) ? extracted.clippedBlocks : [],
         expandedScrolls: Array.isArray(extracted.expandedScrolls) ? extracted.expandedScrolls : [],
