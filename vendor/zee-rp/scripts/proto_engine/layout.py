@@ -815,7 +815,145 @@ def _text_para_props(node):
     return wrapping, trimming, pad
 
 
-def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None, paths=None, line_spacing=0, text_padding=None, wrapping=0, trimming=0):
+def _span_run_width(text, sp, node):
+    """单个 run 文本在真实字体度量下的宽度（px）。"""
+    size = sp.get("fontSize", sp.get("size", node.get("fontSize", node.get("size", 14)))) or 14
+    weight = sp.get("fontWeight", sp.get("weight", node.get("fontWeight", node.get("weight", 400)))) or 400
+    family = sp.get("fontFamily", node.get("fontFamily"))
+    lsp = sp.get("letterSpacing", node.get("letterSpacing")) or 0
+    try:
+        return float(fontresolver.measure_width(str(text), float(size), family, int(weight), float(lsp))["width"])
+    except Exception:
+        try:
+            tw, _ = measure_text(str(text), size, weight, font_family=family, letter_spacing=lsp)
+            return max(1.0, float(tw) - 8.0)
+        except Exception:
+            return max(1.0, len(str(text)) * float(size) * 0.6)
+
+
+def _span_wrap_tokens(text):
+    """按 CSS 断行惯用规则切 token：CJK/标点逐字，拉丁单词整体，空白独立。"""
+    toks = []
+    buf = ""
+    for ch in str(text):
+        if ch in (" ", "\t"):
+            if buf:
+                toks.append(buf)
+                buf = ""
+            toks.append(ch)
+        elif ord(ch) > 0x2E7F or ch in "-—/·":
+            if buf:
+                toks.append(buf)
+                buf = ""
+            toks.append(ch)
+        elif ch.isalnum() or ch in "_'":
+            buf += ch
+        else:
+            if buf:
+                toks.append(buf)
+                buf = ""
+            toks.append(ch)
+    if buf:
+        toks.append(buf)
+    return toks
+
+
+def _wrap_spans_paragraphs(spans, node, max_w, max_lines=None):
+    """把富文本段落按真实字体度量折成 visual lines（Axure paragraph），行内保留多 run。
+
+    取代旧 cli-render 的「按 Chrome 文本行切分 spans」：那个行信息对跨行的长文本节点是
+    整段 bbox（分组失真，line-clamp 会把虚拟第三行当成可见内容）。这里用 fontresolver
+    真度量（P0-1）逐 token 折行；line-clamp 截到 max_lines（末 run 加省略号），
+    text-overflow:ellipsis + nowrap 截到一行（加省略号），white-space: pre* 保留空白/
+    显式换行。返回 [[run, ...], ...]；无内容时返回 None。
+    """
+    white = str(node.get("whiteSpace") or "").strip().lower()
+    no_auto = white in ("nowrap", "pre")
+    preserve_ws = white in ("pre", "pre-wrap", "break-spaces")
+    if not isinstance(max_w, (int, float)) or max_w <= 0:
+        max_w = 320.0
+    lines = [[]]
+
+    def append_piece(sp, piece):
+        if not piece:
+            return
+        if lines[-1] and lines[-1][-1].get("_src") is sp:
+            lines[-1][-1]["text"] += piece
+            return
+        lines[-1].append({**sp, "text": piece, "_src": sp})
+
+    def new_line():
+        lines.append([])
+
+    line_w = 0.0
+    for sp in spans:
+        text = str(sp.get("text", ""))
+        if not text:
+            continue
+        for ci, chunk in enumerate(text.split("\n")):
+            if ci > 0:
+                new_line()
+                line_w = 0.0
+            if not chunk:
+                continue
+            if no_auto:
+                append_piece(sp, chunk)
+                line_w += _span_run_width(chunk, sp, node)
+                continue
+            for tok in _span_wrap_tokens(chunk):
+                is_space = tok in (" ", "\t")
+                tw = _span_run_width(tok, sp, node)
+                if is_space and not preserve_ws and not lines[-1]:
+                    continue
+                if lines[-1] and line_w + tw > max_w + 0.01:
+                    new_line()
+                    line_w = 0.0
+                    if is_space and not preserve_ws:
+                        continue
+                if tw > max_w + 0.01 and not is_space:
+                    for ch in tok:
+                        cw = _span_run_width(ch, sp, node)
+                        if lines[-1] and line_w + cw > max_w + 0.01:
+                            new_line()
+                            line_w = 0.0
+                        append_piece(sp, ch)
+                        line_w += cw
+                    continue
+                append_piece(sp, tok)
+                line_w += tw
+    out = [[{k: v for k, v in r.items() if k != "_src"} for r in ln] for ln in lines]
+    out = [ln for ln in out if ln]
+    if not out:
+        return None
+
+    def _line_width(ln):
+        return sum(_span_run_width(r.get("text", ""), r, node) for r in ln)
+
+    def _clamp_last_line(keep, last):
+        ell = _span_run_width("…", last[-1], node) if last else 0.0
+        while last:
+            t = str(last[-1].get("text", ""))
+            if t:
+                last[-1]["text"] = t[:-1]
+                if last[-1]["text"] == "":
+                    last.pop()
+            else:
+                last.pop()
+            if not last or _line_width(last) + ell <= max_w + 0.01:
+                break
+        if last:
+            last[-1]["text"] = str(last[-1].get("text", "")) + "…"
+        return keep
+
+    if max_lines and len(out) > int(max_lines):
+        out = _clamp_last_line(out[:int(max_lines)], out[int(max_lines) - 1])
+    elif (not max_lines and no_auto and str(node.get("textOverflow") or "").strip().lower() == "ellipsis"
+          and _line_width(out[0]) > max_w + 0.01):
+        out = _clamp_last_line(out[:1], out[0])
+    return out
+
+
+def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=None, radius=0, text=None, font_size=14, font_weight=400, text_color_hex="#1E293B", align="left", alpha=1.0, v_align=None, stroke_width=1, border_sides=15, spans=None, italic=False, underline=False, strikethrough=False, letter_spacing=0, gradient=None, font_family="Inter", rotation=0, shadows=None, paths=None, line_spacing=0, text_padding=None, wrapping=0, trimming=0, span_paragraphs=None):
     w = max(1, int(round(w)))
     h = max(1, int(round(h)))
     x = int(round(x))
@@ -920,10 +1058,10 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
         if trimming:
             p["trimming"] = int(trimming)
         return p
-    eff_text = " " if (not bg_fills and not strokes and (text is None or str(text) == "")) else text
-    if isinstance(spans, list) and spans:
-        align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
-        inlines = [
+    align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
+
+    def _spans_to_inlines(sp_list):
+        return [
             _make_run(
                 sp.get("text", ""),
                 sp.get("size", sp.get("fontSize", font_size)),
@@ -935,12 +1073,23 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
                 sp.get("letterSpacing", letter_spacing),
                 sp.get("fontFamily", font_family),
             )
-            for sp in spans if str(sp.get("text", "")) != ""
+            for sp in sp_list if str(sp.get("text", "")) != ""
         ]
+
+    eff_text = " " if (not bg_fills and not strokes and (text is None or str(text) == "")) else text
+    if isinstance(span_paragraphs, list) and span_paragraphs:
+        paras = []
+        for line_spans in span_paragraphs:
+            inlines = _spans_to_inlines(line_spans)
+            if inlines:
+                paras.append(_para(align_code, inlines))
+        if paras:
+            item["text"] = {"paragraphs": paras}
+    elif isinstance(spans, list) and spans:
+        inlines = _spans_to_inlines(spans)
         if inlines:
             item["text"] = {"paragraphs": [_para(align_code, inlines)]}
     elif eff_text is not None and str(eff_text) != "":
-        align_code = {"left": 0, "center": 1, "right": 2}.get(align, 0)
         inlines = [_make_run(str(eff_text), font_size, font_weight, text_color_hex, italic, underline, strikethrough, letter_spacing, font_family)]
         item["text"] = {"paragraphs": [_para(align_code, inlines)]}
     # 矢量路径（图表直通）：交给 native-scene 写成 Axure 自定义形状（Shape:300 + ControlPoints）
@@ -1642,9 +1791,17 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             txt_h = resolve_color(node.get("color", "$ink"), theme_dict)
             raw_spans = node.get("spans")
             resolved_spans = None
+            span_paragraphs = None
             if isinstance(raw_spans, list) and raw_spans:
                 resolved_spans = [{**sp, "_resolved_color": resolve_color(sp.get("color", "$ink"), theme_dict)} for sp in raw_spans]
                 txt = "".join(str(sp.get("text", "")) for sp in raw_spans)
+                if len(resolved_spans) > 1:
+                    _span_w = nw
+                    if isinstance(node.get("textPaddingLeft"), (int, float)) and isinstance(node.get("textPaddingRight"), (int, float)):
+                        _span_w = max(1, nw - node["textPaddingLeft"] - node["textPaddingRight"])
+                    elif isinstance(node.get("textPaddingX"), (int, float)):
+                        _span_w = max(1, nw - 2 * node["textPaddingX"])
+                    span_paragraphs = _wrap_spans_paragraphs(resolved_spans, node, _span_w, node.get("maxLines"))
             else:
                 txt = node.get("text", node.get("content", ""))
             fsz = snap_font_size(node.get("fontSize", node.get("size", 14)), FONT_SIZE_TOKENS)
@@ -1653,6 +1810,10 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             node_lsp = node.get("letterSpacing") or 0
             line_sp = node.get("lineHeight") or 0
             wrap_code, trim_code, para_pad = _text_para_props(node)
+            if span_paragraphs and (len(span_paragraphs) > 1 or node.get("maxLines") or node.get("textOverflow") == "ellipsis"):
+                # 多 run 段落已被真度量折成显式行（paragraph）；每行宽度已按框宽裁好，
+                # 若再让 Axure 按框宽 Wrap，会因字体微差二次折行（官方渲染实测 clamp 段多出一行）。
+                wrap_code = 1
             if node.get("verticalAlign") in ("middle", "center") and not node.get("_text_v_align"):
                 node["_text_v_align"] = "middle"
             aln = node.get("align", "left")
@@ -1736,7 +1897,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         next_id(), name, tx, ny, tw_box, nh,
                         fill_hex=None, stroke_hex=None, radius=0,
                         text=txt, font_size=fsz, font_weight=fwt, text_color_hex=txt_h, align=aln, alpha=alpha_v, v_align="middle", font_family=node.get("fontFamily", "Inter"),
-                        spans=resolved_spans, italic=node.get("italic", False), underline=node.get("underline", False),
+                        spans=resolved_spans, span_paragraphs=span_paragraphs, italic=node.get("italic", False), underline=node.get("underline", False),
                         strikethrough=node.get("strikethrough", False), letter_spacing=node.get("letterSpacing", 0),
                         # 此路径把「背景 + 文本」拆成两个元件，文本盒已经按 pad_x 右移/收窄，
                         # 再写 DOA 文本内边距会二次叠加 → 内层文本盒不写 text_padding。
@@ -1746,118 +1907,6 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                     # 两个元件按 z-order 平铺返回（背景在下、文字在上），卡片级别等
                     # 业务分组由上层 isGroup 决定，不受这里影响。
                     return [bg_shape, txt_shape]
-            if not has_native_style and resolved_spans and len(resolved_spans) > 1 and not fill_h and not stroke_h:
-                max_sp_sz = max(snap_font_size(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS) for sp in resolved_spans)
-                # 带 spans 的段落换行：html-import 的 spans 只带样式、不带 '\n'，
-                # 换行信息在段落 text 里。按 text 的行长把 spans 切成多行，逐行流式排布，
-                # 否则第二行会被接到第一行后面（Hero 统计卡两列互相压字）。
-                plain_for_lines = "".join(str(sp.get("text", "")) for sp in resolved_spans)
-                full_for_lines = str(node.get("text", node.get("content", "")))
-                line_bounds = []
-                if "\n" in full_for_lines and plain_for_lines:
-                    _pos = 0
-                    _ok = True
-                    _bounds = []
-                    for _ln in full_for_lines.split("\n")[:-1]:
-                        _seg = _ln.strip()
-                        if _seg:
-                            _idx = plain_for_lines.find(_seg, _pos)
-                            if _idx < 0:
-                                _ok = False
-                                break
-                            _pos = _idx + len(_seg)
-                        _bounds.append(_pos)
-                    if _ok:
-                        line_bounds = _bounds
-                line_step = float(node.get("lineHeight") or 0) or max(18, int(round(max_sp_sz * 1.4)))
-                span_lines = [[]]
-                if line_bounds:
-                    _bi = 0
-                    _gpos = 0
-                    for _sp in resolved_spans:
-                        _raw = str(_sp.get("text", ""))
-                        _at = 0
-                        while _at < len(_raw):
-                            while _bi < len(line_bounds) and _gpos >= line_bounds[_bi]:
-                                _bi += 1
-                                span_lines.append([])
-                            _limit = line_bounds[_bi] if _bi < len(line_bounds) else None
-                            _take = len(_raw) - _at if _limit is None else max(1, min(len(_raw) - _at, _limit - _gpos))
-                            _piece = _raw[_at:_at + _take]
-                            if _piece.strip():
-                                span_lines[-1].append((_sp, _piece))
-                            _gpos += len(_piece)
-                            _at += _take
-                else:
-                    span_lines = [[(sp, str(sp.get("text", ""))) for sp in resolved_spans]]
-                span_layout = []
-                sp_counter = 0
-                for line_idx, line_spans in enumerate(span_lines):
-                    rel_x = 0
-                    prev_trail_sp = 0
-                    line_layout = []
-                    line_y = ny + line_idx * line_step
-                    for sp, raw_stxt in line_spans:
-                        stxt = raw_stxt.strip()
-                        if not stxt:
-                            if line_layout:
-                                prev_trail_sp = max(prev_trail_sp, len(raw_stxt))
-                            continue
-                        lead_sp = len(raw_stxt) - len(raw_stxt.lstrip(" "))
-                        trail_sp = len(raw_stxt) - len(raw_stxt.rstrip(" "))
-                        s_sz = snap_font_size(sp.get("fontSize", sp.get("size", fsz)), FONT_SIZE_TOKENS)
-                        s_wt = snap_token(sp.get("fontWeight", sp.get("weight", fwt)), FONT_WEIGHT_TOKENS)
-                        s_col = sp.get("_resolved_color") or txt_h
-                        s_fam = sp.get("fontFamily", node_family)
-                        s_lsp = sp.get("letterSpacing", node_lsp) or 0
-                        tw_s, _ = measure_text(stxt, s_sz, s_wt, font_family=s_fam, letter_spacing=s_lsp)
-                        # measure_text 附带 +8 防裁切余量，这里要用净宽；旧实现每段再加 2 并叠加
-                        # 空格启发式 gap，使拆段总宽比原 label 宽 30px+（底部统计条/富文本行互相压字）。
-                        sw_box = max(8, tw_s - 8)
-                        sh_box = max(18, min(int(round(line_step)), int(round(s_sz * 1.35))))
-                        sy_box = line_y + max(0, int(round((line_step - sh_box) / 2)))
-                        sp_count = lead_sp + prev_trail_sp
-                        gap_px = 0 if not line_layout else (max(2, int(round(s_sz * 0.28))) if sp_count > 0 else 0)
-                        rx = rel_x + gap_px
-                        rel_x = rx + sw_box
-                        prev_trail_sp = trail_sp
-                        line_layout.append((sp, rx, sy_box, sw_box, sh_box, stxt, s_sz, s_wt, s_col))
-                    if not line_layout:
-                        continue
-                    total_span_w = rel_x
-                    base_x = (nx + nw - total_span_w) if aln == "right" else ((nx + int(round((nw - total_span_w) / 2))) if aln == "center" else nx)
-                    for sp, rx, sy_box, sw_box, sh_box, stxt, s_sz, s_wt, s_col in line_layout:
-                        sp_counter += 1
-                        span_layout.append((sp_counter, sp, stxt, base_x + rx, sy_box, sw_box, sh_box, s_sz, s_wt, s_col))
-                if span_layout:
-                    span_shapes = []
-                    for sp_idx, sp, stxt, rx, sy_box, sw_box, sh_box, s_sz, s_wt, s_col in span_layout:
-                        sx_box = rx
-                        s_name = unique_emit_name(f"{name}-s{sp_idx}")
-                        if cur_modal:
-                            modal_targets.append(s_name)
-                        flat_spec_children.append({
-                            "kind": "text", "name": s_name, "x": sx_box, "y": sy_box, "w": sw_box, "h": sh_box,
-                            "fill": None, "stroke": None, "radius": 0, "text": stxt, "size": s_sz, "weight": s_wt,
-                            "color": s_col, "align": "left", "inModal": cur_modal,
-                        })
-                        span_shapes.append(make_axvg_vector_shape(
-                            next_id(), s_name, sx_box, sy_box, sw_box, sh_box,
-                            fill_hex=None, stroke_hex=None, radius=0,
-                            text=stxt, font_size=s_sz, font_weight=s_wt, text_color_hex=s_col, align="left", font_family=s_fam,
-                            alpha=alpha_v, v_align="middle",
-                            italic=bool(sp.get("italic", node.get("italic", False))),
-                            underline=bool(sp.get("underline", node.get("underline", False))),
-                            strikethrough=bool(sp.get("strikethrough", node.get("strikethrough", False))),
-                            letter_spacing=s_lsp, line_spacing=line_sp, wrapping=wrap_code, trimming=trim_code,
-                        ))
-                    return {
-                        "flippedHorizontal": False, "flippedVertical": False, "id": next_id(), "name": name,
-                        "visible": True, "isLocked": False, "isNameDynamic": False, "rotation": float(node.get("rotation") or 0),
-                        "rect": {"location": {"x": nx, "y": ny}, "size": {"width": nw, "height": nh}},
-                        "resizingConstraints": {"hasFixedLeft": True, "hasFixedRight": False, "hasFixedTop": True, "hasFixedBottom": False, "hasFixedWidth": True, "hasFixedHeight": True},
-                        "itemType": 0, "effects": [], "scene": {"items": span_shapes},
-                    }
             if cur_modal:
                 modal_targets.append(name)
             flat_spec_children.append({
@@ -1878,7 +1927,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 next_id(), name, nx, ny, nw, nh,
                 fill_hex=fill_h, stroke_hex=stroke_h, radius=rad,
                 text=txt, font_size=fsz, font_weight=fwt, text_color_hex=txt_h, align=aln, font_family=node.get("fontFamily", "Inter"),
-                alpha=alpha_v, stroke_width=sw_v, border_sides=bs_v, spans=resolved_spans,
+                alpha=alpha_v, stroke_width=sw_v, border_sides=bs_v, spans=resolved_spans, span_paragraphs=span_paragraphs,
                 italic=node.get("italic", False), underline=node.get("underline", False),
                 strikethrough=node.get("strikethrough", False), letter_spacing=node.get("letterSpacing", 0),
                 rotation=node.get("rotation"),
