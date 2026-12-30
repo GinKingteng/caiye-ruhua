@@ -22,11 +22,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 
 let iso, child, port, base, respJson, rp, rp1Path, rp1Text, stderrBuf = '';
+const TOKEN = 'layout-semantic-token';
 
 before(async () => {
   iso = fs.mkdtempSync(path.join(os.tmpdir(), 'caiye-layout-semantic-'));
   port = await freePort();
-  const TOKEN = 'layout-semantic-token';
   const py = process.env.ZEE_PYTHON || '/Applications/裁页入画.app/Contents/Resources/pyenv/python/bin/python3.12';
   if (fs.existsSync(py)) {
     fs.mkdirSync(path.join(iso, 'data'), { recursive: true });
@@ -173,6 +173,41 @@ test('A4a-3 未覆盖区域：转换响应 warnings 明示，目标在 rp 中可
   assert.ok(target, '未覆盖区域（限时优惠横幅 / 悬浮提示）的元件应仍在 rp 中可见可解析');
   // 产物 rp1 顶部有语义布局说明（产物说明一侧）
   assert.match(rp1Text, /#\s*语义布局/, 'rp1 顶部应有语义布局摘要注释');
+});
+
+test('A4a-1b 同名语义组去重：同标题卡片组名加 (2)，两组都保留自己的成员', { timeout: 120000 }, async () => {
+  const dupHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>同标题卡片去重</title>
+<style>
+body{margin:0;padding:24px;background:#f8fafc;font:14px sans-serif}
+.wrap{width:900px}
+.card{width:440px;display:inline-block;vertical-align:top;margin-right:16px;padding:16px;background:#fff;border:1px solid #cbd5e1;border-radius:8px}
+.card h3{margin:0 0 8px;font-size:16px}
+.card p{margin:0}
+</style></head><body><div class="wrap">
+<div class="card"><h3>同款套餐</h3><p>第一张同标题卡片的内容</p></div>
+<div class="card"><h3>同款套餐</h3><p>第二张同标题卡片的内容</p></div>
+</div></body></html>`;
+  const r = await fetch(base + '/api/import-html', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Caiye-Token': TOKEN },
+    body: JSON.stringify({ html: dupHtml, name: 'layout-dup-card.html', rpVersion: 11, jobId: 'layoutdup' + Date.now().toString(36) }),
+  });
+  const j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j).slice(0, 400));
+  assert.equal(j.ok, true);
+  const rr = spawnSync(process.execPath, [RP_READ, j.rpPath, '--json', '--full'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(rr.status, 0, String(rr.stderr || '').slice(0, 300));
+  const rp2 = JSON.parse(rr.stdout);
+  assert.equal(rp2.problems.length, 0, JSON.stringify(rp2.problems).slice(0, 200));
+  const names = (rp2.pages[0].widgets || []).filter((w) => w.type === 'Layer').map((w) => w.name);
+  assert.ok(names.includes('卡片-同款套餐'), '第一张同标题卡片应叫「卡片-同款套餐」：' + names.join(' | '));
+  assert.ok(names.includes('卡片-同款套餐 (2)'), '第二张同标题卡片应去重为「卡片-同款套餐 (2)」：' + names.join(' | '));
+  const layers = rp2.pages[0].widgets.filter((w) => w.type === 'Layer');
+  const mem = (n) => (layers.find((w) => w.name === n)?.raw?.DiagramObjects || []).map((d) => d?.body?.['name-block']?.text).filter(Boolean);
+  assert.ok(mem('卡片-同款套餐').some((x) => /第一张同标题/.test(x)), '第一组应含第一张卡片的描述：' + mem('卡片-同款套餐').join(' | '));
+  assert.ok(!mem('卡片-同款套餐').some((x) => /第二张同标题/.test(x)), '第一组不得混入第二张卡片的描述');
+  assert.ok(mem('卡片-同款套餐 (2)').some((x) => /第二张同标题/.test(x)), '去重后的第二组应含第二张卡片的描述：' + mem('卡片-同款套餐 (2)').join(' | '));
+  assert.ok(!mem('卡片-同款套餐 (2)').some((x) => /第一张同标题/.test(x)), '第二组不得混入第一张卡片的描述');
 });
 
 test('A4a-2 改宽 / 改文案复核：重编译后成员归属与相对关系保持，边界如实记录', { timeout: 180000 }, () => {
