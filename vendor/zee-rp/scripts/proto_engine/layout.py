@@ -782,16 +782,27 @@ def _axvg_shadows(items):
     return out
 
 
-def _grad_vec(gradient):
+def _grad_vec(gradient, w=None, h=None):
     """CSS 渐变角度 → axvg 的归一化起止点。
     CSS 角度以「向上」为 0°、顺时针增长（0=向上, 90=向右, 180=向下）。
-    屏幕坐标 y 轴朝下，所以方向向量是 (sin a, -cos a)。"""
+    屏幕坐标 y 轴朝下，所以方向向量是 (sin a, -cos a)。
+    CSS 的渐变线长度 L = |w·sin a| + |h·cos a|（gradient line 经过中心、两端在 box 角上），
+    非正方形/非 90° 倍数时旧实现把端点固定在 ±0.5 归一化位置，会让颜色停靠点偏位；
+    给到尺寸后按 CSS 规范算真实端点（可超出 0..1，Axure 原生同样允许轴线越界）。"""
     try:
         a = float(gradient.get("angle", 180.0))
     except (TypeError, ValueError):
         a = 180.0
     rad = math.radians(a)
     dx, dy = math.sin(rad), -math.cos(rad)
+    try:
+        wf, hf = float(w or 0), float(h or 0)
+    except (TypeError, ValueError):
+        wf, hf = 0.0, 0.0
+    if wf > 0 and hf > 0:
+        length = abs(wf * dx) + abs(hf * dy)
+        return {"from": {"x": round(0.5 - dx * length / (2.0 * wf), 4), "y": round(0.5 - dy * length / (2.0 * hf), 4)},
+                "to": {"x": round(0.5 + dx * length / (2.0 * wf), 4), "y": round(0.5 + dy * length / (2.0 * hf), 4)}}
     return {"from": {"x": round(0.5 - dx * 0.5, 4), "y": round(0.5 - dy * 0.5, 4)},
             "to": {"x": round(0.5 + dx * 0.5, 4), "y": round(0.5 + dy * 0.5, 4)}}
 
@@ -836,11 +847,11 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
             strokes.append({"alignment": 0, "fill": {"type": 1, "enabled": True, "color": sc}})
             stroke_thick = float(stroke_width or 1)
             border = [1 if (bs_mask & 2) else 0, 1 if (bs_mask & 4) else 0, 1 if (bs_mask & 8) else 0, 1 if (bs_mask & 1) else 0]
-    has_visible_fill = bool(bg_fills and float(bg_fills[0].get("color", {}).get("a", 1.0)) > 0.0)
+    has_visible_fill = bool(bg_fills and float(bg_fills[0].get("color", {}).get("a", 1.0)) > 0.0) or bool(gradient)
     has_visible_stroke = bool(strokes and float(strokes[0].get("fill", {}).get("color", {}).get("a", 1.0)) > 0.0 and stroke_thick > 0)
     if not has_visible_fill and not has_visible_stroke:
         r = 0
-    has_box = bool(bg_fills or strokes)
+    has_box = bool(bg_fills or strokes or gradient)
     text_align_code = 1 if (has_box or v_align == "middle") else 0
     item = {
         "itemType": 1,
@@ -865,8 +876,9 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
         "borderSides": bs_mask if strokes else 0,
         "strokePattern": [],
         **({"gradient": gradient} if gradient else {}),
-        "backgroundFills": ([{"type": 2, "gradientType": 0, **_grad_vec(gradient),
-                              "stops": [{"color": c, "offset": o} for c, o in zip(gradient["colors"], gradient["offsets"])]}]
+        "backgroundFills": ([{"type": 2, "enabled": True, "gradientType": 0, **_grad_vec(gradient, w, h),
+                              "stops": [{"color": hex_to_rgb_float(c, alpha) if isinstance(c, str) else c, "offset": o}
+                                        for c, o in zip(gradient["colors"], gradient["offsets"])]}]
                              if gradient else bg_fills),
         "effects": _axvg_shadows(shadows),
         "textAlignment": text_align_code,
@@ -998,44 +1010,106 @@ def make_axvg_image_shape(item_id, name, x, y, w, h, image_key, rotation=0):
 
 
 
+def _split_css_top_commas(text):
+    """按顶层逗号切分 CSS 渐变参数（rgba()/calc() 内的逗号不切）。"""
+    out, depth, buf = [], 0, []
+    for ch in str(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            out.append("".join(buf)); buf = []
+        else:
+            buf.append(ch)
+    out.append("".join(buf))
+    return out
+
+
+_CSS_DIRECTION_ANGLES = {"to top": 0.0, "to top right": 45.0, "to right": 90.0, "to bottom right": 135.0,
+                         "to bottom": 180.0, "to bottom left": 225.0, "to left": 270.0, "to top left": 315.0}
+
+
 def _parse_gradient_spec(node, theme_dict):
-    """把 `gradient:"135deg,#A,#B"` 解析成结构化渐变；返回 None 表示不适用。"""
+    """把 `gradient:"135deg,#A 0%,#B 55%,#C 100%"` 解析成结构化渐变；返回 None 表示不适用。
+    兼容旧的无位置写法（等分停靠点）和 dict 形式（{angle, colors, offsets} / {angle, stops}）。"""
     raw = node.get("gradient")
     if not raw:
         return None
-    angle, parts = 180.0, []
+    angle, entries = 180.0, []
     if isinstance(raw, str):
         text = raw.strip()
         if "(" in text and text.endswith(")"):
             text = text[text.index("(") + 1:-1]
-        tokens = [t.strip() for t in text.split(",") if t.strip()]
+        tokens = [t.strip() for t in _split_css_top_commas(text) if t.strip()]
         if tokens and tokens[0].lower().endswith("deg"):
             try:
                 angle = float(tokens[0][:-3])
             except ValueError:
                 angle = 180.0
             tokens = tokens[1:]
-        parts = tokens
+        elif tokens and tokens[0].lower().startswith("to "):
+            angle = _CSS_DIRECTION_ANGLES.get(" ".join(tokens[0].lower().split()), 180.0)
+            tokens = tokens[1:]
+        for tok in tokens:
+            pos = None
+            m = re.search(r"\s+(-?\d+(?:\.\d+)?)%\s*$", tok)
+            if m:
+                pos = float(m.group(1)) / 100.0
+                tok = tok[:m.start()].strip()
+            entries.append((tok, pos))
     elif isinstance(raw, dict):
-        angle = float(raw.get("angle", 180))
+        try:
+            angle = float(raw.get("angle", 180))
+        except (TypeError, ValueError):
+            angle = 180.0
         if raw.get("colors"):
             # html-import.mjs 的 normGradient 输出的是 {colors:[...], offsets:[...]}
-            parts = list(raw.get("colors") or [])
-            offs = raw.get("offsets")
+            offs = raw.get("offsets") or []
+            entries = [(c, float(offs[i]) if i < len(offs) and offs[i] is not None else None)
+                       for i, c in enumerate(raw.get("colors") or [])]
         else:
-            parts = [p.get("color") if isinstance(p, dict) else p for p in (raw.get("stops") or [])]
-            offs = None
-    colors = [resolve_color(p, theme_dict) for p in parts if isinstance(p, str)]
-    colors = [c for c in colors if c]
+            for p in raw.get("stops") or []:
+                if isinstance(p, dict):
+                    entries.append((p.get("color"), p.get("offset")))
+                else:
+                    entries.append((p, None))
+    colors, positions = [], []
+    for val, pos in entries:
+        c = resolve_color(val, theme_dict) if isinstance(val, str) else None
+        if not c:
+            continue
+        colors.append(c)
+        try:
+            positions.append(None if pos is None else max(0.0, min(1.0, float(pos))))
+        except (TypeError, ValueError):
+            positions.append(None)
     if len(colors) < 2:
         return None
     n = len(colors)
-    offsets = [round(i / (n - 1), 4) for i in range(n)]
-    if isinstance(raw, dict) and raw.get("offsets") and len(raw.get("offsets")) == n:
-        try:
-            offsets = [round(float(v), 4) for v in raw.get("offsets")]
-        except (TypeError, ValueError):
-            pass
+    # CSS 规则：首停靠点缺省 0、末停靠点缺省 1、中间缺省按相邻已知位置线性补全；
+    # 出现位置回退时钳到前一个停靠点（与浏览器计算值一致）。
+    if positions[0] is None:
+        positions[0] = 0.0
+    if positions[-1] is None:
+        positions[-1] = 1.0
+    i = 0
+    while i < n:
+        if positions[i] is None:
+            j = i
+            while j < n and positions[j] is None:
+                j += 1
+            start, end = positions[i - 1], positions[j]
+            steps = j - i + 1
+            for k in range(i, j):
+                positions[k] = start + (end - start) * (k - i + 1) / steps
+            i = j
+        else:
+            i += 1
+    for i in range(1, n):
+        if positions[i] < positions[i - 1]:
+            positions[i] = positions[i - 1]
+    offsets = [round(v, 4) for v in positions]
     return {"type": "linear", "angle": angle, "colors": colors, "offsets": offsets}
 
 def _has_optical_fx(node):
@@ -1692,8 +1766,11 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             alpha_v = float(node.get("opacity", 1.0))
             sw_v = float(node.get("strokeWidth", 1))
             bs_v = _node_border_sides(node)
-            has_opt = _has_optical_fx(node)
-            if not has_native_style and (has_opt or ((fill_h or stroke_h) and aln in ("left", "right") and nw >= 36)) and txt is not None and str(txt) != "":
+            # label 也支持原生渐变（品牌 logo / 头像 / 带渐变底的文字块）：
+            # 走原生填充时不再整块栅格化，文字与渐变都留在 Axure 里可编辑。
+            _lbl_grad = _parse_gradient_spec(node, theme_dict) if node.get("gradient") and os.environ.get("AXURE_VECTOR_GRADIENT", "1") != "0" else None
+            has_opt = _has_optical_fx(node) and not _lbl_grad
+            if not has_native_style and not _lbl_grad and (has_opt or ((fill_h or stroke_h) and aln in ("left", "right") and nw >= 36)) and txt is not None and str(txt) != "":
                 tw, _ = measure_text(txt, fsz, fwt, font_family=node_family, letter_spacing=node_lsp)
                 pad_x = 0 if aln == "center" else min(int(node.get("textPaddingX", 10)), max(0, (nw - max(1, tw - 8)) // 2))
                 if has_opt or pad_x >= 4:
@@ -1861,9 +1938,10 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             if cur_modal:
                 modal_targets.append(name)
             flat_spec_children.append({
-                "kind": "rect" if (fill_h or stroke_h) else "text",
+                "kind": "rect" if (fill_h or stroke_h or _lbl_grad) else "text",
                 "name": name, "x": nx, "y": ny, "w": nw, "h": nh,
                 "fill": fill_h, "stroke": stroke_h, "radius": rad,
+                **({"gradient": _lbl_grad} if _lbl_grad else {}),
                 "text": txt, "size": fsz, "weight": fwt, "color": txt_h, "align": aln, "inModal": cur_modal,
                 **({"letterSpacing": node["letterSpacing"]} if node.get("letterSpacing") else {}),
                 **({"lineHeight": node["lineHeight"]} if node.get("lineHeight") else {}),
@@ -1877,6 +1955,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             return make_axvg_vector_shape(
                 next_id(), name, nx, ny, nw, nh,
                 fill_hex=fill_h, stroke_hex=stroke_h, radius=rad,
+                gradient=_lbl_grad,
                 text=txt, font_size=fsz, font_weight=fwt, text_color_hex=txt_h, align=aln, font_family=node.get("fontFamily", "Inter"),
                 alpha=alpha_v, stroke_width=sw_v, border_sides=bs_v, spans=resolved_spans,
                 italic=node.get("italic", False), underline=node.get("underline", False),
@@ -1895,7 +1974,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
         rad = node.get("radius", 0)
         bg_name = node.get("bgName", f"bg-{name}")
         child_items = []
-        _grad = _parse_gradient_spec(node, theme_dict) if os.environ.get("AXURE_VECTOR_GRADIENT") == "1" else None
+        _grad = _parse_gradient_spec(node, theme_dict) if os.environ.get("AXURE_VECTOR_GRADIENT", "1") != "0" else None
         if _grad:
             if cur_modal:
                 modal_targets.append(bg_name)
