@@ -840,6 +840,9 @@ function bindFileDom() {
   const dz = E('m0Dz');
   dz.addEventListener('click', () => pickHtmlFile());
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickHtmlFile(); } });
+  // 取消文件夹选择不会触发 change：窗口重新获得焦点时把 m0 文件夹入口残留的标记清掉。
+  // 原生壳已按 WKOpenPanelParameters.allowsDirectories 判面板类型，这里只是双保险；其它入口的 kind 不动。
+  window.addEventListener('focus', () => { try { if (window.__pickKind === 'html-dir') window.__pickKind = ''; } catch (e) {} });
   E('m0FileIn').addEventListener('change', () => { const f = E('m0FileIn').files && E('m0FileIn').files[0]; E('m0FileIn').value = ''; if (f) pickFile(f); });
   const fb = E('m0FolderBtn'); if (fb) fb.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pickFolder(); });
   const fin = E('m0FolderIn');
