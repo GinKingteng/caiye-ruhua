@@ -1886,12 +1886,12 @@ async function extractInBrowserDom() {
         }
       }
 
-      // (c3) 表单校验语义：采集 form / 控件约束（required / pattern / type / min / max /
-      // minlength / maxlength）+ 错误提示 / 成功提示 / 提交按钮，供 Node 侧生成 Axure 原生
-      // 校验交互（提交按钮 OnClick 多 Case：when 条件 → show 错误提示 + focus；else → hide
-      // 错误 + show 成功提示）。错误/成功提示初始 display:none，这里先 ixShow 让 walk 采到，
-      // 之后由 applyImportedInteractions 按 kind='form' 打回 hidden 并写 on.click cases。
-      try {
+      // (c3) 表单校验语义（M4b，仅 11 + nativeWidgets.forms）：采集 form / 控件约束（required /
+      // pattern / type / min / max / minlength / maxlength）+ 错误提示 / 成功提示 / 提交按钮，
+      // 供 Node 侧生成 Axure 原生校验交互（提交按钮 OnClick 多 Case：when 条件 → show 错误提示 +
+      // focus；else → hide 错误 + show 成功提示）。错误/成功提示初始 display:none，这里先 ixShow
+      // 让 walk 采到，之后由 applyImportedInteractions 按 kind='form' 打回 hidden 并写 on.click cases。
+      if (typeof window !== 'undefined' && window.__ZI_FORMS__) try {
         const zfEsc = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/[^A-Za-z0-9_-]/g, '\\$&');
         const zfText = el => String((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
         const zfLabel = (form, el) => {
@@ -1967,10 +1967,10 @@ async function extractInBrowserDom() {
         ixSkipped.push({ kind: 'form', reason: `表单校验识别失败: ${String((e && e.message) || e)}` });
       }
 
-      // (c3b) 弹窗关闭复位与弹窗内遮罩：给 modal / modal-close 交互补上控件初始态与遮罩关闭动作。
-      // 复位动作在 Node 侧按控件类型生成（set-text / set-check / set-option）；文本框/勾选/下拉
-      // 才有原生复位动作，多行文本（TextArea）ix-actions 的 set-text 不支持 → 如实 warning。
-      try {
+      // (c3b) 弹窗关闭复位与弹窗内遮罩（M4b，仅 11 + nativeWidgets.forms）：给 modal / modal-close
+      // 交互补上控件初始态与遮罩关闭动作。复位动作在 Node 侧按控件类型生成（set-text / set-check /
+      // set-option）；文本框/勾选/下拉才有原生复位动作，多行文本（TextArea）ix-actions 的 set-text 不支持 → 如实 warning。
+      if (typeof window !== 'undefined' && window.__ZI_FORMS__) try {
         const zfIsMask = el => {
           if (!el || el.nodeType !== 1) return false;
           if (el.hasAttribute && (el.hasAttribute('data-modal-mask') || el.hasAttribute('data-modal-close'))) return true;
@@ -4443,6 +4443,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   };
   // ── 表单校验交互处理（kind='form'）──────────────────────────────────────────
   const modalResetPlans = []; // [{ panelId, resets }] 供页面级 Esc 关闭使用
+  const seenModalClose = new Set(); // 多入口/多模态检测会对同一关闭按钮重复登记，按 触发+目标 去重
   // panels 开关（仅 Axure 11 产物，由调用方决定）：把「一组标签页的互斥 show/hide」折叠成
   // 一个动态面板 + 每标签页一个状态，交互改写成 set-panel-state。
   // 只在这组目标都能定位、同父容器、互不重叠时启用；任何一条不满足就整组回退原方案。
@@ -4759,13 +4760,17 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       } else for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'show', target: t.id, duration: 0 });
     } else if (ix.kind === 'modal-close') {
       const ev = ix.event || 'click';
+      const closeKey = `${trigger.id}|${targets.map(t => (t ? t.id : '?')).join(',')}`;
+      if (seenModalClose.has(closeKey)) continue;
+      seenModalClose.add(closeKey);
       const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
         ? foldedNodePanel.get(targets[0].id).panelId : null;
       if (foldPanel) {
-        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
-        // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）
+        // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）。
+        // 复位动作必须排在 hide 之前：Axure 运行时 SetCheckState/SetSelectedOption 对已隐藏的控件不生效。
         const resets = resetActionsFor(ix.resets);
         for (const a of resets) (ix.dedupe ? pushModal : push)(trigger, ev, a);
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
         if (resets.length) modalResetPlans.push({ panelId: foldPanel, resets: ix.resets });
       } else {
         for (const t of subtreeOf(targets)) (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: t.id });
@@ -4885,14 +4890,12 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   }
   // ── M4b：页面级 Esc 关闭（页面 OnKeyUp）────────────────────────────────────
   // Axure 11 预览运行时把 window 的 keyup 派发成页面级 onKeyUp（events.js initKeyEvents($(window))），
-  // 所以关闭动作挂在页面事件上；但精确的“仅 Escape”需要按键条件（GetKeyPressed / KeyPressLiteral），
-  // rp_language 现无该谓词表达（native-condition.mjs 只支持值/文本/长度/勾选），无法从 .rp1 写入；
-  // 这里如实降级为任意键抬起触发并写 warning（不省略、不假装精确）。
+  // 所以关闭动作挂在页面事件上；精确的“仅 Escape”由 keyPressed('Escape') 条件表达：
+  // native-condition 把它转成原生条件 GetKeyPressed() == KeyPressLiteral，ix-actions 写 KeyPressLiteral 对象。
   if (modalResetPlans.length) {
     const panels = new Map();
     for (const p of modalResetPlans) if (!panels.has(p.panelId)) panels.set(p.panelId, p.resets);
     const actions = [];
-    for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId, duration: 0 });
     const pathInPanel = (panelId, n) => {
       const panel = (state.rootNode?.children || []).find(c => c.type === 'dynamic-panel' && c.id === panelId);
       if (!panel) return null;
@@ -4915,13 +4918,16 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       // 页面作用域引用面板状态内的控件必须用完整相对路径（panelId/s1/<控件id>）
       actions.push(...resetActionsFor(resets, n => pathInPanel(panelId, n) || `${panelId}/s1/${n.id}`));
     }
+    // 复位排在隐藏之前（隐藏后 SetCheckState/SetSelectedOption 不再生效）
+    for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId, duration: 0 });
     state.pageOn = state.pageOn || {};
-    const escCase = { label: '按 Esc 关闭弹窗并复位控件（降级：任意键抬起触发）', actions };
+    // 条件：keyPressed('Escape')（rp_language）→ native-condition 转成原生可编辑条件
+    // GetKeyPressed() == KeyPressLiteral（keys=AxKeys.Escape=13）；ix-actions 写 KeyPressLiteral。
+    const escCase = { label: '按 Esc 关闭弹窗并复位控件', when: { fn: 'keyPressed', args: ['Escape'] }, actions };
     const existing = state.pageOn.keyup;
     if (existing && Array.isArray(existing.cases)) existing.cases.push(escCase);
     else state.pageOn.keyup = { cases: [escCase] };
-    report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], degraded: true });
-    reportWarnings.push('Esc 关闭已生成，但当前 vendor 的 Axure 原生条件不支持按键谓词（native-condition.mjs 只覆盖值/文本/长度/勾选，rp_language 无 GetKeyPressed/KeyPressLiteral 表达），已降级为页面 OnKeyUp：任意键抬起都会关闭弹窗（比源页宽泛）。需要严格只响应 Esc 请在 Axure 里给该用例手动补按键条件。');
+    report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
   }
   report.warnings = reportWarnings;
   return report;
@@ -5233,6 +5239,8 @@ export async function importHtmlToRp1Spec(input, {
     // modals 开关（默认开，仅 11）：采集端在 aria 弹窗之外补「隐藏容器识别 / 遮罩点击 / data-dismiss 关闭」。
     // 关着时不设这个页面变量，采集结果与改动前逐字段一致。
     if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
+    // 表单校验 / 弹窗复位（M4b，仅 11 且开关打开）：关着时采集结果与改动前逐字段一致（9 产物不变）
+    if (nativeWidgets?.forms) await page.evaluate('window.__ZI_FORMS__ = true').catch(() => {});
     let extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');

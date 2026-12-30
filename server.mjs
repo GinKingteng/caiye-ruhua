@@ -272,7 +272,7 @@ const DEFAULT_CONFIG = {
   rpVersion: 11,
   // Axure 11 原生高级元件开关（tables/panels/repeaters 默认开启；关掉时产物与旧版一致）。
   // 只对 11 生效；9 格式没有这些元件，转换时自动走原来的组/显示隐藏方案。
-  nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, iconVector: false },
+  nativeWidgets: { tables: true, panels: true, repeaters: true, modals: true, forms: true, iconVector: false },
   // 界面语言：auto = 跟随系统（系统英文默认英文，否则中文）；zh-CN / en-US 由用户在设置里指定
   language: 'auto',
   // 匿名使用统计开关（默认开；关闭后清空本地队列并停止采集/上报）
@@ -5134,6 +5134,8 @@ const server = http.createServer(async (req, res) => {
           panels: body.nativeWidgets.panels === undefined ? !!(cur.panels) : !!body.nativeWidgets.panels,
           repeaters: body.nativeWidgets.repeaters === undefined ? !!(cur.repeaters) : !!body.nativeWidgets.repeaters,
           modals: body.nativeWidgets.modals === undefined ? !!(cur.modals) : !!body.nativeWidgets.modals,
+          // M4b：表单校验/弹窗复位开关（默认 on）；保存其它开关时不能把它丢掉
+          forms: body.nativeWidgets.forms === undefined ? !!(cur.forms ?? true) : !!body.nativeWidgets.forms,
         };
       }
       const c = saveConfig({ ...cfg, ...merge });
@@ -5336,7 +5338,7 @@ const server = http.createServer(async (req, res) => {
         // nativeWidgets.modals：弹窗交互增强（隐藏容器识别 / 遮罩点击 / data-dismiss 关闭）。
         // 默认 on（仅 11），9 产物永远走旧方案，行为不变。
         const nativeWidgetsOpt = _targetRpVersion === 11
-          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals }
+          ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals, forms: !!_nw.forms }
           : null;
         const baseOpts = {
           viewport: { width: mobileVp.width, height: mobileVp.height, dpr: mobileVp.dpr },

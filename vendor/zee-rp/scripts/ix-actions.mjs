@@ -453,6 +453,18 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
       if (op === undefined) throw new Error(`Unknown condition operator "${expression.op}". Known: ${Object.keys(OPS).join(', ')}`);
       return op;
     };
+    // 按键名 → Axure.Constants.AxKeys 枚举值（从 Client.Mac.dll 元数据读取确认：
+    // Escape=13、Tab=3、Enter=6、Space=18、A=44…Z=69、D0=34…F1=90…；修饰位 Shift=65536/Control=131072/Alt=262144）。
+    // KeyPressLiteral.character 对非字符键为 0；keys 存 AxKeys 值（官方导出把它映射成 data.js 的 keyCode）。
+    const AX_KEYS = {
+      BACKSPACE: 2, BACK: 2, TAB: 3, ENTER: 6, RETURN: 6, ESCAPE: 13, ESC: 13, SPACE: 18,
+      PAGEUP: 19, PAGEDOWN: 20, END: 21, HOME: 22, ARROWLEFT: 23, LEFT: 23, ARROWUP: 24, UP: 24,
+      ARROWRIGHT: 25, RIGHT: 25, ARROWDOWN: 26, DOWN: 26, INSERT: 31, DELETE: 32,
+      ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`D${i}`, 34 + i])),
+      ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [String(i), 34 + i])),
+      ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => [String.fromCharCode(65 + i), 44 + i])),
+      ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, 90 + i])),
+    };
     const side = e => {
       if (e === undefined || e === null) throw new Error('condition side 不能为空');
       if (typeof e === 'string' || typeof e === 'number' || typeof e === 'boolean') return ref(literal(e).id);
@@ -475,6 +487,20 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
           throw new Error('nested condition expressions require both left and right sides');
         return ref(obj(newGuid(), 'Axure:Expr:BinaryExpr', {
           'left-expr': side(e.left), 'right-expr': side(e.right), operation: int(operation(e))
+        }).id);
+      }
+      if (e.keyPress !== undefined) {
+        // 按键字面量：Axure:Expr:KeyPressLiteral { character: 字符码, keys: 修饰位(0=无) }。
+        // 该结构经官方 HTML 导出实测（导出 data.js 里成了 keyPressLiteral.keyCode/ctrl/alt/shift）。
+        // 修饰位（ctrl/alt/shift）映射未经官方导出实测，暂不支持，传了明确报错而不是猜。
+        const ks = typeof e.keyPress === 'string' ? { key: e.keyPress } : e.keyPress;
+        if (ks.ctrl || ks.alt || ks.shift)
+          throw new Error('keyPress condition currently supports plain keys only (ctrl/alt/shift 映射未实测)');
+        const code = AX_KEYS[String(ks.key ?? '').toUpperCase()];
+        if (code === undefined) throw new Error(`Unknown key "${ks.key}" for keyPress condition`);
+        return ref(obj(newGuid(), 'Axure:Expr:KeyPressLiteral', {
+          character: int(0), keys: int(code),
+          'repeater-scope': ref(nullId), TargetRepeaterScope: ref(nullId),
         }).id);
       }
       if (e.globalVariable !== undefined) {

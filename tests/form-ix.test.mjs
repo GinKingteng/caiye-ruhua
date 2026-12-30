@@ -276,15 +276,12 @@ test('A4b-2 modal-overlay：多入口指向同一面板、遮罩 click hide、Es
   const pageIx = (rpJson.pages || []).flatMap(p => p.interactions || []);
   const escIx = pageIx.find(ix => /OnKey(Up|Down)/.test(ix.event) && (ix.cases || []).some(c => (c.actions || []).some(a => a.type === 'hide' && showText(a).includes(panelName))));
   assert.ok(escIx, '页面级 OnKeyUp/OnKeyDown 应有 hide 弹窗面板动作');
-  // Esc 条件：原生 KeyPressLiteral / GetKeyPressed（vendor 支持时）；不支持时必须有 warning 说明降级
+  // Esc 条件：必须是原生按键谓词（GetKeyPressed() == KeyPressLiteral），不是任意键触发
   const conds = decodeCaseConditions(modal.rpPath);
-  const hasKeyCond = conds.some(c => c.fns.includes('GetKeyPressed') || c.classes.includes('KeyPressLiteral'));
-  const warnText = (modal.data.warnings || []).join('\n') + '\n' + JSON.stringify(modal.data.interactionSummary || {});
-  assert.ok(hasKeyCond || /Esc|按键|键盘/i.test(warnText), 'Esc 若没有被原生按键条件精确限定，必须在 warnings 中写明降级');
-  if (!hasKeyCond) {
-    const escWarn = (modal.data.warnings || []).find(w => /Esc|OnKeyUp|按键/.test(String(w)));
-    assert.ok(escWarn, 'warnings（供用户/验收可见）必须包含 Esc 降级说明：' + warnText.slice(0, 300));
-  }
+  const keyConds = conds.filter(c => c.fns.includes('GetKeyPressed'));
+  assert.ok(keyConds.length >= 1, 'Esc 条件应使用原生 GetKeyPressed 谓词（带 when 条件，而非无条件触发）');
+  assert.ok(keyConds.some(c => c.classes.includes('KeyPressLiteral')), 'Esc 条件应引用原生 KeyPressLiteral（键值字面量）');
+  assert.equal(escIx.cases[0].hasCondition, true, '页面级 OnKeyUp 的关闭 case 应带 when 条件');
 
   // 关闭复位：set-text 复位输入框初始值、set-check 复位复选框、set-selected 复位下拉框
   const acts = decodeActionTargets(modal.rpPath);
