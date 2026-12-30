@@ -152,19 +152,24 @@ async function probeDynamicOverlays() {
       return hasControl || txt.length > 80;
     });
   };
-  const CLOSE_WORDS = /^(关闭|关闭弹窗|关闭窗口|取消|返回|完成|确定|×|✕|✖|╳|x|close|cancel|done|ok)$/i;
+  // 关闭语义词：除了「关闭/取消/×」，真实页面常用「我知道了 / 好的 / 明白」这类确认文案（u1 规则弹窗）。
+  const CLOSE_WORDS = /^(关闭|关闭弹窗|关闭窗口|取消|返回|完成|确定|确认|我知道了|知道了|好的|明白|了解|×|✕|✖|╳|x|close|cancel|done|ok|got it|confirm)$/i;
+  const CLOSE_HINT = /^(关闭|取消|返回|完成|确定|确认|我知道了|知道了|好的|明白|了解|close|cancel|done|ok|got it|confirm)/i;
   const findCloser = (el) => {
-    const list = Array.from(el.querySelectorAll('button,[role="button"],a,[data-close],[data-dismiss],[aria-label]')).filter(c => c !== el && vis(c));
+    const list = Array.from(el.querySelectorAll('button,[role="button"],a,[data-close],[data-dismiss],[aria-label],[class*="close"],[class*="cancel"]')).filter(c => c !== el && vis(c));
     let best = null, bestScore = 0;
     for (const c of list) {
       const text = String(c.textContent || '').trim().replace(/\s+/g, ' ');
       const aria = String(c.getAttribute('aria-label') || c.getAttribute('title') || '');
       const cls = clsOf(c);
+      const attrs = Array.from(c.attributes || []).map(a => a.name).join(' ');
       let sc = 0;
       if (CLOSE_WORDS.test(text)) sc += 2;
+      else if (text.length <= 14 && CLOSE_HINT.test(text)) sc += 1;
       if (/close|dismiss/i.test(cls)) sc += 2;
       if (/关闭|close|dismiss/i.test(aria)) sc += 1;
-      if (c.hasAttribute('data-close') || c.hasAttribute('data-dismiss')) sc += 2;
+      // data-close-rule / data-dismiss-xxx 这类自定义关闭属性（u1 规则弹窗）也算
+      if (c.hasAttribute('data-close') || c.hasAttribute('data-dismiss') || /data-(close|dismiss)/i.test(attrs)) sc += 2;
       if (sc > bestScore) { bestScore = sc; best = c; }
     }
     return best;
@@ -207,8 +212,28 @@ async function probeDynamicOverlays() {
     // 探针会真的点按钮、派发右键：如果页面因此切了视图、换了内容（导航跳转、筛选、提交…），
     // 立刻记 dirty 并放弃二次采集与这次探测记录（调用方只在 prepared 时采用），避免把别的页面/状态
     // 当成当前页采回来（多视图站点尤其重要）。只比较可见文本 + URL，正常「打开弹窗 → 关闭」会回到同一签名。
+    // 可见文本签名：必须跳过 opacity:0 / display:none / visibility:hidden 的子树。
+    // 否则 JS 打开的 opacity:0 浮层（u4 订单详情）在打开时被按行填充文本、关闭后仍留在 DOM 里，
+    // innerText 仍会返回这些文本 → 打开→填充→关闭被误判成「切页」（drifted），整次探针记录被丢弃。
     const tokOf = () => {
-      try { return String(document.body.innerText || '').split(/\s+/).map(s => s.trim()).filter(Boolean); } catch (e) { return []; }
+      try {
+        const toks = [];
+        const walk = (n) => {
+          if (!n) return;
+          if (n.nodeType === 3) {
+            const t = String(n.nodeValue || '').trim();
+            if (t) for (const w of t.split(/\s+/)) if (w) toks.push(w);
+            return;
+          }
+          if (n.nodeType !== 1) return;
+          if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.tagName)) return;
+          let cs; try { cs = getComputedStyle(n); } catch (e) { return; }
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05)) return;
+          for (const c of n.childNodes) walk(c);
+        };
+        walk(document.body);
+        return toks;
+      } catch (e) { return []; }
     };
     const onlyIn = (a, b) => {
       const m = new Map();
@@ -218,7 +243,9 @@ async function probeDynamicOverlays() {
       return n;
     };
     const initialHref = String(location.href);
-    const initialTok = tokOf();
+    // let：确认类关闭（u10「确认退出」）会改页面文案（昵称→未登录），基线与 URL 不变的文本变化
+    // 按「副作用」刷新基线，而不是把整次探针当切页丢掉。
+    let initialTok = tokOf();
     const drifted = (tag) => {
       const now = tokOf();
       const added = onlyIn(now, initialTok);
@@ -258,6 +285,11 @@ async function probeDynamicOverlays() {
     // ── 1. 可见的「打开型」按钮 ──
     const OPEN_RE = /弹窗|弹框|对话框|modal|dialog|popup/i;
     const OPEN_WEAK = /打开|详情|查看|设置|编辑|新增|新建|添加|预览|放大|全屏|open|view|detail|settings|edit|add|new|preview/i;
+    // 触发器语义不只写在按钮文字里：真实页面常见 data-open-rule 这类自定义属性（u1 四个入口）、
+    // id=openLogout（u10 退出登录）、article[onclick="openDetail('t1')"]（u5 卡片整块可点）。
+    // 命中这些信号也必须作为候选，否则探针一个按钮都不会点。
+    const TRIGGER_KEY = /open|show|toggle|expand|reveal|modal|dialog|popup|detail|dismiss|rule/i;
+    const ONCLICK_VERB = /open|show|toggle|detail|modal|dialog|popup|display|hidden|classList|style\s*\./i;
     const cands = [];
     const seen = new Set();
     const clickables = Array.from(document.querySelectorAll('button,[role="button"],[onclick],input[type="button"],input[type="submit"],a.btn,.btn,.button'));
@@ -265,17 +297,32 @@ async function probeDynamicOverlays() {
       if (!el || seen.has(el) || !vis(el)) continue;
       seen.add(el);
       if (el.closest('[class*="toast"],[class*="tooltip"]')) continue;
-      const label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
-      if (!label || label.length > 48) continue;
+      // 单元格整行 tr[onclick] 不给行本身记交互：原生表格/中继器会把行物化成「表格行 N」模板，
+      // 行级 show 绑定时找不到该元件（Expected exactly one widget 表格行 2, found 0，u5 列表页直接 500）。
+      // 行内按钮（td button，如 u4 的「查看」）仍保留为候选。
+      if (el.tagName === 'TR') continue;
+      let label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+      // 整块可点的卡片/表格行（u5 article[onclick]）文本远超 48 字：截断而不是丢弃
+      if (label.length > 48) label = label.slice(0, 48);
       let score = 0;
-      if (OPEN_RE.test(label)) score += 3;
-      if (OPEN_WEAK.test(label)) score += 1;
+      if (label) {
+        if (OPEN_RE.test(label)) score += 3;
+        if (OPEN_WEAK.test(label)) score += 1;
+      }
       // AI 生成的弹窗按钮文案常常是业务动作（如「执行调整」「提交订单」），不会含 open/打开。
       // 只要按钮显式声明了弹窗语义，就必须作为探针候选，否则这类弹窗只能退回多控件平铺显隐。
       if (el.matches('[aria-haspopup="dialog"], [data-modal-open], [data-toggle="modal"], [data-bs-toggle="modal"], [data-modal-target]')) score += 4;
+      // aria-expanded / aria-controls（u7 查看详情手风琴）
+      if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-controls')) score += 2;
+      // id / class / data-* 属性名里的触发语义（data-open-rule、openLogout…）
+      const attrNames = Array.from(el.attributes || []).map(a => a.name).join(' ');
+      const sig = `${el.id || ''} ${clsOf(el)} ${attrNames}`;
+      if (TRIGGER_KEY.test(sig)) score += 2;
       // 内联 onclick 直接显示隐藏容器（文字没线索，如「内联 onclick」）：看它引用的元素开局时是否不可见
       const oc = String((el.getAttribute && el.getAttribute('onclick')) || '');
-      if (!score && oc) {
+      if (oc) {
+        // 函数名/语句里有显示隐藏动作（openDetail('t1') / style.display / classList.add）
+        if (ONCLICK_VERB.test(oc)) score += 2;
         const refs = oc.match(/getElementById\(['"][^'"]+['"]\)|querySelector\(['"]#[^'"\s]+['"]\)/g) || [];
         for (const frag of refs) {
           const idm = frag.match(/\(['"]#?([^'"\s]+)['"]\)/);
@@ -284,24 +331,153 @@ async function probeDynamicOverlays() {
         }
       }
       if (score <= 0) continue;
-      cands.push({ el, score, label });
+      cands.push({ el, score, label: label || sig.trim().slice(0, 24) });
     }
     cands.sort((a, b) => b.score - a.score);
 
+    // 一次点击后「打开」的浮层：返回可见的浮层根（含控件或长文本）与独立遮罩（mask/backdrop/overlay 大底面、无控件）。
+    // 只看「点击后从不可见变可见」的元素（before=visSet），所以 [hidden] / display:none / opacity:0 / .hidden 都能命中。
+    const isRootMaskLike = (e) => /(mask|backdrop|scrim|overlay|遮罩)/i.test(`${e.id || ''} ${clsOf(e)}`)
+      && (() => { const r = e.getBoundingClientRect(); return r.width * r.height > window.innerWidth * window.innerHeight * 0.2; })();
+    const overlayOn = (before) => {
+      const appeared = [];
+      for (const e of elems()) { if (!before.has(e) && vis(e)) appeared.push(e); }
+      const aset = new Set(appeared);
+      const tops = appeared.filter(e => {
+        let p = e.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) { if (aset.has(p)) return false; p = p.parentElement; }
+        return true;
+      });
+      const roots = [], masks = [];
+      for (const e of tops) {
+        const r = e.getBoundingClientRect();
+        if (r.width * r.height < 6000) continue;
+        const cls = clsOf(e);
+        if (/toast|tooltip|popover|notification/i.test(cls)) continue;
+        const hasControl = !!e.querySelector('button,input,select,textarea,a[href],canvas,table,[role="button"]');
+        const txt = (e.innerText || e.textContent || '').trim();
+        // 独立遮罩（u4 #mask 这类只有背景色、没有控件与文本的全屏兄弟）
+        if (isRootMaskLike(e) && !hasControl && txt.length < 40) { masks.push(e); continue; }
+        if (!hasControl && txt.length <= 80) continue;
+        roots.push(e);
+      }
+      return { roots, masks };
+    };
+    // 关闭入口：按「文字 / aria-label / data-close* / close 类」评分（u1 的 ×、我知道了、data-close-rule；u10 确认退出/取消）
+    const findClosers = (el, seenCl) => {
+      const out2 = [];
+      let list = [];
+      try { list = Array.from(el.querySelectorAll('button,[role="button"],a,[aria-label],[class*="close"],[class*="cancel"]')); } catch (e) { list = []; }
+      for (const c of list) {
+        if (c === el || !vis(c) || seenCl.has(c)) continue;
+        seenCl.add(c);
+        // 遮罩（点空白处关闭）不是「关闭按钮」：它由 findMasks 单独实测，避免把无 JS 监听的
+        // 遮罩当成关闭控件点击后还开着 → 被误判成「切页」把整次探针丢掉（modal-overlay 夹具）。
+        if (isRootMaskLike(c)) continue;
+        const text = String(c.textContent || '').trim().replace(/\s+/g, ' ');
+        const aria = String(c.getAttribute('aria-label') || c.getAttribute('title') || '');
+        const cls = clsOf(c);
+        const attrs = Array.from(c.attributes || []).map(a => a.name).join(' ');
+        let sc = 0;
+        if (text && text.length <= 14 && CLOSE_WORDS.test(text)) sc += 2;
+        else if (text && text.length <= 14 && CLOSE_HINT.test(text)) sc += 1;
+        if (aria && /关闭|取消|close|cancel|dismiss/i.test(aria)) sc += 2;
+        if (/data-(close|dismiss)/i.test(attrs)) sc += 2;
+        if (/(^|[\s_-])(close|dismiss|cancel|icon-close|modal-close|btn-close)([\s_-]|$)/i.test(cls)) sc += 1;
+        if (sc > 0) out2.push({ el: c, sc });
+      }
+      out2.sort((a, b) => b.sc - a.sc);
+      return out2.slice(0, 5).map(x => x.el);
+    };
+    // 遮罩候选：独立遮罩（loose masks）+ 浮层根自身像遮罩（.mask/.overlay 根，u5/u10）+ 根内部的遮罩子元素（u1 .modal-mask）
+    const findMasks = (roots, looseMasks) => {
+      const out2 = [];
+      const add = m => { if (m && !out2.includes(m) && vis(m) && out2.length < 8) out2.push(m); };
+      for (const m of looseMasks) add(m);
+      for (const r of roots) {
+        if (isRootMaskLike(r)) add(r);
+        let all = [];
+        try { all = Array.from(r.querySelectorAll('*')); } catch (e) { all = []; }
+        for (const m of all) {
+          if (m === r || !vis(m)) continue;
+          const nm = `${m.id || ''} ${clsOf(m)}`;
+          let attrs = '';
+          try { attrs = Array.from(m.attributes || []).map(a => a.name).join(' '); } catch (e) {}
+          if (!/(mask|backdrop|scrim|overlay|遮罩)/i.test(nm) && !/data-(close|dismiss)/i.test(attrs)) continue;
+          const rr = m.getBoundingClientRect();
+          if (rr.width * rr.height > window.innerWidth * window.innerHeight * 0.2 && !m.querySelector('button,input,select,textarea,[role="button"]')) add(m);
+        }
+      }
+      return out2;
+    };
+    const closeCache = new Map();
+
     // ── 2. 每个候选：点击 → 等渲染 → diff 新容器 → 记录 → 关闭还原 ──
-    for (const cand of cands.slice(0, 6)) {
+    for (const cand of cands.slice(0, 24)) {
+      if (out.dirty) break;
       const el = cand.el;
       if (!vis(el)) continue;
       const tid = ensureId(el);
       const before = visSet();
+      const beforeTok0 = tokOf();
       try { el.click(); } catch (e) { continue; }
       // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
       await tick(520);
-      const opened = appearedTop(before);
-      if (!opened.length) { out.notes.push('click-no-overlay:' + tid); if (drifted(tid + ' ' + (cand.label || ''))) break; continue; }
+      const ov = overlayOn(before);
+      const opened = ov.roots;
+      if (!opened.length) {
+        // 没有出现「浮层样」容器：可能是手风琴/折叠（accordion-toggle 门禁：.acc-head 展开小文本块、#fold-toggle 收起可见块）。
+        // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
+        // 否则才按 drifted 判切页（原行为）。不这样做的话，候选阶段点一下折叠按钮就会把页面判成切页、丢掉整次探针。
+        const afterVis = visSet();
+        try { el.click(); } catch (e) {}
+        await tick(420);
+        if (tokOf().join('\u0001') === beforeTok0.join('\u0001')) {
+          const changed = [];
+          for (const e of before) if (!afterVis.has(e)) changed.push(e);
+          for (const e of afterVis) if (!before.has(e)) changed.push(e);
+          const cset = new Set(changed);
+          const tops = changed.filter(e => {
+            if (!e || e.nodeType !== 1) return false;
+            let p = e.parentElement;
+            while (p && p !== document.body && p !== document.documentElement) { if (cset.has(p)) return false; p = p.parentElement; }
+            const txt = String(e.textContent || '').trim();
+            return txt.length >= 8 || !!e.querySelector('button,input,select,textarea,table,canvas');
+          }).slice(0, 4);
+          if (tops.length) {
+            const tIds = tops.map(ensureId);
+            const key = tid + '|' + tIds.join(',');
+            if (!out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key)) {
+              out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+            }
+            out.notes.push('toggle-small:' + tid);
+            continue;
+          }
+        }
+        out.notes.push('click-no-overlay:' + tid);
+        if (drifted(tid + ' ' + (cand.label || ''))) break;
+        continue;
+      }
+      const hiddenRoots = () => opened.every(r => !vis(r));
+      // 再点一次同一触发器：若浮层全部收回去 → 这是 toggle 型（u7 查看详情/收起详情），
+      // 不是「找内部关闭控件」型；否则原代码会去浮层内部找 closer（找不到「立即申请」以外的按钮）→ dirty 丢掉整次探针。
+      try { el.click(); } catch (e) {}
+      await tick(440);
+      if (hiddenRoots()) {
+        const tIds = opened.map(ensureId);
+        const key = tid + '|' + tIds.join(',');
+        const dup = out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key);
+        if (!dup) {
+          out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+        }
+        out.notes.push('toggle:' + tid);
+        continue;
+      }
       const ids = opened.map(ensureId);
-      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds: ids, hideTargetIds: [], initiallyHidden: true, label: cand.label });
-      out.containers.push(...ids);
+      const looseMaskIds = ov.masks.map(ensureId);
+      const targetIds = [...new Set([...ids, ...looseMaskIds])];
+      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+      out.containers.push(...targetIds);
       // 2b. 浮层内部若还有「再开一层」的按钮（如「打开二级弹窗」），也点开记录一层，关掉后再关外层
       const nestedSeen = new Set();
       for (const c of opened) {
@@ -340,14 +516,94 @@ async function probeDynamicOverlays() {
         if (out.dirty) break;
       }
       if (out.dirty) break;
-      let closed = true;
-      for (const c of opened) { if (!(await closeContainer(c, out.interactions))) closed = false; }
-      if (!closed) {
-        await dismissEscape();
-        closed = opened.every(c => !vis(c));
+      // 2b'. 关闭「这一层」：关闭按钮（全部命中）与遮罩（实测）逐个绑定 → hide，不只在内部找第一个 closer。
+      // 每个入口都「重新打开 → 关闭」一次验证：只有真的能把浮层关掉的控件才记成 probe-hide。
+      const hidden = () => opened.every(r => !vis(r));
+      const reopen = async () => {
+        if (hidden()) { try { el.click(); } catch (e) {} await tick(340); }
+        return opened.every(r => vis(r));
+      };
+      const clickCloses = async (c) => { try { c.click(); } catch (e) {} await tick(260); return hidden(); };
+      const aref = () => targetIds.slice().sort().join(',');
+      const recordHide = (trg) => {
+        const trgId = ensureId(trg);
+        if (out.interactions.some(ix => ix.kind === 'probe-hide' && ix.triggerId === trgId && (ix.targetIds || []).slice().sort().join(',') === aref())) return;
+        out.interactions.push({ kind: 'probe-hide', event: 'click', triggerId: trgId, targetIds: targetIds.slice(), hideTargetIds: [], initiallyHidden: false });
+      };
+      const cacheKey = aref();
+      const cached = closeCache.get(cacheKey);
+      const seenCl = new Set();
+      let closerList = [];
+      let maskList = [];
+      if (cached) {
+        closerList = cached.closers.map(id => document.getElementById(id)).filter(Boolean);
+        maskList = cached.masks.map(id => document.getElementById(id)).filter(Boolean);
+      } else {
+        for (const r of opened) closerList.push(...findClosers(r, seenCl));
+        closerList = closerList.slice(0, 6);
+        maskList = findMasks(opened, ov.masks);
       }
-      if (!closed) { out.dirty = true; out.notes.push('close-failed:' + ids.join(',')); break; }
-      await tick(80);
+      // 确认类关闭（确认/确定/完成/好的/我知道了…）放最后实测：u10「确认退出」会把页面文案改成未登录。
+      // 先测安全关闭与遮罩，二次采集才能拿到正常状态下的浮层内容；只有确实产生文本副作用才标 sideEffect，
+      // 调用方据此跳过二次采集、沿用初始产物（弹窗隐藏内容第二轮已入产物）。
+      const confirmRe = /^(确认|确定|完成|好的|明白了?|了解|我知道了|知道了|ok|done|got it|confirm)/i;
+      const isConfirmLabel = (c) => confirmRe.test(String(c.textContent || '').trim() || String(c.getAttribute('aria-label') || ''));
+      const safeClosers = closerList.filter(c => !isConfirmLabel(c));
+      const confirmClosers = closerList.filter(c => isConfirmLabel(c));
+      for (const c of safeClosers) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(c);
+        if (ok) recordHide(c);
+        else {
+          out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
+          // 点击没有关掉浮层（可能是误点的普通按钮）。只有把浮层收起后，文本签名才该和初始页面比；
+          // 否则「浮层还开着」本身就是文本差异，会被误判成切页。
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('closer ' + tid)) break;
+        }
+      }
+      for (const m of maskList) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(m);
+        if (ok) recordHide(m);
+        else {
+          out.notes.push('mask-no-hide:' + (m.id || clsOf(m).slice(0, 16)));
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('mask ' + tid)) break;
+        }
+      }
+      for (const c of confirmClosers) {
+        if (out.dirty) break;
+        if (!(await reopen())) break;
+        const ok = await clickCloses(c);
+        if (ok) {
+          recordHide(c);
+          const nowTok = tokOf();
+          if (String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001')) {
+            initialTok = nowTok;
+            out.sideEffect = true;
+            out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
+          }
+        } else {
+          out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
+          if (!hidden()) await dismissEscape();
+          if (hidden() && drifted('closer ' + tid)) break;
+        }
+      }
+      // 兜底：以上都没关掉时，按 Esc / 旧 closeContainer 再试；仍失败才标 dirty
+      if (!out.dirty && !hidden()) {
+        await dismissEscape();
+        if (!hidden()) {
+          let closed = true;
+          for (const r of opened) { if (!(await closeContainer(r, out.interactions))) closed = false; }
+          if (!closed) { out.dirty = true; out.notes.push('close-failed:' + targetIds.join(',')); break; }
+        }
+      }
+      if (out.dirty) break;
+      closeCache.set(cacheKey, { closers: closerList.map(x => ensureId(x)), masks: maskList.map(x => ensureId(x)) });
+      await tick(60);
       if (drifted(tid + ' ' + (cand.label || ''))) break;
     }
 
@@ -389,6 +645,12 @@ async function probeDynamicOverlays() {
         await tick(260);
         const afterVis = vis(target);
         if (afterVis === beforeVis) { out.notes.push('toggle-no-change:' + tid); continue; }
+        // 候选阶段已经把它当 toggle 记过（u7 查看详情）：不重复记录（重复的 toggle 会把显示/隐藏抵掉），只恢复状态
+        if (out.interactions.some(ix => ix.kind === 'probe-toggle' && ix.triggerId === tid && (ix.targetIds || []).includes(targetId))) {
+          try { tel.click(); } catch (e) {}
+          await tick(200);
+          continue;
+        }
         out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: [targetId], hideTargetIds: [], initiallyHidden: !beforeVis });
         // 再点一次恢复初始状态，避免把页面留在展开/收起态影响后续探测和二次采集
         try { tel.click(); } catch (e) {}
@@ -468,7 +730,11 @@ async function probeDynamicOverlays() {
       // 把所有主浮层依次重新打开（同层可共存的都留在画面上），二次采集时才能把所有浮层的真实 DOM 一起收进产物；
       // 嵌套浮层的触发按钮在所属外层打开后才可见，按交互记录顺序（外层先于内层）依次点击。
       const primaries = out.interactions.filter(i => i.kind === 'probe-show' && i.event === 'click' && (!i.hideTargetIds || !i.hideTargetIds.length));
+      const preparedKeys = new Set();
       for (const primary of primaries) {
+        const pKey = (primary.targetIds || []).join(',');
+        if (preparedKeys.has(pKey)) continue;   // 同一面板的多个入口只需打开一次
+        preparedKeys.add(pKey);
         const tel = document.getElementById(primary.triggerId);
         if (!tel || !vis(tel)) { out.notes.push('prepare-skip:' + primary.triggerId); continue; }
         try { tel.click(); } catch (e) {}
@@ -6230,7 +6496,7 @@ export async function importHtmlToRp1Spec(input, {
           if (pr.meta) for (const ix of pr.interactions) ix.meta = pr.meta;
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
-          if (pr.prepared) {
+          if (pr.prepared && !pr.sideEffect) {
             // 探针点击/聚焦后可能残留 activeElement（如 tabindex=0 的 ? 图标带 :focus .tipbox{display:block}），
             // 直接二次采集会把原本隐藏的 tooltip 文本并进图标。采集前主动失焦。
             await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
@@ -6239,6 +6505,10 @@ export async function importHtmlToRp1Spec(input, {
               rich.interactions = [...(rich.interactions || []), ...pr.interactions];
               extracted = rich;
             } else if (process.env.ZEE_DEBUG) console.error('[dbg] rich extract empty');
+          } else if (pr.sideEffect) {
+            // 确认类关闭带页面副作用（u10 确认退出：昵称变「未登录」）：不二次采集，避免把副作用状态采进产物；
+            // 把探针交互并入初始产物（弹窗隐藏内容已在第二轮入稿，节点/目标可解析）。
+            extracted.interactions = [...(extracted.interactions || []), ...pr.interactions];
           }
         }
       } catch (e) {
