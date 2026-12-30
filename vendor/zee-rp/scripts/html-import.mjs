@@ -6134,6 +6134,22 @@ export async function importHtmlToRp1Spec(input, {
       ],
     };
 
+    // 页面原文里的 ${...} 是字面量（教程/代码块常见），不能被 RP/1 当成模板表达式求值：
+    // 写进 .rp1 前统一转义成 \${...}（id/name 是身份标识，保持原样）。
+    // 真实 RP/1 源里手写的 ${...} 表达式不经过这里，行为不变。
+    const escapeTemplateLiterals = (val, key) => {
+      if (typeof val === 'string') {
+        if (key === 'id' || key === 'name') return val;
+        return val.replace(/(^|[^\\])\$\{/g, '$1\\${');
+      }
+      if (Array.isArray(val)) return val.map((v) => escapeTemplateLiterals(v));
+      if (val && typeof val === 'object') {
+        const out = {};
+        for (const [k, v] of Object.entries(val)) out[k] = escapeTemplateLiterals(v, k);
+        return out;
+      }
+      return val;
+    };
     const _tDsl = Date.now();
     const dslProc = spawnPythonSync(['-B', '-c', `
 import json, sys
@@ -6141,7 +6157,7 @@ sys.path.insert(0, sys.argv[1])
 from rp_dsl import spec_to_dsl
 sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
 `, SCRIPTS_DIR], {
-      input: JSON.stringify(spec),
+      input: JSON.stringify(escapeTemplateLiterals(spec)),
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
     });
