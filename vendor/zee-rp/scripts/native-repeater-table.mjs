@@ -406,8 +406,24 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         // 单行表头时「表头行 1」可能嵌在 表体 里，直接取第一个 Layer 会把表头当头行 → 中继器起点
         // 压到表头位置并把表头盖住（弹窗样例即此现象）。优先取名字不是「表头*」的首个行层。
         const firstRow = bodyRows.find(o => !/^表头/.test(nameOf(o))) ?? bodyRows[0] ?? null;
-        const firstShape = firstRow ? childIds(baseGraph, firstRow).map(id => baseGraph.objects.get(id)).find(o => o?.className === 'Axure:DiagramObject:VectorShape') : null;
-        const anchor = firstShape ? shapeXY(baseGraph, firstShape) : null;
+        // 锚点必须是「数据行 / 表格容器」的左上边界，不能取首个直接子 VectorShape：行首列常是
+        // 多行文本、缩进或嵌套组（Layer），首个直接子形状会落在第 N 列（u4 x=874 vs 表头 231），
+        // 导致整表中继器右移。优先用行 Layer 自身几何（与表头 Layer 同一把尺子）；行层缺几何时
+        // 递归取行内所有后代形状的最左/最上坐标；再退化才用 DOM 模型坐标（表头左边界/表顶）。
+        const rowXY = firstRow ? shapeXY(baseGraph, firstRow) : null;
+        let anchor = rowXY;
+        if (!anchor && firstRow) {
+          let minX = Infinity, minY = Infinity;
+          const visit = (id) => {
+            const o = baseGraph.objects.get(id);
+            if (!o) return;
+            const xy = shapeXY(baseGraph, o);
+            if (xy) { minX = Math.min(minX, xy.x); minY = Math.min(minY, xy.y); }
+            for (const cid of childIds(baseGraph, o)) visit(cid);
+          };
+          for (const cid of childIds(baseGraph, firstRow)) visit(cid);
+          if (Number.isFinite(minX)) anchor = { x: minX, y: Number.isFinite(minY) ? minY : 0 };
+        }
         const x = anchor?.x ?? model.x;
         const y = anchor?.y ?? (model.y + headerHeight);
         const repName = label.includes('中继器') ? label : `${label} 中继器`;
