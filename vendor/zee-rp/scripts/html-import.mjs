@@ -3802,8 +3802,8 @@ async function extractInBrowserDom() {
         // 多视图页面里“其他视图”天然是隐藏的：它们由多视图检测按页单独采集，
         // 不能当成本页的隐藏块再塞进来（否则每页都会重复收录别的视图，如 baseline-full 设置页混入报表表格）。
         try {
-          if (el.matches && el.matches('.view, .views, .page-view, [data-view], [data-page]')) return null;
-          if (el.closest && el.closest('.view, .views, .page-view, [data-view], [data-page]')) return null;
+          if (el.matches && el.matches('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
+          if (el.closest && el.closest('.view, .views, .page, .pages, .screen, .page-view, [data-view], [data-page]')) return null;
         } catch (e) {}
         // 悬停/点击弹出的菜单、下拉、建议、提示由交互采集负责（它们本来就是初始隐藏），
         // 这里再收录会与交互目标重复、名字被重命名后产生悬空「初始隐藏」动作。
