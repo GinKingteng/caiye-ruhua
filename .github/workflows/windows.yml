@@ -442,7 +442,9 @@ jobs:
           TAG="v${VERSION}"
           MAC_ZIP="$RUNNER_TEMP/caiye-${VERSION}-macos-arm64.zip"
           MAC_URL="https://www.jianqingteng.com/qingtengfang/downloads/caiye/caiye-${VERSION}-macos-arm64.zip"
-          if curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --max-time 3000 -o "$MAC_ZIP" "$MAC_URL" && unzip -tq "$MAC_ZIP" > /dev/null; then
+          # windows-latest 的 git-bash 没有 unzip（1.1.2 首发时踩过：下载成功但校验命令找不到 → 跳过 mac 同步）；用 Python zipfile 校验
+          zip_ok() { python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None" "$1"; }
+          if curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --max-time 3000 -o "$MAC_ZIP" "$MAC_URL" && zip_ok "$MAC_ZIP"; then
             gh release upload "$TAG" "$MAC_ZIP" --clobber
             echo "已同步 macOS 包到 $TAG: $(stat -c %s "$MAC_ZIP" 2>/dev/null || stat -f %z "$MAC_ZIP") 字节"
           else
