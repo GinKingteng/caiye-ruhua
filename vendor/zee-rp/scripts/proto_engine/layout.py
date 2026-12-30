@@ -1439,6 +1439,22 @@ def _native_fx_only(node):
     return not any(node.get(k) for k in ("backdropBlur", "aurora", "innerGlow", "noise", "gradient"))
 
 
+def _native_shadow_payload(node):
+    """单条外/内阴影的 Axure 原生 effects 载荷；不能原生时返回 None。
+    与 _native_fx_only 不同：允许与原生渐变填充同时存在（Style 的 DOA 7 与 DOA 72/73
+    是两个独立槽位，Box 分支的渐变卡片已经这样走并通过官方导出断言）。"""
+    if os.environ.get("AXURE_NATIVE_SHADOWS") == "0":
+        return None
+    shadows = [s for s in (node.get("shadow") or []) if isinstance(s, dict)]
+    if not shadows:
+        return None
+    if sum(1 for s in shadows if s.get("type") == "inner") > 1 or sum(1 for s in shadows if s.get("type") != "inner") > 1:
+        return None
+    if any(node.get(k) for k in ("backdropBlur", "aurora", "innerGlow", "noise")):
+        return None
+    return node.get("shadow")
+
+
 def _encode_pil_png(img):
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -2160,8 +2176,11 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
             # label 也支持原生渐变（品牌 logo / 头像 / 带渐变底的文字块）：
             # 走原生填充时不再整块栅格化，文字与渐变都留在 Axure 里可编辑。
             _lbl_grad = _parse_gradient_spec(node, theme_dict) if node.get("gradient") and os.environ.get("AXURE_VECTOR_GRADIENT", "1") != "0" else None
-            has_opt = _has_optical_fx(node) and not _lbl_grad
-            if not has_native_style and not _lbl_grad and (has_opt or ((fill_h or stroke_h) and aln in ("left", "right") and nw >= 36)) and txt is not None and str(txt) != "":
+            # 纯色/单阴影的按钮与标签：Axure 能原生表达「填充 + 单阴影 + 圆角」，
+            # 不再为了阴影把整块底图栅格成 bg-box 位图（改色只能换图）。
+            _lbl_shadow = _native_shadow_payload(node) if (_lbl_grad or _native_fx_only(node)) else None
+            has_opt = _has_optical_fx(node) and not _lbl_grad and not _lbl_shadow
+            if not has_native_style and not _lbl_grad and not _lbl_shadow and (has_opt or ((fill_h or stroke_h) and aln in ("left", "right") and nw >= 36)) and txt is not None and str(txt) != "":
                 tw, _ = measure_text(txt, fsz, fwt, font_family=node_family, letter_spacing=node_lsp)
                 pad_x = 0 if aln == "center" else min(int(node.get("textPaddingX", 10)), max(0, (nw - max(1, tw - 8)) // 2))
                 if has_opt or pad_x >= 4:
@@ -2236,6 +2255,7 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 next_id(), name, nx, ny, nw, nh,
                 fill_hex=fill_h, stroke_hex=stroke_h, radius=rad,
                 gradient=_lbl_grad,
+                shadows=_lbl_shadow,
                 text=txt, font_size=fsz, font_weight=fwt, text_color_hex=txt_h, align=aln, font_family=node.get("fontFamily", "Inter"),
                 alpha=alpha_v, stroke_width=sw_v, border_sides=bs_v, spans=resolved_spans, span_paragraphs=span_paragraphs,
                 italic=node.get("italic", False), underline=node.get("underline", False),
