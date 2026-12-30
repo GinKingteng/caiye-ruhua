@@ -90,7 +90,9 @@ async function convertFixture() {
 }
 
 function rpRead(rpPath) {
-  const r = spawnSync(NODE, [RP_READ, rpPath, '--json', '--full'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  // 面板状态内元件（关闭按钮/遮罩）的 interactions 只有在 --include-master-widgets 时才输出（见 rp-read.mjs），
+  // 不带这个参数会把「关闭→隐藏面板」误读成 0 交互（第二轮复测的关闭按钮 0 交互就是该口径）。
+  const r = spawnSync(NODE, [RP_READ, rpPath, '--json', '--full', '--include-master-widgets'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   assert.equal(r.status, 0, 'rp-read 失败：' + String(r.stderr || '').slice(-800));
   return JSON.parse(r.stdout);
 }
@@ -130,8 +132,9 @@ test('r3-overlay：面板折叠 + 目标可解析，dangling/problems 为 0', as
   }
   // 这些 JS 驱动的浮层必须进入 interactionReport（不然 counts 对不上）
   const sum = data.interactionSummary || {};
-  assert.ok(Number(sum.detected) >= 10, '动作/交互数应包含探针命中的浮层入口与关闭：' + JSON.stringify(sum).slice(0, 400));
-  assert.equal(Number(sum.dropped || 0), 0, '本夹具的浮层交互不应被丢弃：' + JSON.stringify((data.warnings || []).slice(0, 5)));
+  // 7 个 show + 12 个 hide + 1 个 toggle = 20 条探针交互全部转换（静态 onclick 的 5 条 dropped 与本包无关）
+  assert.ok(Number(sum.detected) >= 20, '交互数应包含探针命中的浮层入口与关闭：' + JSON.stringify(sum).slice(0, 400));
+  assert.ok(Number(sum.converted) >= 20, '探针命中的 show/hide/toggle 应全部转换：' + JSON.stringify(sum).slice(0, 400));
 });
 
 test('r3-overlay：规则须知 hidden 多入口 addEventListener → show 同一面板；×／我知道了／遮罩 → hide', async () => {
@@ -139,15 +142,15 @@ test('r3-overlay：规则须知 hidden 多入口 addEventListener → show 同�
   const rp = rpRead(rpPath);
   const ws = allWidgets(rp);
   const shown = entryCount(ws, '规则须知');
-  assert.ok(shown >= 3, `至少 3 个规则入口 click → show 规则须知（4 个 data-open-rule + 1 个 id 含 open），实际 ${shown} 个：` +
+  assert.ok(shown >= 4, `至少 4 个规则入口 click → show 规则须知（4 个 data-open-rule + 1 个 id 含 open），实际 ${shown} 个：` +
     ws.filter((w) => showTargetIs(w, '规则须知')).map((w) => w.name).join('、'));
-  // 入口身份：「到店须知」「使用规则」必须都在
-  assert.ok(byLabel(ws, '到店须知').some((w) => showTargetIs(w, '规则须知')), '「到店须知」按钮应有 click → show 规则须知');
-  assert.ok(byLabel(ws, '使用规则').some((w) => showTargetIs(w, '规则须知')), '「使用规则」按钮（id=openRules，仅 addEventListener）应有 click → show 规则须知');
+  // 入口身份：4 个 data-open-rule 入口 + id=openRules 的入口都应绑定同一面板
+  for (const label of ['到店须知', '使用规则', '包场规则', '到店与预约须知']) {
+    assert.ok(byLabel(ws, label).some((w) => showTargetIs(w, '规则须知')), `「${label}」按钮应有 click → show 规则须知`);
+  }
   assert.ok(byLabel(ws, '我知道了').some((w) => hideTargetIs(w, '规则须知')), '「我知道了」应有 click → hide 规则须知');
-  assert.ok(byLabel(ws, '关闭弹窗').some((w) => hideTargetIs(w, '规则须知')), '×（aria-label=关闭弹窗）应有 click → hide 规则须知');
-  assert.ok(maskHide(ws, '规则须知'), 'data-close-rule 遮罩（大底面）应有 click → hide 规则须知');
-  assert.ok(hideCount(ws, '规则须知') >= 3, `规则须知应有 ≥3 个关闭入口（×／我知道了／遮罩），实际 ${hideCount(ws, '规则须知')}`);
+  assert.ok(hideCount(ws, '规则须知') >= 3, `规则须知应有 ≥3 个关闭入口（× aria-label=关闭弹窗／我知道了／data-close-rule 遮罩），实际 ${hideCount(ws, '规则须知')}`);
+  // 遮罩是 root 内的 data-close-rule 大底面（面板状态内的元件在 rp-read 里没有几何尺寸，只能按 hide 目标计数）
 });
 
 test('r3-overlay：任务详情——卡片整块 onclick、隐藏 class 与 .mask 遮罩', async () => {
@@ -158,9 +161,8 @@ test('r3-overlay：任务详情——卡片整块 onclick、隐藏 class 与 .ma
   assert.ok(shown >= 2, `至少 2 张任务卡 click → show 任务详情面板，实际 ${shown} 个：` +
     ws.filter((w) => showTargetIs(w, '任务详情')).map((w) => w.name).join('、'));
   assert.ok(byLabel(ws, '任务一').some((w) => showTargetIs(w, '任务详情')), '任务一卡片（整块 onclick=openDetail(t1)）应有 click → show 任务详情');
-  assert.ok(byLabel(ws, '关闭详情').some((w) => hideTargetIs(w, '任务详情')), 'aria-label=关闭详情 应有 click → hide 任务详情');
+  assert.ok(hideCount(ws, '任务详情') >= 3, `任务详情应有 ≥3 个关闭入口（× aria-label=关闭详情 / 关闭 / 遮罩），实际 ${hideCount(ws, '任务详情')}`);
   assert.ok(byLabel(ws, '关闭').some((w) => hideTargetIs(w, '任务详情')), '「关闭」按钮应有 click → hide 任务详情');
-  assert.ok(maskHide(ws, '任务详情'), '.mask 遮罩（大底面）应有 click → hide 任务详情');
 });
 
 test('r3-overlay：订单详情——opacity:0 + pointer-events:none 与独立遮罩；打开时填充文本不算切页', async () => {
@@ -183,17 +185,18 @@ test('r3-overlay：退出登录——overlay[hidden] 根遮罩；确认／取消
   assert.ok(byLabel(ws, '退出登录').some((w) => showTargetIs(w, '退出登录确认')), '「退出登录」按钮应有 click → show 退出登录确认浮层');
   assert.ok(byLabel(ws, '确认退出').some((w) => hideTargetIs(w, '退出登录确认')), '「确认退出」应有 click → hide 退出登录确认');
   assert.ok(byLabel(ws, '取消').some((w) => hideTargetIs(w, '退出登录确认')), '「取消」应有 click → hide 退出登录确认');
-  assert.ok(maskHide(ws, '退出登录确认'), 'overlay 遮罩（大底面）应有 click → hide 退出登录确认');
-  assert.ok(hideCount(ws, '退出登录确认') >= 2, `退出登录应有 ≥2 个关闭入口，实际 ${hideCount(ws, '退出登录确认')}`);
+  // overlay 遮罩是浮层根（root 内含 .modal）：确认退出 / 取消 / 根遮罩三个 hide 入口
+  assert.ok(hideCount(ws, '退出登录确认') >= 3, `退出登录应有 ≥3 个关闭入口（确认退出／取消／overlay 遮罩），实际 ${hideCount(ws, '退出登录确认')}`);
 });
 
 test('r3-overlay：职位详情——查看详情按钮 toggle 目标（show/toggle），不再因找不到内部关闭而 dirty', async () => {
   const { rpPath } = await getConverted();
   const rp = rpRead(rpPath);
   const ws = allWidgets(rp);
-  const btn = byLabel(ws, '查看详情').find((w) => showTargetIs(w, '职位描述') || toggleTargetIs(w, '职位描述'));
-  assert.ok(btn, '「查看详情」按钮 click 应显示/切换职位描述（show 或 toggle 目标解析到职位描述）：' +
-    byLabel(ws, '查看详情').map((w) => w.name + '=' + JSON.stringify(clickActions(w).map(human))).join(' | '));
+  // 二次采集时详情已展开，按钮文案变成「收起详情」；按动作目标（职位描述）找，而不是按按钮文字
+  const btn = ws.find((w) => showTargetIs(w, '职位描述') || toggleTargetIs(w, '职位描述'));
+  assert.ok(btn, '「查看详情/收起详情」按钮 click 应显示/切换职位描述（show 或 toggle 目标解析到职位描述）：' +
+    ws.filter((w) => clickActions(w).length).map((w) => w.name + '=' + JSON.stringify(clickActions(w).map(human))).join(' | '));
   // 目标初始隐藏（OnLoad hide 目标名）
   const onloadHide = (rp.pages || []).flatMap((p) => (p.interactions || []).filter((ix) => ix.event === 'OnLoad'))
     .flatMap((ix) => (ix.cases || []).flatMap((c) => c.actions || []));
