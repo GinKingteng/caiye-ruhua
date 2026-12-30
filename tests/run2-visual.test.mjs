@@ -148,14 +148,21 @@ test('Checkbox 文本去重：独立 label 已采集时复选框不再自带整�
   assert.ok(!/我已阅读/.test(ckLine), '复选框仍自带整句文本，与独立文字形状重复：' + ckLine.slice(0, 180));
   const ckBox = ckLine.match(/\[(\d+)x(\d+)\]/);
   assert.ok(ckBox && Number(ckBox[1]) <= 24, '复选框未收窄到控件本身，仍占整段标签宽度：' + (ckBox && ckBox[0]));
-  const mainLine = lines.find(l => /label\s+#/.test(l) && /我已阅读并同意/.test(l)) || '';
+  // 第三轮视觉包 D：链接文字不再各自成独立形状（与 label 的裸文本叠在同一坐标 → 重叠乱码），
+  // 而是并入同一个多 run 文本（kind 为 paragraph，链接是带 underline 的 span run）。
+  // 旧断言要求「独立 label 形状 + 单独一条链接 label 行」正是重叠的来源，这里按新语义更新。
+  const mainLine = lines.find(l => /(?:label|paragraph)\s+#/.test(l) && /我已阅读并同意/.test(l)) || '';
   assert.ok(mainLine, '独立标签文字形状缺失（不能只留复选框自带文本）');
   const mb = mainLine.match(/\[(\d+)x(\d+)\]/);
   assert.ok(mb && Number(mb[2]) >= 30, '主标签未保持两行高度：' + (mb && mb[0]));
-  assert.equal(lines.filter(l => l.includes('《课程报名须知》')).length, 1, '《课程报名须知》应只有一条独立文字形状（不得重复）');
-  assert.equal(lines.filter(l => l.includes('《退费规则》')).length, 1, '《退费规则》应只有一条独立文字形状（不得重复）');
-  assert.ok(lines.some(l => /label\s+#/.test(l) && l.includes('《课程报名须知》') && /underline=true/.test(l)), '《课程报名须知》链接形状/下划线丢失');
-  assert.ok(lines.some(l => /label\s+#/.test(l) && l.includes('《退费规则》') && /underline=true/.test(l)), '《退费规则》链接形状/下划线丢失');
+  assert.equal(lines.filter(l => l.includes('《课程报名须知》')).length, 1, '《课程报名须知》应只在同一个文本元件里出现一次');
+  assert.equal(lines.filter(l => l.includes('《退费规则》')).length, 1, '《退费规则》应只在同一个文本元件里出现一次');
+  const hasLinkRun = (line, txt) => {
+    const rx = new RegExp('"text":"' + txt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^}]*"underline":true');
+    return rx.test(line);
+  };
+  assert.ok(mainLine.includes('《课程报名须知》') && hasLinkRun(mainLine, '《课程报名须知》'), '《课程报名须知》链接 run/下划线丢失：' + mainLine.slice(0, 260));
+  assert.ok(mainLine.includes('《退费规则》') && hasLinkRun(mainLine, '《退费规则》'), '《退费规则》链接 run/下划线丢失：' + mainLine.slice(0, 260));
 });
 
 test('SVG 描边图标：CSS currentColor 描边保留，不再是实心黑块', async () => {

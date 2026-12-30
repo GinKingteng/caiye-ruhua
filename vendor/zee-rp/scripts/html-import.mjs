@@ -940,6 +940,32 @@ async function extractInBrowserDom() {
       return h && h.length >= 7 ? h.slice(0, 7) : null;
     };
 
+    // ── CSS 渐变文字（background-clip:text / -webkit-text-fill-color:transparent）──
+    // 浏览器的做法：文字字形被裁成背景渐变的形状，getComputedStyle().color 是 transparent。
+    // Axure 没有「文字渐变」这个原生样式；若照搬 backgroundImage，渐变会填到整个形状的底色上，
+    // 字形要么被色块盖住、要么在导出里只剩一个纯色矩形（u2「隐藏费用」/u6「有清晰的解法。」）。
+    // 统一策略（第三轮视觉包 D）：渐变背景不再作为该元素的形状填充，文字颜色取渐变的第一个色标，
+    // 保留原生可编辑文字；行内渐变文字（h1 里的 <em>）并入同一段的多 run 文本，不再拆成重叠两件。
+    const isGradientText = cs => {
+      const img = String((cs && cs.backgroundImage) || '');
+      if (!/gradient/i.test(img)) return false;
+      const clip = `${(cs && cs.backgroundClip) || ''} ${(cs && cs.webkitBackgroundClip) || ''}`;
+      if (/(^|\s)text(\s|$)/i.test(clip)) return true;
+      // -webkit-text-fill-color:transparent 且带渐变背景（个别浏览器 computed backgroundClip 不回传 text）
+      const fill = String((cs && cs.webkitTextFillColor) || '').replace(/\s+/g, '').toLowerCase();
+      return fill === 'transparent' || fill === 'rgba(0,0,0,0)';
+    };
+    const gradientTextColor = cs => {
+      const img = String((cs && cs.backgroundImage) || '');
+      const m = img.match(/(?:rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})/);
+      const c = m ? toHex6(m[0]) : null;
+      if (c) return c;
+      const own = toHex6((cs && cs.color) || '');
+      return own || '#111827';
+    };
+    // 文字颜色统一入口：渐变文字取渐变首色（不透明），普通文字取 color
+    const textColorOf = cs => (isGradientText(cs) ? gradientTextColor(cs) : toHex((cs && cs.color) || ''));
+
     // 按顶层逗号切分：rgba()/linear-gradient() 内部的逗号不切
     const splitTop = s => String(s).split(/,\s*(?![^()]*\))/);
 
@@ -984,10 +1010,19 @@ async function extractInBrowserDom() {
       for (const t of tokens) {
         const tk = t.trim();
         if (!tk) continue;
-        const stop = tk.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})(?:\s+(-?\d*\.?\d+)(%|px))?/);
+        // transparent 是合法的 CSS 色标（径向渐变的透明外圈、遮罩式背景都靠它）；
+        // 之前只认 rgb()/#hex，遇到 `transparent 62%` 就整段渐变解析失败 → 纯色兜底（u9 hero）。
+        const stop = tk.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)(?:\s+(-?\d*\.?\d+)(%|px))?/i);
         if (!stop) continue;
         if (stop[3] === 'px') return null; // 非百分比位置：不硬算
-        const color = toHex6(stop[1]);
+        // 保留 alpha（rgba → #RRGGBBAA，transparent → #00000000）：Axure 的渐变停靠点吃
+        // 8 位色（native-scene.mjs 的 rgbOf / layout.hex_to_rgb_float 都按 8 位解 a），
+        // 丢弃 alpha 会把「淡色叠加在底色上」变成不透明实色。
+        // Chrome 的 computedStyle 会把 `transparent` 序列化成 `rgba(0, 0, 0, 0)`；
+        // toHex 把 alpha<0.04 当"无颜色"返回 null，渐变停靠点这里要把它当透明色标保留。
+        const am = stop[1].match(/^rgba?\(\s*[\d.]+\s*[,\s]+[\d.]+\s*[,\s]+[\d.]+(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
+        const isTransparent = /^transparent$/i.test(stop[1]) || (am && am[1] !== undefined && Number(am[1]) < 0.004);
+        const color = isTransparent ? '#00000000' : toHex(stop[1]);
         if (!color) continue;
         stops.push({ color, pos: stop[2] !== undefined ? Math.max(0, Math.min(100, parseFloat(stop[2]))) : null });
       }
@@ -1495,7 +1530,9 @@ async function extractInBrowserDom() {
         if (cs.display !== 'inline' || cs.position === 'absolute' || cs.position === 'fixed') continue;
         const bg = cs.backgroundColor || '';
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
-        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        // 渐变文字（background-clip:text）的背景图是给字形的，不是装饰方块：不能因此
+        // 把行内 <em>/<span> 拆成独立形状（u2/u6 标题会被拆成「整段文字」+「渐变字块」两件重叠）。
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none' && !isGradientText(cs);
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
         const hasRadius = parseFloat(cs.borderTopLeftRadius) > 0 || parseFloat(cs.borderBottomRightRadius) > 0;
         const hasPad = parseFloat(cs.paddingLeft) > 0 || parseFloat(cs.paddingRight) > 0;
@@ -1509,7 +1546,7 @@ async function extractInBrowserDom() {
         const cs = getComputedStyle(ch);
         const bg = cs.backgroundColor || '';
         const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
-        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none' && !isGradientText(cs);
         const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none');
         if (softMerge && cs.display === 'inline' && cs.position !== 'absolute' && cs.position !== 'fixed' && !hasImg && !hasBorder) return true;
         // 绝对定位的装饰文本（无底色/边框）仍按行内片段处理，避免父级裸 emoji 掉出栅格化路径。
@@ -1523,6 +1560,36 @@ async function extractInBrowserDom() {
         }
         return !(hasBg || hasImg || hasBorder);
       });
+    };
+
+    // Checkbox/Radio 的「说明文字 label」：label 与 input 分开写（label for=xxx），文字里还可能夹着
+    // <a> 链接（u3 的《课程报名须知》《退费规则》）。旧逻辑因为 <a> 不在 INLINE_TEXT_ONLY 里而把
+    // label 当容器：label 自己的裸文本合成一件文字形状，两个 <a> 又各自发射一件，坐标全叠在 label
+    // 起点 → 重叠乱码。这里把这类 label 整体当一个多 run 文本节点（同 onlyInlineChildren 的文字分支），
+    // 链接只以带下划线的 run 存在，不再有独立重叠形状。
+    const isInlineRichLabel = el => {
+      if (el.tagName !== 'LABEL') return false;
+      if (el.querySelector('input,select,textarea')) return false;
+      let ctrl = null;
+      try { ctrl = el.htmlFor ? document.getElementById(el.htmlFor) : null; } catch (e) {}
+      if (!ctrl || !/^(checkbox|radio)$/i.test(String(ctrl.type || ''))) return false;
+      const kids = Array.from(el.children);
+      if (!kids.length) return false;
+      const inlineTag = t => INLINE_TEXT_ONLY.has(t) || t === 'A';
+      const okDeep = node => {
+        const t = (node.tagName || '').toUpperCase();
+        if (DECO_TAGS.has(t)) return true;
+        if (!inlineTag(t)) return false;
+        const ccs = getComputedStyle(node);
+        if (ccs.position === 'absolute' || ccs.position === 'fixed') return false;
+        const bg = ccs.backgroundColor || '';
+        const hasBg = !!bg && bg !== 'transparent' && !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/.test(bg);
+        const hasImg = !!ccs.backgroundImage && ccs.backgroundImage !== 'none' && !isGradientText(ccs);
+        const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(ccs['border' + k + 'Width']) > 0 && ccs['border' + k + 'Style'] !== 'none');
+        if (hasBg || hasImg || hasBorder) return false;
+        return Array.from(node.children).every(okDeep);
+      };
+      return kids.every(okDeep);
     };
 
     // 容器里同时有图标和裸文字（如 <a><svg/>工作台</a>）时，把裸文字提成一个 label 子节点
@@ -3395,7 +3462,10 @@ async function extractInBrowserDom() {
         }
       } catch (e) {}
 
-      const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient')
+      // 渐变文字（background-clip:text）的背景渐变属于字形，不是形状底色：不进 gradient 分支，
+      // 否则导出成一个无字形的纯渐变矩形（压在文字上）。文字颜色改走 textColorOf（渐变首色）。
+      const gradText = isGradientText(cs);
+      const bgImg = !gradText && cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient')
         ? cs.backgroundImage
         : null;
       // 大面积渐变元素本身就是背景层（已单独截图垫底），fill 置空让截图透出来
@@ -3426,7 +3496,7 @@ async function extractInBrowserDom() {
       const zRaw = cs.zIndex;
       const zNum = zRaw && zRaw !== 'auto' ? Number(zRaw) : NaN;
       const zVal = Number.isFinite(zNum) && cs.position !== 'static' ? zNum : undefined;
-      const color = toHex(cs.color);
+      const color = textColorOf(cs);
       const fontSize = Math.max(10, roundFontSize(parseFloat(cs.fontSize) || 14));
       const rawWeight = parseInt(cs.fontWeight, 10);
       const fontWeight = Number.isFinite(rawWeight) ? rawWeight : 400;
@@ -3750,7 +3820,7 @@ async function extractInBrowserDom() {
                   const du = gl && gl.dataUrl;
                   if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', alt: 'emoji-icon', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
                 } else {
-                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: toHex(pcs.color) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
+                  kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: textColorOf(pcs) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
                 }
               }
             }
@@ -3946,7 +4016,7 @@ async function extractInBrowserDom() {
           };
         }
       }
-      if (onlyInlineChildren(el)) {
+      if (onlyInlineChildren(el) || isInlineRichLabel(el)) {
         const lt = labelText(el, fontSize, cs);
         const _prefix = lt.text ? listPrefixOf(el) : '';
         const txt = _prefix ? _prefix + lt.text : lt.text;
@@ -4059,19 +4129,32 @@ async function extractInBrowserDom() {
           const normSpanWs = s => preserveWs ? String(s).replace(/\r\n?/g, '\n') : String(s).replace(/\s+/g, ' ');
           const rawSpans = [...el.childNodes].map(child => {
             if (child.nodeType === Node.ELEMENT_NODE) {
+              // 显式 <br> 必须在富文本 runs 里留下换行：多 run 段落交给 layout 的
+              // _wrap_spans_paragraphs 按 span 文本里的 "\n" 分段（只放在 node.text 里的换行
+              // 在存在 spans 时被忽略，u2/u6 的 h1 会挤成一行、两端被裁）。
+              if ((child.tagName || '').toUpperCase() === 'BR') {
+                return { text: '\n', fontSize, fontWeight, color: color || '#000000', ...spanStyleAttrs(cs) };
+              }
               const ccs = getComputedStyle(child);
               if (child.hidden || ccs.display === 'none' || ccs.visibility === 'hidden' || ccs.visibility === 'collapse' || parseFloat(ccs.opacity) === 0) return null;
               const _vtxt = applyTextTransform(normSpanWs(visibleText(child)), ccs.textTransform);
               return { text: emojiPieces.length ? (preserveWs ? _vtxt.replace(EMOJI_GLOBAL, '') : _vtxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _vtxt, fontSize: roundFontSize(parseFloat(ccs.fontSize) || fontSize),
-                fontWeight: Number(ccs.fontWeight) || fontWeight, color: toHex(ccs.color) || color || '#000000', ...spanStyleAttrs(ccs) };
+                fontWeight: Number(ccs.fontWeight) || fontWeight, color: textColorOf(ccs) || color || '#000000', ...spanStyleAttrs(ccs) };
             }
             const _ntxt = applyTextTransform(normSpanWs(child.nodeValue || ''), cs.textTransform);
             return { text: emojiPieces.length ? (preserveWs ? _ntxt.replace(EMOJI_GLOBAL, '') : _ntxt.replace(EMOJI_GLOBAL, '').replace(/\s+/g, ' ').trimStart()) : _ntxt, fontSize: roundFontSize(parseFloat(cs.fontSize) || fontSize),
-              fontWeight: Number(cs.fontWeight) || fontWeight, color: toHex(cs.color) || color || '#000000', ...spanStyleAttrs(cs) };
+              fontWeight: Number(cs.fontWeight) || fontWeight, color: textColorOf(cs) || color || '#000000', ...spanStyleAttrs(cs) };
           }).filter(span => span && span.text);
           const spans = [];
           let pendingSpace = '';
           for (const span of rawSpans) {
+            // <br> 的换行：挂到前一个 run 的文本尾部（首行即 <br> 时保留一个独立换行 run）
+            if (span.text === '\n') {
+              if (spans.length) spans[spans.length - 1] = { ...spans[spans.length - 1], text: spans[spans.length - 1].text + '\n' };
+              else spans.push(span);
+              pendingSpace = '';
+              continue;
+            }
             if (preserveWs) { spans.push(span); continue; }
             if (!span.text.trim()) {
               if (spans.length) pendingSpace = ' ';
@@ -4118,7 +4201,14 @@ async function extractInBrowserDom() {
           const isEllipsisClip = String(textAttrs.textOverflow || '').toLowerCase() === 'ellipsis';
           const extraW = (!isPara && !isEllipsisClip) ? Math.max(w + textWidthPad, Math.ceil(ink.width + padL + padR + 2 + textWidthPad)) : w;
           const parentRect = el.parentElement?.getBoundingClientRect?.();
-          const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24);
+          // 「贴父级右缘」只有在父级是 flex/grid 的末端对齐、或元素本身浮动/绝对定位时才是真的右对齐。
+          // 普通块流里的 li（ol 有 padding-left:26px、li 再 padding-left:4px，盒子右缘自然贴父级右缘）
+          // 不是右对齐——旧判据只看几何，把 u9 的有序列表整段判成右对齐、第二处引用也判成右对齐。
+          const parentCS = parentRect ? getComputedStyle(el.parentElement) : null;
+          const flexEndParent = !!parentCS && /flex|grid/.test(String(parentCS.display || ''))
+            && /(flex-end|end|right|space-between|space-around|space-evenly)/.test(String(parentCS.justifyContent || '') + ' ' + String(parentCS.justifyItems || ''));
+          const anchoredRight = cs.float === 'right' || cs.position === 'absolute' || cs.position === 'fixed';
+          const flushRight = Boolean(parentRect && parentRect.width > 0 && Math.abs(parentRect.right - rect.right) <= 2 && rect.left - parentRect.left > 24 && (flexEndParent || anchoredRight));
           // line-height:normal 时 cs.lineHeight 是 NaN，改用视觉行距；单行没有行距就交给布局层按字体实测
           const lineHeightFinal = lineHeight ?? (lt.lineStep ? Math.round(lt.lineStep * 10) / 10 : undefined);
           const adjAbsX = extraW > w && flushRight ? Math.max(Math.round(parentRect.left + sx), absX - (extraW - w)) : absX;
@@ -5318,7 +5408,11 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     const bs = cur.borderSides;
     if (typeof bs === 'number') out.borderSides = bs;
     else {
-      const map = { top: 1, right: 2, bottom: 4, left: 8 };
+      // 边掩码约定必须与 proto_engine/layout.py `_node_border_sides` / make_axvg_vector_shape、
+      // native-scene.mjs（DOA 80）一致：left=1 top=2 right=4 bottom=8。
+      // 旧表把 top/right/bottom/left 写成 1/2/4/8（左边=8 被 layout 解成 bottom、右边=2 被解成 top）：
+      // 于是 u9 引用的左竖线变成署名下方横线、u6 统计的右竖线变成顶边横线、u3 卡片标题左竖线变下划线。
+      const map = { left: 1, top: 2, right: 4, bottom: 8 };
       let mask = 0;
       for (const tok of String(bs).toLowerCase().split(/[\s,]+/)) {
         if (map[tok]) mask |= map[tok];
