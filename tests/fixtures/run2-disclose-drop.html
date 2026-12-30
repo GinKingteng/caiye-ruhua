@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>交互丢弃样例</title>
+<style>
+body{margin:0;padding:24px;font:14px -apple-system,"PingFang SC",sans-serif;background:#fff;color:#1f2937}
+header{display:flex;align-items:center;justify-content:space-between}
+nav a{color:#2563eb;margin-right:14px;text-decoration:none}
+main{max-width:760px}
+.card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-top:16px}
+button{background:#2563eb;color:#fff;border:0;border-radius:6px;padding:8px 16px}
+label{display:block;margin-top:10px;font-weight:600}
+input{display:block;width:280px;height:32px;border:1px solid #cbd5e1;border-radius:6px;margin-top:4px;padding:0 8px}
+</style></head>
+<body>
+<header>
+  <div class="brand">明德书院 · 教务处</div>
+  <nav><a href="#">首页</a><a href="#">课程报名</a><a href="#">关于我们</a></nav>
+</header>
+<main>
+  <h1>2027 寒假班课程报名</h1>
+  <p>请在下方填写报名信息，提交后我们会联系您确认课程时间。</p>
+  <div class="card">
+    <form id="enroll-form" novalidate>
+      <label for="fullName">学生姓名</label>
+      <input id="fullName" type="text" placeholder="请输入学生姓名">
+      <label for="phone">家长手机号</label>
+      <input id="phone" type="tel" placeholder="请输入 11 位手机号">
+      <div style="margin-top:14px"><button type="submit">提交报名</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h2>报名说明</h2>
+    <p>每班限 16 人，名额按提交顺序保留；开课前 7 天可申请退费。</p>
+    <p>完整规则见页面下方的常见问题与退费条款说明。</p>
+  </div>
+</main>
+<script>
+document.getElementById('enroll-form').addEventListener('submit', function (e) {
+  e.preventDefault();
+  alert('报名信息已提交');
+});
+</script>
+</body></html>

@@ -3,10 +3,10 @@
 //
 // 用法：
 //   node scripts/fidelity/axure-official-preview.mjs --rp <file.rp> --out <dir>
-//        [--version 9|11] [--viewport 1280x900] [--dpr 1] [--pages 页1,页2]
+//        [--version 9|11] [--viewport 1440x900] [--dpr 1] [--pages 页1,页2]
 //   --out 目录可不存在（会创建）；其下 html/ 子目录必须尚不存在（避免与旧产物混淆）。
 //   成功后写 <out>/report.json（同时打印到 stdout），截图在 <out>/ 下：
-//     <页名>-first.png  视口首屏（默认 1280x900，dpr 1）
+//     <页名>-first.png  视口首屏（默认 1440x900，dpr 1，与源页采集视口一致）
 //     <页名>-full.png   整页（宽 = max(视口宽, 页面 scrollWidth)）；若高度 > 16000 则分片
 //                       <页名>-full-0.png、-full-1.png …（report 里 segmented:true）
 //
@@ -37,7 +37,7 @@ import { detectAxureRuntime } from './detect-axure-runtime.mjs';
 const EXIT_OK = 0, EXIT_FAILED = 1, EXIT_NOT_RUN = 2;
 
 const USAGE = `用法: node scripts/fidelity/axure-official-preview.mjs --rp <file.rp> --out <dir>
-  [--version 9|11] [--viewport 1280x900] [--dpr 1] [--pages 页1,页2]
+  [--version 9|11] [--viewport 1440x900] [--dpr 1] [--pages 页1,页2]
 
 退出码: 0=completed  1=failed  2=not-run（环境不满足，不得当 pass）`;
 
@@ -60,7 +60,7 @@ function codedError(code, message) {
 }
 
 function parseArgs(argv) {
-  const a = { version: null, viewport: { width: 1280, height: 900 }, dpr: 1, pages: null, help: false };
+  const a = { version: null, viewport: { width: 1440, height: 900 }, dpr: 1, pages: null, help: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--help' || k === '-h') { a.help = true; continue; }
@@ -70,7 +70,7 @@ function parseArgs(argv) {
     else if (k === '--version') a.version = Number(next());
     else if (k === '--viewport') {
       const m = /^(\d+)x(\d+)$/.exec(next());
-      if (!m) throw codedError('E_ARGS', '--viewport 需要 WxH，如 1280x900');
+      if (!m) throw codedError('E_ARGS', '--viewport 需要 WxH，如 1440x900');
       a.viewport = { width: Number(m[1]), height: Number(m[2]) };
     } else if (k === '--dpr') a.dpr = Number(next());
     else if (k === '--pages') a.pages = next().split(',').map(s => s.trim()).filter(Boolean);
