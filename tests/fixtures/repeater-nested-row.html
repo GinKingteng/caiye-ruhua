@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>表格行嵌套组锚点</title>
+<style>
+  body{margin:0;padding:100px;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f6f8;color:#1f2a37}
+  .card{width:1100px;padding:40px;background:#fff;border-radius:12px;box-sizing:content-box}
+  h1{margin:0 0 6px;font-size:22px}
+  .sub{margin:0 0 18px;font-size:13px;color:#64748b}
+  table{width:1100px;table-layout:fixed;border-collapse:collapse}
+  th{background:#eef2f7;text-align:left;font-size:12px;color:#475569;padding:10px;box-sizing:border-box}
+  td{padding:10px;font-size:13px;border-top:1px solid #eef0f3;vertical-align:top;box-sizing:border-box}
+  td div{line-height:1.5}
+  .muted{color:#94a3b8;font-size:12px}
+  .amount{font-weight:700}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#e0edff;color:#2563eb;font-size:12px}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>订单列表</h1>
+    <p class="sub">前几列是嵌套多行结构（会变成嵌套 Layer），用来复现中继器锚点错位。</p>
+    <table id="orders">
+      <colgroup>
+        <col style="width:120px"><col style="width:260px"><col style="width:140px">
+        <col style="width:120px"><col style="width:200px"><col style="width:180px"><col style="width:80px">
+      </colgroup>
+      <thead>
+        <tr>
+          <th>编号</th><th>商品</th><th>客户</th><th>金额</th><th>备注</th><th>下单时间</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><div>ORD-001</div><div class="muted">微信支付</div></td>
+          <td><div>白桃乌龙冷萃茶</div><div class="muted">300ml×12瓶 · ×1</div></td>
+          <td><div>周雨桐</div><div class="muted">138****5621</div></td>
+          <td class="amount">¥129.90</td>
+          <td>请放快递柜</td>
+          <td>2026-12-30 09:42</td>
+          <td>查看</td>
+        </tr>
+        <tr>
+          <td><div>ORD-002</div><div class="muted">支付宝</div></td>
+          <td><div>明前龙井礼盒</div><div class="muted">250g · ×2</div></td>
+          <td><div>陈宇航</div><div class="muted">139****7340</div></td>
+          <td class="amount">¥239.00</td>
+          <td>工作日送达</td>
+          <td>2026-12-30 09:18</td>
+          <td>查看</td>
+        </tr>
+        <tr>
+          <td><div>ORD-003</div><div class="muted">微信支付</div></td>
+          <td><div>桂花乌龙</div><div class="muted">100g · ×3</div></td>
+          <td><div>苏婉清</div><div class="muted">186****2215</div></td>
+          <td class="amount">¥168.00</td>
+          <td>需要发票</td>
+          <td>2026-12-30 08:55</td>
+          <td>查看</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1440">
+<title>sticky/fixed 首屏位置</title>
+<style>
+  /* 复现用户页的共同写法：html 级 smooth 滚动 + 长页面 + sticky 页头 + fixed 底栏/悬浮按钮 */
+  html{scroll-behavior:smooth}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fb;color:#1f2a37}
+  .site-header{position:sticky;top:0;z-index:50;height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 28px;background:#0f172a;color:#fff}
+  .brand{font-size:16px;font-weight:700;letter-spacing:.02em}
+  .nav{display:flex;gap:18px;font-size:13px;color:#cbd5e1}
+  .hero{height:600px;padding:48px 28px;background:linear-gradient(135deg,#e0ecff,#f8fbff)}
+  .hero h1{margin:0 0 12px;font-size:32px}
+  .hero p{margin:0;color:#475569;font-size:14px;line-height:1.8}
+  .band{height:600px;padding:48px 28px;border-top:1px solid #e2e8f0}
+  .band.alt{background:#fff}
+  .band h2{margin:0 0 10px;font-size:22px}
+  .band p{margin:0;color:#64748b;font-size:14px;line-height:1.8}
+  .fixed-bar{position:fixed;left:0;right:0;bottom:0;z-index:60;display:flex;align-items:center;justify-content:space-between;padding:14px 28px;background:#111827;color:#fff;font-size:14px}
+  .fixed-bar button{border:0;border-radius:8px;padding:8px 16px;background:#2563eb;color:#fff;font-size:13px}
+  .float-help{position:fixed;right:24px;bottom:110px;z-index:55;width:56px;height:41px;display:flex;align-items:center;justify-content:center;border-radius:10px;background:#2563eb;color:#fff;font-size:12px;box-shadow:0 8px 20px rgba(37,99,235,.32)}
+  .tail{height:500px;padding:48px 28px;background:#0f172a;color:#cbd5e1}
+</style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand">STICKY HEADER 首屏页头</div>
+    <nav class="nav"><span>首页</span><span>产品</span><span>关于</span></nav>
+  </header>
+  <section class="hero">
+    <h1>首屏内容</h1>
+    <p>页面总高度超过 1500px，用来验证 sticky 页头与 fixed 底栏/悬浮按钮都按首屏视口的初始位置静态还原。</p>
+  </section>
+  <section class="band">
+    <h2>第一段长内容</h2>
+    <p>滚动预热会先滚到底部，再回顶；如果回顶仍受 smooth 动画影响，sticky 页头的坐标就会被量到页面底部附近。</p>
+  </section>
+  <section class="band alt">
+    <h2>第二段长内容</h2>
+    <p>fixed 底栏在首屏位于视口底部附近，不能被整体平移到整页底部。</p>
+  </section>
+  <footer class="tail">页尾内容</footer>
+  <div class="float-help">FLOAT HELP 悬浮帮助</div>
+  <nav class="fixed-bar">
+    <span>FIXED BOTTOM BAR 底部固定条</span>
+    <button type="button">返回顶部</button>
+  </nav>
+</body>
+</html>

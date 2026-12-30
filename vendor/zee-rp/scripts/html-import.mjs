@@ -636,6 +636,21 @@ async function extractInBrowserDom() {
 
     const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD', 'TITLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'SOURCE', 'TRACK']);
     const INLINE_TEXT_ONLY = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'U', 'SMALL', 'CODE', 'MARK', 'ABBR', 'TIME', 'SUP', 'SUB', 'BR']);
+    // 采集始终以首屏（scrollX/scrollY=0）为准：即使预热回顶被页面自定义滚动行为
+    // （如 html{scroll-behavior:smooth}）拖住，也在量坐标前强制瞬间回顶，保证
+    // sticky/fixed 量到的是首屏初始位置，而不是页面中段/底部滚动后的位置。
+    try {
+      if ((window.scrollX || 0) !== 0 || (window.scrollY || 0) !== 0) {
+        const rootEl = document.documentElement;
+        const prevHtml = rootEl ? rootEl.style.scrollBehavior : '';
+        const prevBody = document.body ? document.body.style.scrollBehavior : '';
+        try { if (rootEl) rootEl.style.scrollBehavior = 'auto'; } catch (e) {}
+        try { if (document.body) document.body.style.scrollBehavior = 'auto'; } catch (e) {}
+        try { window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); } catch (e) { try { window.scrollTo(0, 0); } catch (e2) {} }
+        try { if (rootEl) rootEl.style.scrollBehavior = prevHtml; } catch (e) {}
+        try { if (document.body) document.body.style.scrollBehavior = prevBody; } catch (e) {}
+      }
+    } catch (e) {}
     const sx = window.scrollX || 0;
     const sy = window.scrollY || 0;
     // 半像素网格：父与子用同一把尺子量化后再相减，relX 只在归一化时取整一次。
@@ -2748,12 +2763,9 @@ async function extractInBrowserDom() {
       } else {
         absX = snapHalf(rect.left + sx);
         absY = snapHalf(rect.top + sy);
-        // 固定底栏/悬浮按钮（position:fixed 且位于视口下半部）：整页静态还原时应落到整页底部，
-        // 否则长页面/展开滚动容器后它们固定在首屏位置压住下方内容。弹窗/抽屉内的 fixed 不处理。
-        try {
-          const fx = window.__ziFixedShift && window.__ziFixedShift.find(f => f.el === el || f.el.contains(el));
-          if (fx) absY = snapHalf(absY + fx.delta);
-        } catch (e) {}
+        // sticky/fixed（页头、底部 Tab、悬浮按钮）一律按首屏视口内的初始静态位置还原：
+        // 不再把 fixed 底栏/悬浮按钮整体平移到整页底部（用户要看到首屏位置；滚动固定行为
+        // 由 warning 如实告知）。回顶由 warmup + 采集前强制回顶保证 scrollY=0。
         w = Math.max(2, snapHalf(rect.width));
         h = Math.max(2, snapHalf(rect.height));
       }
@@ -4120,25 +4132,6 @@ async function extractInBrowserDom() {
       el.style.maxHeight = 'none';
       el.style.height = 'auto';
       el.style.overflowY = 'visible';
-    }
-  } catch (e) {}
-
-  // 固定底栏/悬浮按钮（position:fixed 且在视口下半部，排除弹窗/抽屉）：整页静态还原时整体落到整页底部，
-  // 否则展开滚动容器或长页面后它们留在首屏位置压住后续内容。记录祖先元素，walk 时子元素一并位移。
-  window.__ziFixedShift = [];
-  try {
-    const vh = window.innerHeight || 900;
-    const docH = Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
-    const delta = docH - vh;
-    if (delta > 16) {
-      for (const el of document.querySelectorAll('body *')) {
-        const ecs = getComputedStyle(el);
-        if (ecs.position !== 'fixed') continue;
-        if (el.closest && el.closest('dialog,.modal,.dialog,[role="dialog"],[class*="modal"],[class*="dialog"],[class*="drawer"]')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2 || r.top <= vh * 0.45) continue;
-        window.__ziFixedShift.push({ el, delta });
-      }
     }
   } catch (e) {}
 
@@ -5764,19 +5757,40 @@ async function warmupDynamicPage(page, { viewport = null, budgetMs = 3000, timeo
       return false;
     };
     await settle(600);                    // 首屏先稳定（替代原先固定 900ms 的白等）
+    // 预热期间一律瞬间滚动：页面若写了 html{scroll-behavior:smooth}，window.scrollTo(0,0)
+    // 会变成动画，settle 只看网络/DOM 变更会立刻返回、采集就落在滚动途中（sticky/fixed
+    // 被量到页面中段或底部）。这里临时把滚动行为改成 auto，滚完再恢复原内联样式。
+    const rootEl = document.documentElement;
+    const prevHtmlBehavior = rootEl ? rootEl.style.scrollBehavior : '';
+    const prevBodyBehavior = document.body ? document.body.style.scrollBehavior : '';
+    const forceScroll = (top) => {
+      try { if (rootEl) rootEl.style.scrollBehavior = 'auto'; } catch (e) {}
+      try { if (document.body) document.body.style.scrollBehavior = 'auto'; } catch (e) {}
+      try { window.scrollTo({ top, left: 0, behavior: 'instant' }); } catch (e) { try { window.scrollTo(0, top); } catch (e2) {} }
+      try { if (rootEl) rootEl.style.scrollBehavior = prevHtmlBehavior; } catch (e) {}
+      try { if (document.body) document.body.style.scrollBehavior = prevBodyBehavior; } catch (e) {}
+    };
+    const atTopNow = () => (window.scrollX || 0) === 0 && (window.scrollY || 0) === 0;
     let y = 0, steps = 0;
     const MAX_STEPS = 60;
     while (steps < MAX_STEPS && Date.now() < t0 + BUDGET) {
       const h = contentH();
       if (y >= h - 2) break;
       y = Math.min(h, y + Math.max(200, Math.floor(vh * 0.8)));
-      window.scrollTo(0, y);
+      forceScroll(y);
       steps++;
       await sleep(60);
       await settle(900);
     }
     const atBottom = y >= contentH() - 2;
-    window.scrollTo(0, 0);
+    // 回顶必须真正落地才算完成：smooth 动画不再依赖 settle（settle 并不观察滚动位置），
+    // 直接轮询 scrollY 直到为 0；中途兜底再强制一次瞬间回顶。
+    forceScroll(0);
+    for (let i = 0; i < 20 && !atTopNow(); i++) {
+      await sleep(50);
+      if (i === 4) forceScroll(0);
+    }
+    forceScroll(0);
     await settle(900);
     try { mo && mo.disconnect(); } catch (e) {}
     return {
@@ -5785,7 +5799,7 @@ async function warmupDynamicPage(page, { viewport = null, budgetMs = 3000, timeo
       atBottom,
       mutations: mut,
       resources: net(),
-      atTop: (window.scrollY || 0) === 0,
+      atTop: atTopNow(),
       elapsedMs: Date.now() - t0,
       budgetExhausted: Date.now() - t0 >= BUDGET,
     };
