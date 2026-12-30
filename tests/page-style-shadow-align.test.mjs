@@ -148,16 +148,18 @@ test('页面背景色/左对齐/原生阴影：rp 结构 + 官方渲染', { time
     assert.match(bodyCss, /background-color:\s*rgba\(245,\s*246,\s*247,\s*1\)/, '官方导出样式 body 应带背景色 rgba(245,246,247,1)');
     assert.match(bodyCss, /margin-left:\s*0/, '官方导出样式 body 应 margin-left:0（不居中）');
     assert.doesNotMatch(bodyCss, /margin-left:\s*auto/, '官方导出样式 body 不应再有 margin-left:auto');
-    // 官方 data.js 里卡片（bg-区块 2）的 outerShadow 应为原生阴影
+    // 官方 data.js 里卡片的 outerShadow 应为原生阴影。M4a 起带标题+边界的卡片组按「卡片-<标题>」
+    // 命名，背景随之叫 bg-卡片-*；旧命名 bg-区块 2 仍作为未语义化页面的兼容回退。
     let card = null;
     const walk = (o) => {
       if (!o || typeof o !== 'object') return;
       if (Array.isArray(o)) { o.forEach(walk); return; }
-      if (o.label === 'bg-区块 2') card = o;
+      if (o.label === 'bg-区块 2') card = card || o;
+      if (typeof o.label === 'string' && o.label.startsWith('bg-卡片-')) card = o;
       for (const k of Object.keys(o)) walk(o[k]);
     };
     walk(pageData.page);
-    assert.ok(card, '官方导出 data.js 应含卡片背景元件 bg-区块 2');
+    assert.ok(card, '官方导出 data.js 应含卡片背景元件（bg-卡片-* 或旧名 bg-区块 2）');
     // 裁剪窄页面时保留源页视口里的偏移（body padding 28px）：卡片 location 应是 (28,28)
     assert.equal(card.style.location?.x, 28, '官方导出卡片 x 应为 28（源页 body padding，不再被裁到 0）');
     assert.equal(card.style.location?.y, 28, '官方导出卡片 y 应为 28（源页 body padding，不再被裁到 0）');
