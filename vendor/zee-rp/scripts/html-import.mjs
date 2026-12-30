@@ -3877,10 +3877,111 @@ async function extractInBrowserDom() {
       }
       if (el.matches('a[href]')) behaviors.push({ nodeId: el.id || null, trigger: 'href', code: el.getAttribute('href') });
     }
-    const listener = /getElementById\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
-    for (const script of document.scripts) {
-      for (const binding of script.textContent.matchAll(listener)) {
-        behaviors.push({ nodeId: binding[1], trigger: binding[2], code: binding[0], scriptListener: true });
+    // JS 事件监听（addEventListener）：静态扫描页面脚本，变量绑定、querySelectorAll 循环/forEach
+    // 绑定的监听也要记成行为项（scriptListener）。以前只认 getElementById(...).addEventListener 直连，
+    // u10 的退出/开关/Tab 监听（全部经变量/循环绑定）完全没被 detected，用户只看到 href 5。
+    {
+      const listenerSeen = new WeakMap();
+      const listenerKeySeen = new Set();
+      const markListener = (el, event, code) => {
+        if (!el || !event) return;
+        const e = String(event).toLowerCase();
+        if (el === document || el === window) {
+          const key = (el === document ? 'document' : 'window') + '|' + e;
+          if (listenerKeySeen.has(key)) return;
+          listenerKeySeen.add(key);
+          behaviors.push({ nodeId: null, trigger: e, code: String(code || '').slice(0, 160), scriptListener: true });
+          return;
+        }
+        let set = listenerSeen.get(el);
+        if (!set) { set = new Set(); listenerSeen.set(el, set); }
+        if (set.has(e)) return;
+        set.add(e);
+        behaviors.push({ nodeId: ixId(el), trigger: e, code: String(code || '').slice(0, 160), scriptListener: true });
+      };
+      const qsa = (sel) => { try { return [...document.querySelectorAll(sel)]; } catch { return []; } };
+      const one = (sel) => { try { return document.querySelector(sel); } catch { return null; } };
+      const balancedEnd = (text, openIdx) => {
+        let depth = 0;
+        for (let i = openIdx; i < text.length; i++) {
+          const c = text[i];
+          if (c === '{') depth++;
+          else if (c === '}') { depth--; if (depth === 0) return i; }
+        }
+        return -1;
+      };
+      const declRe = /(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:document\.getElementById\(\s*['"]([^'"]+)['"]\s*\)|document\.querySelector(All)?\(\s*['"]([^'"]+)['"]\s*\)|document\.getElementsByClassName\(\s*['"]([^'"]+)['"]\s*\)|document\.getElementsByTagName\(\s*['"]([^'"]+)['"]\s*\)|\$\(\s*['"]([^'"]+)['"]\s*\))/g;
+      const listenersIn = (text) => {
+        declRe.lastIndex = 0;
+        // 直接链式：document.getElementById('x').addEventListener / document.querySelector('.x').addEventListener
+        let m;
+        const directById = /document\.getElementById\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directById.exec(text))) markListener(document.getElementById(m[1]), m[2], m[0]);
+        const directQs = /document\.querySelector\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directQs.exec(text))) markListener(one(m[1]), m[2], m[0]);
+        const directDollar = /\$\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directDollar.exec(text))) markListener(document.getElementById(m[1]), m[2], m[0]);
+        const directDoc = /document\.addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directDoc.exec(text))) markListener(document, m[1], m[0]);
+        const directWin = /window\.addEventListener\(\s*['"]([a-z]+)['"]/gi;
+        while ((m = directWin.exec(text))) markListener(window, m[1], m[0]);
+        // 变量声明：document.getElementById / querySelector / querySelectorAll / getElementsBy*, $('id')
+        const decls = new Map();
+        while ((m = declRe.exec(text))) {
+          const name = m[1];
+          if (m[2]) decls.set(name, { kind: 'id', value: m2(m[2]) });
+          else if (m[4]) decls.set(name, { kind: m[3] ? 'all' : 'one', value: m[4] });
+          else if (m[5]) decls.set(name, { kind: 'cls', value: m[5] });
+          else if (m[6]) decls.set(name, { kind: 'tag', value: m[6] });
+          else if (m[7]) decls.set(name, { kind: 'id', value: m[7] });
+        }
+        function m2(v) { return v; }
+        const resolveDecl = (d) => {
+          if (!d) return [];
+          if (d.kind === 'id') { const el = document.getElementById(d.value); return el ? [el] : []; }
+          if (d.kind === 'one') { const el = one(d.value); return el ? [el] : []; }
+          if (d.kind === 'all') return qsa(d.value);
+          if (d.kind === 'cls') { try { return [...document.getElementsByClassName(d.value)]; } catch { return []; } }
+          if (d.kind === 'tag') { try { return [...document.getElementsByTagName(d.value)]; } catch { return []; } }
+          return [];
+        };
+        for (const [name, d] of decls) {
+          const varListener = new RegExp('\\b' + name + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          while ((m = varListener.exec(text))) for (const el of resolveDecl(d)) markListener(el, m[1], m[0]);
+          const indexedListener = new RegExp('\\b' + name + '\\s*\\[[^\\]]+\\]\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          while ((m = indexedListener.exec(text))) for (const el of resolveDecl(d)) markListener(el, m[1], m[0]);
+          if (d.kind === 'all') {
+            const forEachVar = new RegExp('\\b' + name + '\\s*\\.forEach\\(\\s*function\\s*\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\)|\\b' + name + '\\s*\\.forEach\\(\\s*\\(?\\s*([A-Za-z_$][\\w$]*)\\s*\\)?\\s*=>', 'g');
+            while ((m = forEachVar.exec(text))) {
+              const param = m[1] || m[2];
+              const open = text.indexOf('{', forEachVar.lastIndex - 1);
+              if (!param || open < 0) continue;
+              const end = balancedEnd(text, open);
+              const body = end > open ? text.slice(open, end) : '';
+              const inner = new RegExp('\\b' + param + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+              let im;
+              while ((im = inner.exec(body))) for (const el of resolveDecl(d)) markListener(el, im[1], im[0]);
+              const forOf = new RegExp('for\\s*\\(\\s*(?:var|let|const)\\s+' + param + '\\s+of\\s+' + name + '\\s*\\)', 'g');
+            }
+          }
+        }
+        // document.querySelectorAll('sel').forEach(function(x){ x.addEventListener('ev', ...) })
+        const directForEach = /document\.querySelectorAll\(\s*['"]([^'"]+)['"]\s*\)\s*\.forEach\(\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>)/g;
+        while ((m = directForEach.exec(text))) {
+          const sel = m[1], param = m[2] || m[3];
+          const open = text.indexOf('{', directForEach.lastIndex - 1);
+          if (!param || open < 0) continue;
+          const end = balancedEnd(text, open);
+          const body = end > open ? text.slice(open, end) : '';
+          const inner = new RegExp('\\b' + param + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
+          let im;
+          while ((im = inner.exec(body))) for (const el of qsa(sel)) markListener(el, im[1], im[0]);
+        }
+      };
+      for (const script of document.scripts) {
+        const text = script.textContent || '';
+        if (!/addEventListener/.test(text)) continue;
+        try { listenersIn(text); } catch (e) {}
       }
     }
     // 预先提取图表数据：ECharts / Chart.js / Highcharts / 像素兜底
@@ -5819,8 +5920,12 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
       (node.on[event] ??= []).push(action);
       items.push({ nodeId: node.id, trigger: signal.trigger, status: 'converted', rp1Action: action });
     } else {
-      items.push({ nodeId: signal.nodeId, trigger: signal.trigger, status: 'dropped', source: code.slice(0, 160),
-        reason: !node ? '没有对应的可编辑源节点。' : '超出受支持的静态 DOM 动作范围。' });
+      items.push({ nodeId: signal.nodeId, trigger: signal.trigger, status: 'dropped',
+        ...(signal.scriptListener ? { scriptListener: true } : {}),
+        source: code.slice(0, 160),
+        reason: signal.scriptListener
+          ? 'JS 事件监听未转换：页面脚本通过 addEventListener 绑定，静态转换无法还原脚本行为。'
+          : !node ? '没有对应的可编辑源节点。' : '超出受支持的静态 DOM 动作范围。' });
     }
   }
   const converted = items.filter(item => item.status === 'converted').length;

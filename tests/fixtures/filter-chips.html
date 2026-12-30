@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>筛选芯片夹具 · 职位列表</title>
+<style>
+  body{margin:0;padding:24px;font:14px/1.6 -apple-system,"PingFang SC",sans-serif}
+  .filters{margin-bottom:16px}
+  .chips{display:flex;gap:8px}
+  .chip{padding:4px 12px;border:1px solid #cbd5e1;border-radius:99px;background:#fff;cursor:pointer}
+  .chip.active{background:#0e7a5f;color:#fff;border-color:#0e7a5f}
+  .job-card{padding:12px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:8px}
+</style>
+</head>
+<body>
+  <h1>职位筛选示例</h1>
+  <div class="filters">
+    <span class="filter-label">城市</span>
+    <div class="chips" id="cityChips">
+      <button class="chip active" type="button" data-city="all">全部</button>
+      <button class="chip" type="button" data-city="北京">北京</button>
+      <button class="chip" type="button" data-city="上海">上海</button>
+    </div>
+  </div>
+  <article class="job-card" data-city="北京">前端工程师 · 北京</article>
+  <article class="job-card" data-city="上海">产品经理 · 上海</article>
+  <article class="job-card" data-city="北京">数据分析师 · 北京</article>
+<script>
+(function () {
+  var chips = document.querySelectorAll('#cityChips .chip');
+  for (var i = 0; i < chips.length; i++) {
+    chips[i].addEventListener('click', function () {
+      var city = this.getAttribute('data-city');
+      for (var j = 0; j < chips.length; j++) chips[j].classList.toggle('active', chips[j] === this);
+      var cards = document.querySelectorAll('.job-card');
+      for (var k = 0; k < cards.length; k++) {
+        cards[k].hidden = city !== 'all' && cards[k].getAttribute('data-city') !== city;
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

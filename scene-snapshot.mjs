@@ -1320,36 +1320,81 @@ export function buildInteractionSummary({ rp1Text = '', importSummaries = [], me
     droppedActions: warnings.length,
   };
   if (Array.isArray(importSummaries) && importSummaries.length) {
-    let detected = 0, converted = 0, dropped = 0, skipped = 0;
+    // 口径：detected = converted + dropped + skipped，且 skippedByKind（未转换分类合计）≤ detected。
+    // 旧实现把 report.items 里的每条 dropped/panel-skipped 都记进 skippedByKind，却不计 detected；
+    // 面板折叠失败的诊断条目和 interactionsSkipped 也重复展开，u7 出现 detected 198 / 分类合计 258。
+    let rawDetected = 0, converted = 0, skipped = 0;
     const skippedByKind = {};
+    const droppedByKind = {};
+    const skippedOnlyByKind = {};
+    const listenersByEvent = {};
     const droppedItems = [];
+    let listenerDetected = 0;
     for (const sm of importSummaries) {
       if (!sm) continue;
       const br = sm.behaviorReport || {};
       const ir = sm.interactionReport || {};
-      detected += Number(br.detected) || 0; detected += Number(ir.detected) || 0;
-      converted += Number(br.converted) || 0; converted += Number(ir.converted) || 0;
-      dropped += Number(br.dropped) || 0; dropped += Number(ir.dropped) || 0;
-      for (const it of [...(br.items || []), ...(ir.items || [])]) {
-        if (!it || typeof it !== 'object') continue;
-        if (it.status === 'dropped' || it.status === 'panel-skipped' || it.skipped) {
+      const brDetected = Number(br.detected) || 0;
+      const brConverted = Number(br.converted) || 0;
+      const irDetected = Number(ir.detected) || 0;
+      const irConverted = Number(ir.converted) || 0;
+      rawDetected += brDetected + irDetected;
+      converted += brConverted + irConverted;
+      const countDropItems = (items, budget) => {
+        let left = Math.max(0, budget);
+        // dropped 优先；panel-skipped 多为折叠诊断条目，只有预算内（确实对应一条 detected 交互）才计数
+        const ordered = [...(items || [])].sort((a, b) => {
+          const rank = (x) => (x && x.status === 'dropped' ? 0 : 1);
+          return rank(a) - rank(b);
+        });
+        for (const it of ordered) {
+          if (left <= 0) break;
+          if (!it || typeof it !== 'object') continue;
+          if (!(it.status === 'dropped' || it.status === 'panel-skipped' || it.skipped || it.status === 'skipped')) continue;
           const k = String(it.kind || it.trigger || 'dropped');
-          skippedByKind[k] = (skippedByKind[k] || 0) + 1;
-          if (droppedItems.length < 20) droppedItems.push({ kind: k, reason: String(it.reason || it.source || '').slice(0, 160) });
+          droppedByKind[k] = (droppedByKind[k] || 0) + 1;
+          if (it.scriptListener) {
+            const ev = String(it.trigger || 'listener');
+            listenersByEvent[ev] = (listenersByEvent[ev] || 0) + 1;
+            listenerDetected++;
+          }
+          if (droppedItems.length < 20) droppedItems.push({
+            kind: k, reason: String(it.reason || it.source || '').slice(0, 160),
+            ...(it.scriptListener ? { jsListener: true } : {}),
+          });
+          left--;
         }
-      }
+      };
+      countDropItems(br.items, Math.max(0, brDetected - brConverted));
+      countDropItems(ir.items, Math.max(0, irDetected - irConverted));
       const sk = Array.isArray(sm.interactionsSkipped) ? sm.interactionsSkipped : [];
       skipped += sk.length;
       for (const s of sk) {
         const k = String((s && s.kind) || 'skipped');
-        skippedByKind[k] = (skippedByKind[k] || 0) + 1;
+        skippedOnlyByKind[k] = (skippedOnlyByKind[k] || 0) + 1;
       }
     }
-    out.detected = detected;
+    const dropped = Math.max(0, rawDetected - converted);
+    for (const [k, n] of Object.entries(droppedByKind)) skippedByKind[k] = (skippedByKind[k] || 0) + n;
+    for (const [k, n] of Object.entries(skippedOnlyByKind)) skippedByKind[k] = (skippedByKind[k] || 0) + n;
+    // 报告计数与条目数对不上时（旧数据/异常报告），用 other 补齐 dropped，保证等式成立
+    const dropCount = Object.values(droppedByKind).reduce((a, b) => a + b, 0);
+    if (dropCount < dropped) {
+      const rest = dropped - dropCount;
+      droppedByKind.other = (droppedByKind.other || 0) + rest;
+      skippedByKind.other = (skippedByKind.other || 0) + rest;
+    }
+    out.detected = converted + dropped + skipped;
     out.converted = converted;
     out.dropped = dropped;
     out.skipped = skipped;
     out.skippedByKind = skippedByKind;
+    out.droppedByKind = droppedByKind;
+    out.skippedOnlyByKind = skippedOnlyByKind;
+    if (listenerDetected > 0) {
+      out.listenersByEvent = listenersByEvent;
+      out.listenerDetected = listenerDetected;
+    }
     if (droppedItems.length) out.droppedItems = droppedItems;
   }
   if (layout) out.layout = layout;
