@@ -697,29 +697,15 @@ async function extractInBrowserDom() {
 
     // linear-gradient(...) → "135deg,#2F6FD8 0%,#7C4DFF 100%"
     // 颜色停靠点位置（如 hero 的 55%）必须保留：只留颜色的话中间色会落到 50%，与源页偏差明显。
-    // 只认单层线性渐变；repeating/radial/conic 返回 null，交给背景截图兜底。
-    const normGradient = bgImg => {
-      if (!bgImg || !/gradient/i.test(bgImg)) return null;
-      if (/repeating-(?:linear|radial|conic)-gradient/i.test(bgImg)) return null;
-      const m = bgImg.match(/(?:^|[^a-z-])linear-gradient\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
-      if (!m) return null;
-      let angle = 180;
+    // 线性渐变的停靠点解析（颜色 + 可选位置 %）。px 停靠点返回 null（交给纯色兜底）。
+    const parseStops = tokens => {
       const stops = [];
-      for (const tk of splitTop(m[1])) {
-        const t = tk.trim();
-        if (!t) continue;
-        if (/^-?\d*\.?\d+deg$/i.test(t)) { angle = parseFloat(t); continue; }
-        if (/^(to\s|left|right|top|bottom)/i.test(t)) {
-          const dirs = t.toLowerCase().split(/\s+/).slice(1);
-          const h = dirs.includes('right') ? 1 : (dirs.includes('left') ? -1 : 0);
-          const v = dirs.includes('bottom') ? 1 : (dirs.includes('top') ? -1 : 0);
-          const a = { '1,0': 90, '-1,0': 270, '0,1': 180, '0,-1': 0, '1,1': 135, '-1,1': 225, '1,-1': 45, '-1,-1': 315 }[`${h},${v}`];
-          if (a !== undefined) angle = a;
-          continue;
-        }
-        // 颜色 + 可选位置（%、px 只认 %；px 留给截图兜底不参与重排）
-        const stop = t.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})(?:\s+(-?\d*\.?\d+)%)?/);
+      for (const t of tokens) {
+        const tk = t.trim();
+        if (!tk) continue;
+        const stop = tk.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})(?:\s+(-?\d*\.?\d+)(%|px))?/);
         if (!stop) continue;
+        if (stop[3] === 'px') return null; // 非百分比位置：不硬算
         const color = toHex6(stop[1]);
         if (!color) continue;
         stops.push({ color, pos: stop[2] !== undefined ? Math.max(0, Math.min(100, parseFloat(stop[2]))) : null });
@@ -741,10 +727,156 @@ async function extractInBrowserDom() {
           } else i++;
         }
         for (let k = 1; k < pos.length; k++) if (pos[k] < pos[k - 1]) pos[k] = pos[k - 1];
-        const fmt = v => String(Math.round(v * 100) / 100);
-        return `${angle}deg,${stops.map((s, k) => `${s.color} ${fmt(pos[k])}%`).join(',')}`;
+        return stops.map((s, k) => `${s.color} ${Math.round(pos[k] * 100) / 100}%`).join(',');
       }
-      return `${angle}deg,${stops.map(s => s.color).join(',')}`;
+      return stops.map(s => s.color).join(',');
+    };
+
+    // 渐变归一化：
+    //   · linear-gradient → "135deg,#A 0%,#B 55%,#C 100%"（Axure 原生 linear-gradient）
+    //   · radial-gradient → "radial:cx%,cy%,rx%,ry%,#A 0%,#B 100%"（Axure 原生 radial-gradient：
+    //     RP 11 自带 Training/Prototype Starter.rp 的 Style PropList 实证有 fill-type:radial-gradient +
+    //     fill-center-point/fill-axis1/fill-axis2；axvg.mjs 也说明 angular 会被导入成线性）
+    //   · repeating-* / conic-gradient → null（原生表达不了，退回纯色首色兜底 + 明确 warning）
+    const normGradient = (bgImg, boxW, boxH) => {
+      if (!bgImg || !/gradient/i.test(bgImg)) return null;
+      if (/repeating-(?:linear|radial|conic)-gradient/i.test(bgImg)) return null;
+      const m = bgImg.match(/(?:^|[^a-z-])linear-gradient\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
+      if (m) {
+        let angle = 180;
+        const tokens = [];
+        for (const tk of splitTop(m[1])) {
+          const t = tk.trim();
+          if (!t) continue;
+          if (/^-?\d*\.?\d+deg$/i.test(t)) { angle = parseFloat(t); continue; }
+          if (/^(to\s|left|right|top|bottom)/i.test(t)) {
+            const dirs = t.toLowerCase().split(/\s+/).slice(1);
+            const h = dirs.includes('right') ? 1 : (dirs.includes('left') ? -1 : 0);
+            const v = dirs.includes('bottom') ? 1 : (dirs.includes('top') ? -1 : 0);
+            const a = { '1,0': 90, '-1,0': 270, '0,1': 180, '0,-1': 0, '1,1': 135, '-1,1': 225, '1,-1': 45, '-1,-1': 315 }[`${h},${v}`];
+            if (a !== undefined) angle = a;
+            continue;
+          }
+          tokens.push(t);
+        }
+        const stops = parseStops(tokens);
+        return stops ? `${angle}deg,${stops}` : null;
+      }
+      const rm = bgImg.match(/(?:^|[^a-z-])radial-gradient\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
+      if (!rm) return null;
+      const W = Math.max(1, Number(boxW) || 1), H = Math.max(1, Number(boxH) || 1);
+      const tokens = splitTop(rm[1]).map(t => t.trim()).filter(Boolean);
+      let shape = 'ellipse', sizeKind = 'farthest-corner', sizeVals = [], center = { x: 0.5, y: 0.5 };
+      const posWord = { left: 0, center: 50, right: 100, top: 0, bottom: 100 };
+      let firstStop = 0;
+      for (let i = 0; i < tokens.length; i++) {
+        if (/^(rgba?\(|#[0-9a-f])/i.test(tokens[i])) { firstStop = i; break; }
+        firstStop = i + 1;
+        const raw = tokens[i];
+        const at = raw.split(/\s+at\s+/i);
+        const geom = at.length > 1 ? at[0] : (/^at\s+/i.test(raw) ? '' : raw);
+        const pos = at.length > 1 ? at[1] : (/^at\s+/i.test(raw) ? raw.replace(/^at\s+/i, '') : '');
+        for (const w of geom.split(/\s+/).filter(Boolean)) {
+          if (w === 'circle' || w === 'ellipse') { shape = w; continue; }
+          if (/^(closest|farthest)-(side|corner)$/i.test(w)) { sizeKind = w.toLowerCase(); continue; }
+          const mm = w.match(/^(-?\d*\.?\d+)(px|%)$/i);
+          if (mm) sizeVals.push({ v: parseFloat(mm[1]), u: mm[2].toLowerCase() });
+        }
+        if (pos) {
+          const parts = pos.split(/\s+/).filter(Boolean);
+          const xRaw = parts[0] || '50%', yRaw = parts[1] || parts[0] || '50%';
+          const parseP = (s, vertical) => {
+            if (/^-?\d*\.?\d+%$/.test(s)) return Math.max(-2, Math.min(3, parseFloat(s) / 100));
+            if (/^-?\d*\.?\d+px$/i.test(s)) return parseFloat(s) / (vertical ? H : W);
+            const wd = String(s).toLowerCase();
+            if (wd in posWord) return posWord[wd] / 100;
+            return vertical ? (s ? 0.5 : 0.5) : 0.5;
+          };
+          center = { x: parseP(xRaw, false), y: parseP(yRaw, true) };
+        }
+      }
+      const stops = parseStops(tokens.slice(firstStop));
+      if (!stops) return null;
+      const cx = center.x * W, cy = center.y * H;
+      const dl = cx, dr = W - cx, dt = cy, db = H - cy;
+      const hyp = (dx, dy) => Math.sqrt(dx * dx + dy * dy);
+      const corners = [[dl, dt], [dr, dt], [dl, db], [dr, db]];
+      let rx, ry;
+      if (shape === 'circle' || (sizeVals.length < 2 && shape !== 'ellipse')) {
+        let r;
+        if (sizeVals.length === 1) r = sizeVals[0].u === 'px' ? sizeVals[0].v : sizeVals[0].v / 100 * Math.max(W, H);
+        else if (sizeKind === 'closest-side') r = Math.min(dl, dr, dt, db);
+        else if (sizeKind === 'farthest-side') r = Math.max(dl, dr, dt, db);
+        else if (sizeKind === 'closest-corner') r = Math.min(...corners.map(([a, b]) => hyp(a, b)));
+        else r = Math.max(...corners.map(([a, b]) => hyp(a, b)));
+        rx = ry = r;
+      } else if (sizeVals.length === 2) {
+        rx = sizeVals[0].u === 'px' ? sizeVals[0].v : sizeVals[0].v / 100 * W;
+        ry = sizeVals[1].u === 'px' ? sizeVals[1].v : sizeVals[1].v / 100 * H;
+      } else if (sizeKind === 'closest-side') {
+        rx = Math.min(dl, dr); ry = Math.min(dt, db);
+      } else if (sizeKind === 'farthest-side') {
+        rx = Math.max(dl, dr); ry = Math.max(dt, db);
+      } else {
+        // 椭圆 closest/farthest-corner：与盒子同宽高比，过最近的/最远的角点
+        const k = corners.map(([a, b]) => hyp(a / W, b / H));
+        const kk = sizeKind === 'closest-corner' ? Math.min(...k) : Math.max(...k);
+        rx = kk * W; ry = kk * H;
+      }
+      if (!(rx > 0)) rx = 1;
+      if (!(ry > 0)) ry = 1;
+      const f2 = v => String(Math.round(v * 100) / 100);
+      return `radial:${f2(center.x * 100)},${f2(center.y * 100)},${f2(rx / W * 100)},${f2(ry / H * 100)},${stops}`;
+    };
+
+    // 元素级 background-image:url(...)（不是页面整页背景）：按 background-size/position/repeat
+    // 在离屏 canvas 上复刻成一张位图 → 作为该元素的底层图片节点（现有链路没有别的地方会采它）。
+    const bgImageToDataUrl = async (el, cs, w, h) => {
+      try {
+        const bg = String(cs.backgroundImage || '');
+        // data URL 里可能带单引号（SVG 属性）→ 双引号包裹时不能在这里截断
+        const um = bg.match(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/);
+        if (!um) return null;
+        const bgUrlSrc = (um[1] || um[2] || um[3] || '').trim();
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = bgUrlSrc;
+        if (!img.complete || !img.naturalWidth) {
+          await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('bg image failed')); });
+        }
+        const iw = img.naturalWidth || 1, ih = img.naturalHeight || 1;
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        const sizeRaw = String(cs.backgroundSize || 'auto').split(',')[0].trim();
+        let dw = iw, dh = ih;
+        if (sizeRaw.startsWith('cover') || sizeRaw.startsWith('contain')) {
+          const s = sizeRaw.startsWith('cover') ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih);
+          dw = iw * s; dh = ih * s;
+        } else if (sizeRaw !== 'auto') {
+          const ps = sizeRaw.split(/\s+/);
+          const val = (s, base) => /%$/.test(s) ? parseFloat(s) / 100 * base : (parseFloat(s) || 0);
+          dw = ps[0] ? val(ps[0], w) : iw;
+          dh = ps[1] ? val(ps[1], h) : (ps[0] && !/%$/.test(ps[0]) ? dh : (ps[0] && /%$/.test(ps[0]) ? dh : dh));
+          if (ps.length === 1 && /%$/.test(ps[0])) dh = ih * (parseFloat(ps[0]) / 100 * w / iw);
+        }
+        const posRaw = String(cs.backgroundPosition || '0% 0%').split(',')[0].trim().split(/\s+/);
+        const posVal = (s, base, d) => {
+          if (/^-?\d*\.?\d+%$/.test(s)) return parseFloat(s) / 100 * (base - d);
+          if (/^-?\d*\.?\d+px$/i.test(s)) return parseFloat(s);
+          const kw = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+          return (String(s).toLowerCase() in kw) ? kw[String(s).toLowerCase()] * (base - d) : 0;
+        };
+        const ox = posVal(posRaw[0] || '0%', w, dw), oy = posVal(posRaw[1] || '50%', h, dh);
+        const rep = String(cs.backgroundRepeat || 'repeat').split(',')[0].trim();
+        const rx = /repeat/.test(rep) && !/no-repeat/.test(rep);
+        const ry = rep === 'repeat' || rep === 'repeat-y';
+        const x0 = rx ? ox - Math.ceil((ox + 1) / dw) * dw : ox;
+        const y0 = ry ? oy - Math.ceil((oy + 1) / dh) * dh : oy;
+        const x1 = rx ? w : ox + dw;
+        const y1 = ry ? h : oy + dh;
+        for (let y = y0; y < y1; y += dh) for (let x = x0; x < x1; x += dw) ctx.drawImage(img, x, y, dw, dh);
+        return c.toDataURL('image/png');
+      } catch { return null; }
     };
 
     // 按 object-fit 语义把图片画进元件框：cover 等比裁切、contain 等比留白、
@@ -754,10 +886,15 @@ async function extractInBrowserDom() {
         const r = el.getBoundingClientRect();
         const w = Math.max(1, Math.round(r.width || el.naturalWidth || 100));
         const h = Math.max(1, Math.round(r.height || el.naturalHeight || 100));
+        const iw0 = el.naturalWidth || (el.width || 0);
+        const ih0 = el.naturalHeight || (el.height || 0);
+        // 图片原始分辨率：源图比元件框更清晰时按（最多）2x 采样，别把 2x/高分辨率图压成框大小再放大变糊。
+        const ss = (iw0 > 0 && ih0 > 0) ? Math.max(1, Math.min(2, Math.min(iw0 / w, ih0 / h))) : 1;
         const c = document.createElement('canvas');
-        c.width = w;
-        c.height = h;
+        c.width = Math.max(1, Math.round(w * ss));
+        c.height = Math.max(1, Math.round(h * ss));
         const ctx = c.getContext('2d');
+        if (ss !== 1) ctx.scale(ss, ss);
         const mode = fit || 'fill';
         const iw = el.naturalWidth || (el.width || 0);
         const ih = el.naturalHeight || (el.height || 0);
@@ -972,6 +1109,18 @@ async function extractInBrowserDom() {
       } catch { return null; }
     };
 
+    // 样式兜底记录（不静默降级）：Axure 原生表达不了的 CSS 效果 → layout 栅格兜底或纯色兜底，
+    // 并在转换结果的 warnings 里逐条说明。每类最多记 12 条，避免大页面刷屏。
+    const styleFallbacks = [];
+    const styleFallbackCount = {};
+    const noteStyleFallback = (kind, el, detail) => {
+      if (styleFallbacks.length >= 60) return;
+      styleFallbackCount[kind] = (styleFallbackCount[kind] || 0) + 1;
+      if (styleFallbackCount[kind] > 12) return;
+      let text = '';
+      try { text = String((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim().slice(0, 24); } catch (e) {}
+      styleFallbacks.push({ kind, ...(text ? { text } : {}), ...(el && el.id ? { domId: el.id } : {}), ...(detail ? { detail } : {}) });
+    };
     let count = 0;
     const MAX_NODES = 6000;
     const labelTextForControl = el => {
@@ -1315,22 +1464,38 @@ async function extractInBrowserDom() {
       const maxR = Math.max(...vals);
       return maxR > 0 ? Math.round(maxR) : undefined;
     };
+    // 四角独立圆角：Axure 只有一个圆角槽位（DOA 71），四角不一致时 layout 会整块栅格成位图兜底。
+    const parseCornerRadii = cs => {
+      const vals = [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius]
+        .map(v => Math.round(parseFloat(v) || 0));
+      return (vals.some(v => v > 0) && new Set(vals).size > 1) ? vals : undefined;
+    };
 
     const extractBorders = cs => {
+      const styleOf = s => {
+        const v = String(cs['border' + s + 'Style'] || 'solid').toLowerCase();
+        return (v === 'dashed' || v === 'dotted') ? v : 'solid';
+      };
       const sides = [
-        ['top', parseFloat(cs.borderTopWidth) || 0, toHex(cs.borderTopColor)],
-        ['right', parseFloat(cs.borderRightWidth) || 0, toHex(cs.borderRightColor)],
-        ['bottom', parseFloat(cs.borderBottomWidth) || 0, toHex(cs.borderBottomColor)],
-        ['left', parseFloat(cs.borderLeftWidth) || 0, toHex(cs.borderLeftColor)],
+        ['top', parseFloat(cs.borderTopWidth) || 0, toHex(cs.borderTopColor), styleOf('Top')],
+        ['right', parseFloat(cs.borderRightWidth) || 0, toHex(cs.borderRightColor), styleOf('Right')],
+        ['bottom', parseFloat(cs.borderBottomWidth) || 0, toHex(cs.borderBottomColor), styleOf('Bottom')],
+        ['left', parseFloat(cs.borderLeftWidth) || 0, toHex(cs.borderLeftColor), styleOf('Left')],
       ].filter(([, w, col]) => w > 0 && col);
       if (!sides.length) return {};
-      if (sides.length === 4 && sides.every(s => Math.abs(s[1] - sides[0][1]) < 0.6 && s[2] === sides[0][2])) {
-        return { stroke: sides[0][2], strokeWidth: Math.max(1, Math.round(sides[0][1])) };
+      const sameStyle = sides.every(s => s[3] === sides[0][3]);
+      const uniform = sides.every(s => Math.abs(s[1] - sides[0][1]) < 0.6 && s[2] === sides[0][2]) && sameStyle;
+      if (uniform && sides[0][3] === 'solid') {
+        if (sides.length === 4) return { stroke: sides[0][2], strokeWidth: Math.max(1, Math.round(sides[0][1])) };
+        return { stroke: sides[0][2], strokeWidth: Math.max(1, Math.round(sides[0][1])), borderSides: sides.map(s => s[0]).join(' ') };
       }
+      // 虚线/点线、逐边不同颜色或线宽：Axure 原生只有一个描边槽位 + 边掩码（DOA 80），
+      // 表达不了 → 记 borderDetail，layout 用位图兜底（stroke/borderSides 仍给首边值作退化近似）。
       return {
         stroke: sides[0][2],
         strokeWidth: Math.max(1, Math.round(sides[0][1])),
         borderSides: sides.map(s => s[0]).join(' '),
+        borderDetail: sides.map(([side, w, col, style]) => ({ side, w: Math.round(w * 100) / 100, c: col, style })),
       };
     };
 
@@ -2161,20 +2326,60 @@ async function extractInBrowserDom() {
         h = Math.max(2, snapHalf(rect.height));
       }
 
+      // CSS transform 旋转 → Axure 原生旋转（DOA 50）：getBoundingClientRect 给的是旋转后的
+      // 包围盒，必须还原成未旋转盒子（offsetWidth/offsetHeight）+ 中心点 + 角度；
+      // scale/斜切原生表达不了 → 用包围盒近似 + warning（不静默）。
+      let cssRotation;
+      try {
+        const tfRaw = cs.transform;
+        const mm = tfRaw && tfRaw !== 'none' ? tfRaw.match(/matrix\(([^)]+)\)/) : null;
+        if (mm && !tableRect) {
+          const m6 = mm[1].split(',').map(Number);
+          const ang = Math.round(Math.atan2(m6[1], m6[0]) * 1800 / Math.PI) / 10;
+          const sxScale = Math.hypot(m6[0], m6[1]), syScale = Math.hypot(m6[2], m6[3]);
+          if (Math.abs(sxScale - 1) < 0.02 && Math.abs(syScale - 1) < 0.02 && Math.abs(ang) > 0.1) {
+            cssRotation = ang;
+            const ow = Math.max(2, el.offsetWidth || w), oh = Math.max(2, el.offsetHeight || h);
+            absX = snapHalf(rect.left + rect.width / 2 - ow / 2 + sx);
+            absY = snapHalf(rect.top + rect.height / 2 - oh / 2 + sy);
+            w = Math.max(2, Math.round(ow)); h = Math.max(2, Math.round(oh));
+          } else if (Math.abs(sxScale - 1) >= 0.02 || Math.abs(syScale - 1) >= 0.02) {
+            noteStyleFallback('transform-scale', el);
+          }
+        }
+      } catch (e) {}
+
       const bgImg = cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient')
         ? cs.backgroundImage
         : null;
       // 大面积渐变元素本身就是背景层（已单独截图垫底），fill 置空让截图透出来
       const vpArea = Math.max(1, (window.__ziVpW || 1280) * (window.__ziVpH || 900));
       const isBgLayer = !!bgImg && (rect.width * rect.height) >= vpArea * 0.6;
-      // 线性渐变走 Axure 原生渐变填充；解析不了（radial/conic）才退回把 CSS 串当填充色
-      const gradient = normGradient(bgImg);
+      // 线性/径向渐变走 Axure 原生渐变填充；conic/repeating 原生表达不了 → 纯色首色兜底 + warning
+      const gradient = normGradient(bgImg, rect.width, rect.height);
+      if (bgImg && !gradient) {
+        const kind = /conic-gradient/i.test(bgImg) ? 'conic-gradient' : (/repeating-/i.test(bgImg) ? 'repeating-gradient' : 'gradient-unsupported');
+        noteStyleFallback(kind, el, { css: String(bgImg).slice(0, 70) });
+      }
       const fill = isBgLayer ? undefined : (gradient ? toHex(cs.backgroundColor) : (bgImg || toHex(cs.backgroundColor)));
       const radius = parseRadius(cs);
+      const cornerRadii = parseCornerRadii(cs);
       const borders = extractBorders(cs);
+      if (cornerRadii) noteStyleFallback('corner-radii', el, { radii: cornerRadii.join(' ') });
+      if (borders.borderDetail) {
+        const dashed = borders.borderDetail.some(s => s.style && s.style !== 'solid');
+        noteStyleFallback(dashed ? 'border-style' : 'border-sides', el, { sides: borders.borderDetail.length });
+      }
       const shadow = cs.boxShadow && cs.boxShadow !== 'none' ? cs.boxShadow : undefined;
       const shadows = parseBoxShadow(cs.boxShadow);
+      if (Array.isArray(shadows) && shadows.length > 1) noteStyleFallback('multi-shadow', el, { count: shadows.length });
+      // 元素级背景图（url()）：按 background-size/position/repeat 画成位图，作为底层子图片节点
+      const bgUrl = /url\(/i.test(String(cs.backgroundImage || '')) ? await bgImageToDataUrl(el, cs, w, h) : null;
+      if (/url\(/i.test(String(cs.backgroundImage || '')) && !bgUrl) noteStyleFallback('background-image', el);
       const opacity = parseFloat(cs.opacity) < 0.99 ? Number(parseFloat(cs.opacity).toFixed(2)) : undefined;
+      const zRaw = cs.zIndex;
+      const zNum = zRaw && zRaw !== 'auto' ? Number(zRaw) : NaN;
+      const zVal = Number.isFinite(zNum) && cs.position !== 'static' ? zNum : undefined;
       const color = toHex(cs.color);
       const fontSize = Math.max(10, roundFontSize(parseFloat(cs.fontSize) || 14));
       const rawWeight = parseInt(cs.fontWeight, 10);
@@ -2218,11 +2423,15 @@ async function extractInBrowserDom() {
         ...(groupName ? { tableGroup: true, name: groupName } : {}),
         ...(fill ? { fill } : {}),
         ...(radius !== undefined ? { radius } : {}),
+        ...(cornerRadii ? { cornerRadii } : {}),
         ...borders,
         ...(shadow ? { shadow } : {}),
         ...(shadows ? { shadows } : {}),
         ...(gradient ? { gradient } : {}),
         ...(opacity !== undefined ? { opacity } : {}),
+        ...(cssRotation !== undefined ? { rotation: cssRotation } : {}),
+        ...(zVal !== undefined ? { z: zVal } : {}),
+        ...(bgUrl ? { elementBg: bgUrl } : {}),
       };
 
       // 纯图标 → 图片：image 类型不接受填充/圆角/描边这些盒子属性，带上会编译失败
@@ -2909,6 +3118,11 @@ async function extractInBrowserDom() {
               ],
             };
           }
+          // 元素级背景图 + 文字：文字标签留给外壳 box，底图由 normalize 按 elementBg 补在最底层
+          if (bgUrl) {
+            const { fill: _bf, stroke: _bs2, strokeWidth: _bsw, borderSides: _bbs, shadow: _bsh, shadows: _bshs, gradient: _bg, radius: _br, opacity: _bop, elementBg: _beb, domId: _bd, nav: _bn, ...labelBare } = labelNode;
+            return { ...base, kind: 'box', children: [{ ...labelBare, domId: null, nav: null }] };
+          }
           return labelNode;
         }
       }
@@ -2943,7 +3157,7 @@ async function extractInBrowserDom() {
           }
         }
       }
-      if (!children.length && !fill && !borders.stroke && !shadow && !shadows && !gradient) return null;
+      if (!children.length && !fill && !borders.stroke && !shadow && !shadows && !gradient && !bgUrl && !cornerRadii) return null;
       // 语义容器（nav/aside/header/main/footer/form/列表）：名字带进组，tableGroup 防塌陷吞名
       const semName = semanticGroupName(el);
       return { ...base, ...(semName ? { name: semName, tableGroup: true } : {}), kind: 'box', children };
@@ -3636,6 +3850,8 @@ async function extractInBrowserDom() {
       fixedBlocks,
       clippedBlocks,
       expandedScrolls,
+      styleFallbacks,
+      styleFallbackCounts: { ...styleFallbackCount },
       pageBg: (() => {
         try {
           const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
@@ -3782,6 +3998,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     && !cur.gradient
     && cur.radius === undefined
     && cur.opacity === undefined
+    && !cur.elementBg
     && Array.isArray(cur.children)
     && cur.children.length === 1
     && cur !== state.rootRef
@@ -3888,6 +4105,11 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
   else if (cur.shadow) out.shadow = cur.shadow;
   if (cur.gradient) out.gradient = cur.gradient;
   if (cur.opacity !== undefined) out.opacity = cur.opacity;
+  // 样式兜底用的附加信息（layout 消费；rplang 白名单已放行）：
+  //   cornerRadii 四角独立圆角、borderDetail 逐边颜色/线宽/虚实、z 层叠顺序
+  if (Array.isArray(cur.cornerRadii) && cur.cornerRadii.length === 4) out.cornerRadii = cur.cornerRadii.slice();
+  if (Array.isArray(cur.borderDetail) && cur.borderDetail.length) out.borderDetail = cur.borderDetail;
+  if (typeof cur.z === 'number' && Number.isFinite(cur.z)) out.z = cur.z;
 
   // 图表级 SVG：把精确路径挂到 out.paths，交给 native-scene 写成 Axure 自定义形状
   // （Shape:300 + ControlPoints），不 return，位置/尺寸/颜色继续走正常 box 流程。
@@ -4066,6 +4288,17 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
       .map(ch => normalizeImportedTree(ch, cur.absX, cur.absY, state))
       .filter(Boolean);
     if (state.parentOf) for (const ch of out.children) state.parentOf.set(ch.id, out);
+  }
+  // 元素级背景图：最底层补一张图片子节点（layout 里排在文字/子内容之下）。
+  if (cur.elementBg && out.type === 'box' && !out.paths) {
+    const bgNode = normalizeImportedTree({
+      kind: 'image', dataUrl: cur.elementBg, alt: 'ELEMENT_BG', absX: cur.absX, absY: cur.absY, w: cur.w, h: cur.h, domId: null,
+    }, cur.absX, cur.absY, state);
+    if (bgNode) {
+      out.children = out.children || [];
+      out.children.unshift(bgNode);
+      if (state.parentOf) state.parentOf.set(bgNode.id, out);
+    }
   }
   state.nodeCount++;
   if (process.env.PROTO_DEBUG && out.paths) console.error('[out.paths]', out.id, out.type, 'n=', out.paths.length);
@@ -5077,6 +5310,8 @@ sys.stdout.write(spec_to_dsl(json.loads(sys.stdin.read())))
         clippedBlocks: Array.isArray(extracted.clippedBlocks) ? extracted.clippedBlocks : [],
         expandedScrolls: Array.isArray(extracted.expandedScrolls) ? extracted.expandedScrolls : [],
         nativeTableSkipped: Array.isArray(extracted.nativeTableSkipped) ? extracted.nativeTableSkipped : [],
+        styleFallbacks: Array.isArray(extracted.styleFallbacks) ? extracted.styleFallbacks : [],
+        styleFallbackCounts: extracted.styleFallbackCounts && typeof extracted.styleFallbackCounts === 'object' ? extracted.styleFallbackCounts : {},
         formControlCount: state.formControlCount,
         imageCount: state.imageCount,
         svgCount: state.svgCount,

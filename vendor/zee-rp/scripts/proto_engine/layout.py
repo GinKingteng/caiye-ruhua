@@ -789,6 +789,16 @@ def _grad_vec(gradient, w=None, h=None):
     CSS 的渐变线长度 L = |w·sin a| + |h·cos a|（gradient line 经过中心、两端在 box 角上），
     非正方形/非 90° 倍数时旧实现把端点固定在 ±0.5 归一化位置，会让颜色停靠点偏位；
     给到尺寸后按 CSS 规范算真实端点（可超出 0..1，Axure 原生同样允许轴线越界）。"""
+    if isinstance(gradient, dict) and gradient.get("type") == "radial":
+        # 径向渐变：center 是中心点，axis1/axis2 是两条半径轴的端点（归一化坐标，
+        # 对应 Axure Style 的 fill-center-point / fill-axis1 / fill-axis2）
+        c = gradient.get("center") or {}
+        rr = gradient.get("radii") or {}
+        cx, cy = float(c.get("x", 0.5)), float(c.get("y", 0.5))
+        rx, ry = float(rr.get("x", 0.5)), float(rr.get("y", 0.5))
+        return {"from": {"x": round(cx, 4), "y": round(cy, 4)},
+                "to": {"x": round(cx + rx, 4), "y": round(cy, 4)},
+                "axis2": {"x": round(cx, 4), "y": round(cy + ry, 4)}}
     try:
         a = float(gradient.get("angle", 180.0))
     except (TypeError, ValueError):
@@ -1014,7 +1024,7 @@ def make_axvg_vector_shape(item_id, name, x, y, w, h, fill_hex=None, stroke_hex=
         "borderSides": bs_mask if strokes else 0,
         "strokePattern": [],
         **({"gradient": gradient} if gradient else {}),
-        "backgroundFills": ([{"type": 2, "enabled": True, "gradientType": 0, **_grad_vec(gradient, w, h),
+        "backgroundFills": ([{"type": 2, "enabled": True, "gradientType": 1 if gradient.get("type") == "radial" else 0, **_grad_vec(gradient, w, h),
                               "stops": [{"color": hex_to_rgb_float(c, alpha) if isinstance(c, str) else c, "offset": o}
                                         for c, o in zip(gradient["colors"], gradient["offsets"])]}]
                              if gradient else bg_fills),
@@ -1179,12 +1189,78 @@ _CSS_DIRECTION_ANGLES = {"to top": 0.0, "to top right": 45.0, "to right": 90.0, 
                          "to bottom": 180.0, "to bottom left": 225.0, "to left": 270.0, "to top left": 315.0}
 
 
+def _gradient_stops(entries, theme_dict):
+    """[(color, pos)] → (colors, offsets)；不足两色返回 None。
+    CSS 规则：首停靠点缺省 0、末停靠点缺省 1、中间缺省按相邻已知位置线性补全；
+    出现位置回退时钳到前一个停靠点（与浏览器计算值一致）。"""
+    colors, positions = [], []
+    for val, pos in entries:
+        c = resolve_color(val, theme_dict) if isinstance(val, str) else None
+        if not c:
+            continue
+        colors.append(c)
+        try:
+            positions.append(None if pos is None else max(0.0, min(1.0, float(pos))))
+        except (TypeError, ValueError):
+            positions.append(None)
+    if len(colors) < 2:
+        return None
+    n = len(colors)
+    if positions[0] is None:
+        positions[0] = 0.0
+    if positions[-1] is None:
+        positions[-1] = 1.0
+    i = 0
+    while i < n:
+        if positions[i] is None:
+            j = i
+            while j < n and positions[j] is None:
+                j += 1
+            start, end = positions[i - 1], positions[j]
+            steps = j - i + 1
+            for k in range(i, j):
+                positions[k] = start + (end - start) * (k - i + 1) / steps
+            i = j
+        else:
+            i += 1
+    for i in range(1, n):
+        if positions[i] < positions[i - 1]:
+            positions[i] = positions[i - 1]
+    return colors, [round(v, 4) for v in positions]
+
+
 def _parse_gradient_spec(node, theme_dict):
     """把 `gradient:"135deg,#A 0%,#B 55%,#C 100%"` 解析成结构化渐变；返回 None 表示不适用。
-    兼容旧的无位置写法（等分停靠点）和 dict 形式（{angle, colors, offsets} / {angle, stops}）。"""
+    兼容旧的无位置写法（等分停靠点）和 dict 形式（{angle, colors, offsets} / {angle, stops}）。
+    径向：`gradient:"radial:cx%,cy%,rx%,ry%,#A 0%,#B 100%"` → {type:'radial', center, radii, colors, offsets}。"""
     raw = node.get("gradient")
     if not raw:
         return None
+    # 径向渐变（Axure 原生 radial-gradient：fill-center-point + fill-axis1 + fill-axis2）
+    if isinstance(raw, str) and raw.strip().lower().startswith("radial:"):
+        body = raw.strip()[len("radial:"):]
+        tokens = [t.strip() for t in _split_css_top_commas(body) if t.strip()]
+        if len(tokens) < 6:
+            return None
+        try:
+            cx, cy = float(tokens[0]) / 100.0, float(tokens[1]) / 100.0
+            rx, ry = max(0.0, float(tokens[2]) / 100.0), max(0.0, float(tokens[3]) / 100.0)
+        except (TypeError, ValueError):
+            return None
+        entries = []
+        for tok in tokens[4:]:
+            pos = None
+            m = re.search(r"\s+(-?\d+(?:\.\d+)?)%\s*$", tok)
+            if m:
+                pos = float(m.group(1)) / 100.0
+                tok = tok[:m.start()].strip()
+            entries.append((tok, pos))
+        resolved = _gradient_stops(entries, theme_dict)
+        if not resolved or rx <= 0 or ry <= 0:
+            return None
+        return {"type": "radial", "center": {"x": round(cx, 4), "y": round(cy, 4)},
+                "radii": {"x": round(rx, 4), "y": round(ry, 4)},
+                "colors": resolved[0], "offsets": resolved[1]}
     angle, entries = 180.0, []
     if isinstance(raw, str):
         text = raw.strip()
@@ -1208,6 +1284,18 @@ def _parse_gradient_spec(node, theme_dict):
                 tok = tok[:m.start()].strip()
             entries.append((tok, pos))
     elif isinstance(raw, dict):
+        if raw.get("type") == "radial":
+            resolved = _gradient_stops(
+                [(c, (raw.get("offsets") or [None] * len(raw.get("colors") or []))[i]
+                  if i < len(raw.get("offsets") or []) else None)
+                 for i, c in enumerate(raw.get("colors") or [])], theme_dict)
+            if not resolved:
+                return None
+            c = raw.get("center") or {}
+            rr = raw.get("radii") or {}
+            return {"type": "radial", "center": {"x": float(c.get("x", 0.5)), "y": float(c.get("y", 0.5))},
+                    "radii": {"x": float(rr.get("x", 0.5)), "y": float(rr.get("y", 0.5))},
+                    "colors": resolved[0], "offsets": resolved[1]}
         try:
             angle = float(raw.get("angle", 180))
         except (TypeError, ValueError):
@@ -1223,46 +1311,112 @@ def _parse_gradient_spec(node, theme_dict):
                     entries.append((p.get("color"), p.get("offset")))
                 else:
                     entries.append((p, None))
-    colors, positions = [], []
-    for val, pos in entries:
-        c = resolve_color(val, theme_dict) if isinstance(val, str) else None
-        if not c:
-            continue
-        colors.append(c)
-        try:
-            positions.append(None if pos is None else max(0.0, min(1.0, float(pos))))
-        except (TypeError, ValueError):
-            positions.append(None)
-    if len(colors) < 2:
+    resolved = _gradient_stops(entries, theme_dict)
+    if not resolved:
         return None
-    n = len(colors)
-    # CSS 规则：首停靠点缺省 0、末停靠点缺省 1、中间缺省按相邻已知位置线性补全；
-    # 出现位置回退时钳到前一个停靠点（与浏览器计算值一致）。
-    if positions[0] is None:
-        positions[0] = 0.0
-    if positions[-1] is None:
-        positions[-1] = 1.0
-    i = 0
-    while i < n:
-        if positions[i] is None:
-            j = i
-            while j < n and positions[j] is None:
-                j += 1
-            start, end = positions[i - 1], positions[j]
-            steps = j - i + 1
-            for k in range(i, j):
-                positions[k] = start + (end - start) * (k - i + 1) / steps
-            i = j
-        else:
-            i += 1
-    for i in range(1, n):
-        if positions[i] < positions[i - 1]:
-            positions[i] = positions[i - 1]
-    offsets = [round(v, 4) for v in positions]
-    return {"type": "linear", "angle": angle, "colors": colors, "offsets": offsets}
+    return {"type": "linear", "angle": angle, "colors": resolved[0], "offsets": resolved[1]}
 
 def _has_optical_fx(node):
     return any(node.get(k) for k in ("backdropBlur", "aurora", "gradient", "shadow", "innerGlow", "noise"))
+
+
+def _corner_radii_px(node, w, h, rad):
+    """四角半径（像素，[tl,tr,br,bl]）；没有 cornerRadii 时用统一 radius。"""
+    vals = node.get("cornerRadii")
+    if isinstance(vals, (list, tuple)) and len(vals) == 4:
+        try:
+            out = [max(0.0, float(v or 0)) for v in vals]
+        except (TypeError, ValueError):
+            out = [float(rad or 0)] * 4
+    else:
+        out = [float(rad or 0)] * 4
+    lim = max(0.0, min(w, h) / 2.0)
+    return [min(v, lim) for v in out]
+
+
+def _rounded_mask(size, radii):
+    """四角可各自不同半径的圆角矩形蒙版（L 模式，255 = 不透明）。radii 为像素 [tl,tr,br,bl]。"""
+    W, H = max(1, int(size[0])), max(1, int(size[1]))
+    tl, tr, br, bl = [max(0, int(round(v))) for v in radii]
+    lim = max(0, min(W, H) // 2)
+    tl, tr, br, bl = min(tl, lim), min(tr, lim), min(br, lim), min(bl, lim)
+    m = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(m)
+    d.rectangle([tl, 0, W - 1 - tr, H - 1], fill=255)
+    d.rectangle([0, tl, W - 1, H - 1 - bl], fill=255)
+    if tl > 0:
+        d.pieslice([0, 0, 2 * tl - 1, 2 * tl - 1], 180, 270, fill=255)
+    if tr > 0:
+        d.pieslice([W - 2 * tr, 0, W - 1, 2 * tr - 1], 270, 360, fill=255)
+    if br > 0:
+        d.pieslice([W - 2 * br, H - 2 * br, W - 1, H - 1], 0, 90, fill=255)
+    if bl > 0:
+        d.pieslice([0, H - 2 * bl, 2 * bl - 1, H - 1], 90, 180, fill=255)
+    return m
+
+
+def _dash_segments(a, b, on, off):
+    """沿线段 a→b 按 on/off 长度切出实线段，返回 [(x0,y0,x1,y1), ...]。"""
+    import math as _m
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = _m.hypot(dx, dy)
+    if length <= 0 or on <= 0:
+        return []
+    ux, uy = dx / length, dy / length
+    segs, pos = [], 0.0
+    while pos < length:
+        end = min(length, pos + on)
+        segs.append((a[0] + ux * pos, a[1] + uy * pos, a[0] + ux * end, a[1] + uy * end))
+        pos += on + max(0.0, off)
+    return segs
+
+
+def _draw_detail_borders(draw, W, H, radii, border_detail, alpha_node):
+    """按 borderDetail 逐边画边框（支持逐边颜色/线宽与 dashed/dotted）。坐标为 2x 画布像素。"""
+    tl, tr, br, bl = radii
+    for b in border_detail:
+        if not isinstance(b, dict):
+            continue
+        bw = float(b.get("w") or 0)
+        if bw <= 0:
+            continue
+        color = hex_to_rgba_tuple(b.get("c") or "#000000", alpha_node)
+        style = str(b.get("style") or "solid").lower()
+        side = str(b.get("side") or "").lower()
+        thick = max(1, int(round(bw * 2)))
+        if side == "top":
+            a, c = (tl, thick / 2.0), (W - tr, thick / 2.0)
+        elif side == "bottom":
+            a, c = (bl, H - 1 - thick / 2.0), (W - br, H - 1 - thick / 2.0)
+        elif side == "left":
+            a, c = (thick / 2.0, tl), (thick / 2.0, H - bl)
+        elif side == "right":
+            a, c = (W - 1 - thick / 2.0, tr), (W - 1 - thick / 2.0, H - br)
+        else:
+            continue
+        if style == "solid":
+            draw.line([a, c], fill=color, width=thick)
+        else:
+            on = thick * 3 if style == "dashed" else thick
+            gap = thick * 2 if style == "dashed" else thick
+            for (x0, y0, x1, y1) in _dash_segments(a, c, on, gap):
+                draw.line([(x0, y0), (x1, y1)], fill=color, width=thick)
+    # 圆角弧段：用该边的颜色/线宽补圆弧（近似；直边上的虚线不受影响）
+    def side_style(side):
+        for b in border_detail:
+            if str(b.get("side") or "").lower() == side and float(b.get("w") or 0) > 0:
+                return hex_to_rgba_tuple(b.get("c") or "#000000", alpha_node), max(1, int(round(float(b.get("w") or 1) * 2)))
+        return None, 0
+    for side, box, rr, s, e in (
+        ("top", [0, 0, 2 * tl, 2 * tl], tl, 180, 270),
+        ("right", [W - 2 * tr, 0, W, 2 * tr], tr, 270, 360),
+        ("bottom", [W - 2 * br, H - 2 * br, W, H], br, 0, 90),
+        ("left", [0, H - 2 * bl, 2 * bl, H], bl, 90, 180),
+    ):
+        if rr > 1:
+            cc, cw = side_style(side)
+            if cc:
+                draw.arc(box, s, e, fill=cc, width=cw)
 
 
 def _native_fx_only(node):
@@ -1290,6 +1444,17 @@ def _encode_pil_png(img):
 def _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dict, backdrop_canvas):
     w, h = max(1, int(round(nw))), max(1, int(round(nh)))
     r = max(0, min(int(round(rad or 0)), min(w, h) // 2))
+    radii = _corner_radii_px(node, w, h, rad)
+    # 阴影要画到元件框外：按每张阴影的偏移+模糊+扩散算出外扩 padding（无阴影时 0，行为不变）
+    shadows_fx = [s for s in (node.get("shadow") or []) if isinstance(s, dict)]
+    pad = 0
+    for _sh in shadows_fx:
+        _blur = float(_sh.get("blur") or 0)
+        _spread = max(0.0, float(_sh.get("spread") or 0))
+        _ox = abs(float(_sh.get("x") or 0))
+        _oy = abs(float(_sh.get("y") or 0))
+        pad = max(pad, int(math.ceil(max(_ox, _oy) + _spread + _blur * 1.6 + 3)))
+    pad = min(180, pad)
     alpha_node = float(node.get("opacity", 1.0))
     bw, bh = backdrop_canvas.size
     cx0, cy0 = max(0, min(bw - 1, int(nx))), max(0, min(bh - 1, int(ny)))
@@ -1370,22 +1535,79 @@ def _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dic
                 grain_layer.paste(tile, (tx, ty))
         surface = Image.alpha_composite(surface, grain_layer)
     s2 = surface.resize((w * 2, h * 2), Image.Resampling.BILINEAR)
-    mask = Image.new("L", (w * 2, h * 2), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w * 2 - 1, h * 2 - 1], radius=r * 2, fill=255)
-    out = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
-    out.paste(s2, (0, 0), mask)
-    od = ImageDraw.Draw(out, "RGBA")
+    mask = _rounded_mask((w * 2, h * 2), [rv * 2 for rv in radii])
+    content = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+    content.paste(s2, (0, 0), mask)
+    od = ImageDraw.Draw(content, "RGBA")
     ig = node.get("innerGlow")
     if ig or (blur_px > 0 and ig is not False):
         ig_a = float(ig) if isinstance(ig, (int, float)) else 0.28
         ig_col = hex_to_rgba_tuple(resolve_color(ig, theme_dict), 0.35) if isinstance(ig, str) else (255, 255, 255, int(round(min(1.0, ig_a) * 255)))
         od.rounded_rectangle([2, 2, w * 2 - 3, h * 2 - 3], radius=max(0, r * 2 - 2), outline=ig_col, width=2)
-    if stroke_h and stroke_h != "transparent":
+    bd = node.get("borderDetail")
+    if isinstance(bd, list) and bd:
+        _draw_detail_borders(od, w * 2, h * 2, [rv * 2 for rv in radii], bd, alpha_node)
+    elif stroke_h and stroke_h != "transparent":
         sw = max(1, int(round(float(node.get("strokeWidth", 1)) * 2)))
         sc = hex_to_rgba_tuple(stroke_h, alpha_node)
-        od.rounded_rectangle([0, 0, w * 2 - 1, h * 2 - 1], radius=r * 2, outline=sc, width=sw)
-    backdrop_canvas.alpha_composite(out.resize((w, h), Image.Resampling.LANCZOS), (cx0, cy0))
-    return _encode_pil_png(out)
+        if len(set(int(round(v)) for v in radii)) == 1:
+            od.rounded_rectangle([0, 0, w * 2 - 1, h * 2 - 1], radius=r * 2, outline=sc, width=sw)
+        else:
+            # 四角半径不一致但描边统一：用外蒙版 - 内缩蒙版画描边环
+            inner = _rounded_mask((w * 2, h * 2), [max(0.0, rv * 2 - sw) for rv in radii])
+            outer = _rounded_mask((w * 2, h * 2), [rv * 2 for rv in radii])
+            ring = ImageChops.subtract(outer, inner)
+            ring_col = Image.new("RGBA", (w * 2, h * 2), sc)
+            content.alpha_composite(Image.composite(ring_col, Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0)), ring))
+    # 内阴影：形状内、偏移后的形状外的区域，模糊后裁在形状内（inset shadow）
+    for _sh in shadows_fx:
+        if str(_sh.get("type")) != "inner":
+            continue
+        _sx = float(_sh.get("x") or 0) * 2
+        _sy = float(_sh.get("y") or 0) * 2
+        _spread = max(0.0, float(_sh.get("spread") or 0)) * 2
+        _blur = max(0.0, float(_sh.get("blur") or 0)) * 2
+        _col = hex_to_rgba_tuple(_sh.get("color") or "#000000", float(_sh.get("opacity", 0.25) if _sh.get("opacity") is not None else 0.25))
+        _outer = _rounded_mask((w * 2, h * 2), [rv * 2 for rv in radii])
+        _hole = _rounded_mask((w * 2, h * 2), [max(0.0, rv * 2 - _spread) for rv in radii])
+        _cut = Image.new("L", (w * 2, h * 2), 0)
+        _cut.paste(_hole, (int(round(_sx)), int(round(_sy))))
+        _ring = _outer
+        _cutin = ImageChops.multiply(_cut, _outer)
+        _ring = ImageChops.multiply(_outer, ImageChops.invert(_cutin))
+        if _blur > 0:
+            _ring = _ring.filter(ImageFilter.GaussianBlur(radius=_blur))
+            _ring = ImageChops.multiply(_ring, _outer)
+        _lay = Image.new("RGBA", (w * 2, h * 2), (_col[0], _col[1], _col[2], 0))
+        _lay.putalpha(_ring.point(lambda v: int(v * _col[3] / 255)))
+        content = Image.alpha_composite(content, _lay)
+    W2, H2 = (w + 2 * pad) * 2, (h + 2 * pad) * 2
+    out = Image.new("RGBA", (W2, H2), (0, 0, 0, 0))
+    # 外阴影：先画在内容下面（可多张叠加）
+    for _sh in shadows_fx:
+        if str(_sh.get("type")) == "inner":
+            continue
+        _col = hex_to_rgba_tuple(_sh.get("color") or "#000000", float(_sh.get("opacity", 0.25) if _sh.get("opacity") is not None else 0.25))
+        _sx = float(_sh.get("x") or 0) * 2
+        _sy = float(_sh.get("y") or 0) * 2
+        _spread = float(_sh.get("spread") or 0) * 2
+        _blur = max(0.0, float(_sh.get("blur") or 0) * 2)
+        _mw, _mh = max(1, int(round(w * 2 + _spread * 2))), max(1, int(round(h * 2 + _spread * 2)))
+        _m = _rounded_mask((_mw, _mh), [max(0.0, rv * 2 + _spread) for rv in radii])
+        _layer_mask = Image.new("L", (W2, H2), 0)
+        _pos = (int(round(pad * 2 + _sx - _spread)), int(round(pad * 2 + _sy - _spread)))
+        _layer_mask.paste(_m, _pos)
+        if _blur > 0:
+            _layer_mask = _layer_mask.filter(ImageFilter.GaussianBlur(radius=_blur))
+        _lay = Image.new("RGBA", (W2, H2), (_col[0], _col[1], _col[2], 0))
+        _lay.putalpha(_layer_mask.point(lambda v: int(v * _col[3] / 255)))
+        out = Image.alpha_composite(out, _lay)
+    out.alpha_composite(content, dest=(pad * 2, pad * 2))
+    try:
+        backdrop_canvas.alpha_composite(out.resize((w + 2 * pad, h + 2 * pad), Image.Resampling.LANCZOS), (cx0 - pad, cy0 - pad))
+    except Exception:
+        pass
+    return _encode_pil_png(out) + (pad,)
 
 
 def _render_vector_icon(icon_name, w, h, color_hex, stroke_w=1.8):
@@ -1946,14 +2168,15 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                         modal_targets.append(bg_box_name)
                         modal_targets.append(name)
                     if has_opt:
-                        opt_k, opt_b64 = _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dict, backdrop_canvas)
+                        opt_k, opt_b64, opt_pad = _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dict, backdrop_canvas)
                         image_map[opt_k] = opt_b64
+                        _ox, _oy, _ow, _oh = nx - opt_pad, ny - opt_pad, nw + opt_pad * 2, nh + opt_pad * 2
                         flat_spec_children.append({
-                            "kind": "image", "name": bg_box_name, "x": nx, "y": ny, "w": nw, "h": nh,
+                            "kind": "image", "name": bg_box_name, "x": _ox, "y": _oy, "w": _ow, "h": _oh,
                             "imageKey": opt_k, "b64": opt_b64, "fill": fill_h, "stroke": stroke_h, "radius": rad, "inModal": cur_modal,
                             **({"gradient": node["gradient"]} if node.get("gradient") else {}),
                         })
-                        bg_shape = make_axvg_image_shape(next_id(), bg_box_name, nx, ny, nw, nh, opt_k)
+                        bg_shape = make_axvg_image_shape(next_id(), bg_box_name, _ox, _oy, _ow, _oh, opt_k)
                     else:
                         flat_spec_children.append({
                             "kind": "rect", "name": bg_box_name, "x": nx, "y": ny, "w": nw, "h": nh,
@@ -2044,14 +2267,15 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
         elif _has_optical_fx(node) and not _native_fx_only(node):
             if cur_modal:
                 modal_targets.append(bg_name)
-            opt_k, opt_b64 = _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dict, backdrop_canvas)
+            opt_k, opt_b64, opt_pad = _render_optical_layer(node, nx, ny, nw, nh, fill_h, stroke_h, rad, theme_dict, backdrop_canvas)
             image_map[opt_k] = opt_b64
+            _ox, _oy, _ow, _oh = nx - opt_pad, ny - opt_pad, nw + opt_pad * 2, nh + opt_pad * 2
             flat_spec_children.append({
-                "kind": "image", "name": bg_name, "_geometryOwner": name, "x": nx, "y": ny, "w": nw, "h": nh,
+                "kind": "image", "name": bg_name, "_geometryOwner": name, "x": _ox, "y": _oy, "w": _ow, "h": _oh,
                 "imageKey": opt_k, "b64": opt_b64, "fill": fill_h, "stroke": stroke_h, "radius": rad, "inModal": cur_modal,
                 **({"gradient": node["gradient"]} if node.get("gradient") else {}),
             })
-            child_items.append(make_axvg_image_shape(next_id(), bg_name, nx, ny, nw, nh, opt_k))
+            child_items.append(make_axvg_image_shape(next_id(), bg_name, _ox, _oy, _ow, _oh, opt_k))
         elif fill_h or stroke_h:
             if cur_modal:
                 modal_targets.append(bg_name)

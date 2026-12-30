@@ -564,7 +564,9 @@ COLOR_TOKENS = {"bg", "surface", "surface-2", "surface-3", "sidebar-bg", "sideba
 GEOMETRY = {"x", "y", "w", "h", "flex", "colSpan", "rowSpan", "right", "bottom", "anchor", "z",
             "after", "afterGap", "alignX", "pin", "pinGap"}
 STYLE_EXTRAS = {"rotation", "opacity", "strokeWidth", "borderSides", "borderTop", "borderBottom", "borderLeft", "borderRight",
-                "backdropBlur", "shadow", "gradient", "aurora", "noise", "innerGlow"}
+                "backdropBlur", "shadow", "gradient", "aurora", "noise", "innerGlow",
+                # HTML 导入的样式兜底细节（layout 消费）：四角独立圆角 / 逐边边框颜色线宽虚实
+                "cornerRadii", "borderDetail"}
 TEXT = {"text", "fontFamily", "fontSize", "size", "fontWeight", "weight", "color", "align", "letterSpacing", "italic", "underline", "strikethrough", "spans",
         # 文字样式升级（P0-2）：垂直对齐、空白处理、省略号、强制断词、大小写变换、文字阴影、
         # 以及逐边文本内边距。均为可选字段，缺省行为与旧版一致。
