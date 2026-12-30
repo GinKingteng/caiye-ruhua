@@ -695,24 +695,56 @@ async function extractInBrowserDom() {
       return out.length ? out : null;
     };
 
-    // linear-gradient(...) → "135deg,#2F6FD8,#7C4DFF"
-    // 只认单层线性渐变；radial/conic 返回 null，交给背景截图兜底
+    // linear-gradient(...) → "135deg,#2F6FD8 0%,#7C4DFF 100%"
+    // 颜色停靠点位置（如 hero 的 55%）必须保留：只留颜色的话中间色会落到 50%，与源页偏差明显。
+    // 只认单层线性渐变；repeating/radial/conic 返回 null，交给背景截图兜底。
     const normGradient = bgImg => {
       if (!bgImg || !/gradient/i.test(bgImg)) return null;
-      const m = bgImg.match(/linear-gradient\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
+      if (/repeating-(?:linear|radial|conic)-gradient/i.test(bgImg)) return null;
+      const m = bgImg.match(/(?:^|[^a-z-])linear-gradient\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
       if (!m) return null;
       let angle = 180;
-      const cols = [];
+      const stops = [];
       for (const tk of splitTop(m[1])) {
         const t = tk.trim();
         if (!t) continue;
         if (/^-?\d*\.?\d+deg$/i.test(t)) { angle = parseFloat(t); continue; }
-        if (/^(to\s|left|right|top|bottom)/i.test(t)) continue;      // 方向关键字：按默认角度处理
-        const stop = t.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})/);
-        const h = stop ? toHex6(stop[1]) : null;
-        if (h) cols.push(h);
+        if (/^(to\s|left|right|top|bottom)/i.test(t)) {
+          const dirs = t.toLowerCase().split(/\s+/).slice(1);
+          const h = dirs.includes('right') ? 1 : (dirs.includes('left') ? -1 : 0);
+          const v = dirs.includes('bottom') ? 1 : (dirs.includes('top') ? -1 : 0);
+          const a = { '1,0': 90, '-1,0': 270, '0,1': 180, '0,-1': 0, '1,1': 135, '-1,1': 225, '1,-1': 45, '-1,-1': 315 }[`${h},${v}`];
+          if (a !== undefined) angle = a;
+          continue;
+        }
+        // 颜色 + 可选位置（%、px 只认 %；px 留给截图兜底不参与重排）
+        const stop = t.match(/^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8})(?:\s+(-?\d*\.?\d+)%)?/);
+        if (!stop) continue;
+        const color = toHex6(stop[1]);
+        if (!color) continue;
+        stops.push({ color, pos: stop[2] !== undefined ? Math.max(0, Math.min(100, parseFloat(stop[2]))) : null });
       }
-      return cols.length >= 2 ? `${angle}deg,${cols.join(',')}` : null;
+      if (stops.length < 2) return null;
+      if (stops.some(s => s.pos !== null)) {
+        // 按 CSS 规则补全：首 0、尾 100、中间缺失按相邻已知位置线性插值，回退位置钳住
+        const pos = stops.map(s => s.pos);
+        if (pos[0] === null) pos[0] = 0;
+        if (pos[pos.length - 1] === null) pos[pos.length - 1] = 100;
+        let i = 0;
+        while (i < pos.length) {
+          if (pos[i] === null) {
+            let j = i;
+            while (j < pos.length && pos[j] === null) j++;
+            const start = pos[i - 1], end = pos[j], steps = j - i + 1;
+            for (let k = i; k < j; k++) pos[k] = start + (end - start) * (k - i + 1) / steps;
+            i = j;
+          } else i++;
+        }
+        for (let k = 1; k < pos.length; k++) if (pos[k] < pos[k - 1]) pos[k] = pos[k - 1];
+        const fmt = v => String(Math.round(v * 100) / 100);
+        return `${angle}deg,${stops.map((s, k) => `${s.color} ${fmt(pos[k])}%`).join(',')}`;
+      }
+      return `${angle}deg,${stops.map(s => s.color).join(',')}`;
     };
 
     // 按 object-fit 语义把图片画进元件框：cover 等比裁切、contain 等比留白、
@@ -1055,7 +1087,8 @@ async function extractInBrowserDom() {
               r2.setStart(n, sg.i); r2.setEnd(n, sg.i + sg.s.length);
               const pr = r2.getBoundingClientRect();
               if (pr.width < 1 || pr.height < 1) continue;
-              const dataUrl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+              const gl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+              const dataUrl = gl && gl.dataUrl;
               if (dataUrl) emojiPieces.push({ dataUrl, absX: snapHalf(pr.left + sx), absY: snapHalf(pr.top + sy), w: Math.max(1, Math.round(pr.width)), h: Math.max(1, Math.round(pr.height)) });
             }
           }
@@ -1227,14 +1260,30 @@ async function extractInBrowserDom() {
       return { text, rows: lines.length, lineStep, iconOnly: lines.length === 1 && (isIconOnly(lines[0]) || isEmojiOnly(lines[0])) };
     };
 
-    // 纯图标元素 → 画成图片（canvas 里画 emoji，Axure 侧就是一张透明底小图）
+    // 纯图标元素 → 画成图片（canvas 里画 emoji/单色符号，Axure 侧就是一张透明底小图）
+    // 质量要点：按源页 fontSize 渲染、固定 4x 超采样（之前用元素盒宽当字号上限：
+    // ▦ 盒宽 12px 时被压到 10.8px、⚙ 盒宽 8px 时被压到 7.2px，官方导出里糊成
+    // 实心方块/小点；dpr 取设备值在 headless/导出端通常为 1，没有抗锯齿余量）。
     const glyphToImage = (glyph, rect, cs, fontSize, fontWeight) => {
       try {
         glyph = String(glyph == null ? '' : glyph).trim();
         if (!glyph || glyph.length > 8) return null;
-        const dpr = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)));
-        const cw = Math.max(1, Math.round(rect.width));
-        const ch = Math.max(1, Math.round(rect.height));
+        const dpr = 4;
+        const cw0 = Math.max(1, Math.round(rect.width));
+        const ch0 = Math.max(1, Math.round(rect.height));
+        // 先量字形：字体回退到 Apple Symbols / Segoe UI Symbol 后 advance 可能比源页盒宽
+        // 大 1~4px。画布/图片节点放宽到字形实际宽度（并在元素中心对齐），既不缩字号也不裁边；
+        // 之前按盒宽硬缩会把 ☺ ⚙ ↗ 画小一号。
+        const fs = Math.max(8, fontSize || 14);
+        const SYMBOL_FONTS = '"Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", "Noto Sans Symbols", "DejaVu Sans"';
+        const glyphStack = `${SYMBOL_FONTS}, ${fontFamilyOf(cs)}`;
+        let gw = 0;
+        try {
+          const m = document.createElement('canvas').getContext('2d');
+          if (m) { m.font = `${fontWeight || 400} ${fs}px ${glyphStack}`; gw = m.measureText(glyph).width; }
+        } catch {}
+        const cw = Math.max(cw0, Math.ceil(gw + 1));
+        const ch = Math.max(ch0, Math.ceil(fs * 1.3));
         const c = document.createElement('canvas');
         c.width = cw * dpr;
         c.height = ch * dpr;
@@ -1243,8 +1292,10 @@ async function extractInBrowserDom() {
         ctx.scale(dpr, dpr);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const fs = Math.max(8, Math.min(fontSize || 14, ch * 0.9, cw * 0.9));
-        ctx.font = `${fontWeight || 400} ${fs}px ${fontFamilyOf(cs)}`;
+        // 单色 Unicode 符号（▦ ☰ ☺ ↗ ⚙ ⌕ …）在源页里由 Chrome 自动回退到系统符号字体
+        // （mac 是 Apple Symbols），canvas 的字体回退与 DOM 不完全一致（☺/⚙ 会落到更小的
+        // 字形）；这里显式前置跨平台符号字体链，没有该字形的 emoji 继续回退到原字体栈。
+        ctx.font = `${fontWeight || 400} ${fs}px ${glyphStack}`;
         ctx.fillStyle = toHex(cs.color) || '#333333';
         ctx.fillText(glyph, cw / 2, ch / 2);
         // 空图保护：字体画不出 emoji 时别交白图给 Axure
@@ -1252,7 +1303,7 @@ async function extractInBrowserDom() {
         const px = ctx.getImageData(0, 0, c.width, c.height).data;
         for (let i = 3; i < px.length; i += 4) { if (px[i] > 8 && ++ink > 20) break; }
         if (ink <= 20) return null;
-        return c.toDataURL('image/png');
+        return { dataUrl: c.toDataURL('image/png'), w: cw, h: ch };
       } catch { return null; }
     };
     const iconToImage = (el, rect, cs, fontSize, fontWeight) => glyphToImage((el.textContent || '').trim(), rect, cs, fontSize, fontWeight);
@@ -2175,9 +2226,11 @@ async function extractInBrowserDom() {
       };
 
       // 纯图标 → 图片：image 类型不接受填充/圆角/描边这些盒子属性，带上会编译失败
-      const iconNode = dataUrl => ({
+      const iconNode = (dataUrl, ow, oh) => ({
         domId: base.domId, nav: base.nav || null, tag: base.tag,
-        absX: base.absX, absY: base.absY, w: base.w, h: base.h,
+        absX: snapHalf(base.absX + (base.w - (ow ?? base.w)) / 2),
+        absY: snapHalf(base.absY + (base.h - (oh ?? base.h)) / 2),
+        w: ow ?? base.w, h: oh ?? base.h,
         kind: 'image', dataUrl, alt: 'emoji-icon',
       });
 
@@ -2391,10 +2444,10 @@ async function extractInBrowserDom() {
         && !el.closest('button,a,label');
       if (tag === 'BUTTON' || el.getAttribute('role') === 'button' || (tag === 'A' && onlyInlineChildren(el)) || fakeBtn) {
         const lt = labelText(el, fontSize, cs);
-        // 纯图标按钮（🔄 🔔 …）：画成图片贴回原位，不要留一个「按钮」字样
+        // 纯图标按钮（🔄 🔔 ▦ ☺ ↗ ⚙ …）：画成图片贴回原位
         if (lt.iconOnly && STRIP_EMOJI) {
-          const dataUrl = iconToImage(el, rect, cs, fontSize, fontWeight);
-          if (dataUrl) return iconNode(dataUrl);
+          const icon = iconToImage(el, rect, cs, fontSize, fontWeight);
+          if (icon) return iconNode(icon.dataUrl, icon.w, icon.h);
         }
         // 混合按钮（emoji + 文字，如「📍 全部区域 · 5 项任务 ▾」）：button 原生文本走字体，
         // emoji 在导出端常渲染成空白/方框。把 emoji 拆成小图、其余文字拆成 label 子块装进同尺寸
@@ -2433,8 +2486,9 @@ async function extractInBrowserDom() {
                 if (pr.width < 1 || pr.height < 1) continue;
                 const ax = snapHalf(pr.left + sx), ay = snapHalf(pr.top + sy);
                 if (g.emoji) {
-                  const du = glyphToImage(raw.slice(s0, e0), pr, pcs, Math.round(parseFloat(pcs.fontSize) || fontSize), Number(pcs.fontWeight) || fontWeight);
-                  if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
+                  const gl = glyphToImage(raw.slice(s0, e0), pr, pcs, Math.round(parseFloat(pcs.fontSize) || fontSize), Number(pcs.fontWeight) || fontWeight);
+                  const du = gl && gl.dataUrl;
+                  if (du) kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'image', alt: 'emoji-icon', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width)), h: Math.max(8, Math.round(pr.height)), dataUrl: du });
                 } else {
                   kids.push({ domId: null, nav: null, tag: 'SPAN', kind: 'label', absX: ax, absY: ay, x: ax - base.absX, y: ay - base.absY, w: Math.max(8, Math.round(pr.width) + 8), h: Math.max(8, Math.ceil(pr.height) + 2), text: applyTextTransform(raw.slice(s0, e0), pcs.textTransform), color: toHex(pcs.color) || color || '#333333', fontSize: roundFontSize(parseFloat(pcs.fontSize) || fontSize), fontWeight: Number(pcs.fontWeight) || fontWeight, ...(pcs.fontFamily ? { fontFamily: pcs.fontFamily } : {}), ...textStyleAttrs(pcs), textPaddingX: 0 });
                 }
@@ -2653,10 +2707,10 @@ async function extractInBrowserDom() {
               };
             }
           }
-          // 纯图标（⚡ 🔔 ☰ 🌙 …）：转成图片，别留成一个漂着的符号文本块
+          // 纯图标（⚡ 🔔 ▦ ☺ ↗ ⚙ …）：转成高分辨率图片，别留成一个漂着的符号文本块
           if (lt.iconOnly && STRIP_EMOJI) {
-            const dataUrl = iconToImage(el, rect, cs, fontSize, fontWeight);
-            if (dataUrl) return iconNode(dataUrl);
+            const icon = iconToImage(el, rect, cs, fontSize, fontWeight);
+            if (icon) return iconNode(icon.dataUrl, icon.w, icon.h);
           }
           // 混合文本里的 emoji（如通知铃铛 🔔 + 角标数字、菜单「📈 负荷分析」）：
           // 单独的 emoji 文本在 Axure/PIL 字体栈里常是零墨水的缺字，且拼进正文会撑歪行框。
@@ -2686,7 +2740,8 @@ async function extractInBrowserDom() {
                   r2.setStart(tn, sg.i); r2.setEnd(tn, sg.i + sg.s.length);
                   const pr = r2.getBoundingClientRect();
                   if (pr.width < 1 || pr.height < 1) continue;
-                  const dataUrl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+                  const gl = glyphToImage(sg.s, pr, cs, fontSize, fontWeight);
+                  const dataUrl = gl && gl.dataUrl;
                   if (dataUrl) emojiPieces.push({ dataUrl, absX: snapHalf(pr.left + sx), absY: snapHalf(pr.top + sy), w: Math.max(1, Math.round(pr.width)), h: Math.max(1, Math.round(pr.height)) });
                 }
               }

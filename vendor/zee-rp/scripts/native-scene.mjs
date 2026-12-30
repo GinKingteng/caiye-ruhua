@@ -72,20 +72,34 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
     return ((channel(c.a ?? 1) << 24) | (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b)) >>> 0;
   };
   const paint = c => map({ 'fill-type': str('solid'), 'fill-color': int(c ? color(c) : 0) });
-  // 渐变填充：候选编码由 GRADIENT_ENCODING 选择，用于实测 RP9 真实接受的形状
-  const paintGradient = g => {
-    const enc = process.env.GRADIENT_ENCODING || 'solid';
-    const cols = (g.colors || []).map(hex => int(color(typeof hex === 'string' ? { r: parseInt(hex.slice(1,3),16)/255, g: parseInt(hex.slice(3,5),16)/255, b: parseInt(hex.slice(5,7),16)/255, a: 1 } : hex)));
-    // 默认降级为纯色（取第一个色）：4 种渐变候选编码在 RP9 上实测都会让 Axure 打开报错，
-    // 保证“能打开”优先；颜色仍是渐变的起始色，视觉差异最小。需要实验时用 GRADIENT_ENCODING 切回 A/B/C/D。
+  // 渐变填充：编码取自 Axure RP 11 自带元件库（Default.rplib / Sample UI patterns.rplib /
+  // Training/Prototype Starter.rp）里真实存在的原生结构：
+  //   fill-type = "linear-gradient"（带连字符！旧候选 "linearGradient"/"gradient" 官方不认，
+  //   这也是之前 RP9 实测「候选编码会崩」的原因）
+  //   fill-center-point / fill-axis1 = 归一化起止点，fill-offsets / fill-colors 一一对应
+  //   （fill-angle 官方保存的样本恒为 0，方向由中心点与轴线决定）
+  // 默认走原生；GRADIENT_ENCODING=solid 可强制退回纯色（调试/兜底用）。
+  const rgbOf = hex => {
+    if (hex && typeof hex === 'object') return hex;
+    const h = String(hex || '#000000').replace('#', '');
+    return { r: parseInt(h.slice(0, 2), 16) / 255, g: parseInt(h.slice(2, 4), 16) / 255, b: parseInt(h.slice(4, 6), 16) / 255, a: h.length >= 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1 };
+  };
+  const paintGradient = (g, fill) => {
+    const enc = process.env.GRADIENT_ENCODING || 'native';
+    const colors = g.colors || [];
+    const offsets = g.offsets && g.offsets.length === colors.length ? g.offsets : colors.map((_, i) => (colors.length > 1 ? i / (colors.length - 1) : 0));
+    const cols = colors.map(hex => int(color(rgbOf(hex))));
     if (enc === 'solid') return map({ 'fill-type': str('solid'), 'fill-color': cols[0] ?? int(0) });
-    const offs = (g.offsets || []).map(v => f64(v));
-    const angle = f64(g.angle ?? 180);
-    if (enc === 'A') return map({ 'fill-type': str('linearGradient'), 'fill-colors': list(cols), 'fill-offsets': list(offs), 'fill-angle': angle });
-    if (enc === 'B') return map({ 'fill-type': str('linearGradient'), stops: list(cols.map((c, i) => map({ color: c, offset: offs[i] || f64(0) }))), angle });
-    if (enc === 'C') return map({ 'fill-type': str('gradient'), 'fill-colors': list(cols), 'fill-offsets': list(offs), 'fill-angle': angle });
-    if (enc === 'D') return map({ 'fill-type': str('linearGradient'), 'fill-colors': list(cols), 'fill-offsets': list(offs) });
-    return map({ 'fill-type': str('linearGradient'), 'fill-colors': list(cols), 'fill-offsets': list(offs), 'fill-angle': angle });
+    const from = fill?.from ?? g.from ?? { x: 0, y: 0 };
+    const to = fill?.to ?? g.to ?? { x: 1, y: 1 };
+    return map({
+      'fill-type': str('linear-gradient'),
+      'fill-center-point': map({ X: f64(from.x), Y: f64(from.y) }),
+      'fill-axis1': map({ X: f64(to.x), Y: f64(to.y) }),
+      'fill-angle': f64(0),
+      'fill-offsets': list(offsets.map(v => f64(v))),
+      'fill-colors': list(cols),
+    });
   };
   function style(id, item, kind) {
     const hasDefaults = kind !== 'Layer';
@@ -103,15 +117,16 @@ export function writeNativeSceneGraph(graph, strings, scene, docGraph, { append 
     put(101, xy(r.location.x, r.location.y));
     if (item.rotation) put(50, f64(item.rotation)); // 原生旋转（度），Axure 保存/预览均消费
     if (kind !== 'Layer') {
-      const fillColor = item.backgroundFills?.[0]?.type === 1 ? item.backgroundFills[0].color : null;
+      const firstFill = item.backgroundFills?.[0];
+      const fillColor = firstFill?.type === 1 ? firstFill.color : null;
       const strokeColor = item.strokes?.[0]?.fill?.color;
-      const hasVisibleFill = Boolean(fillColor && (fillColor.a ?? 1) > 0);
+      const hasVisibleFill = Boolean(fillColor && (fillColor.a ?? 1) > 0) || Boolean(item.gradient && firstFill?.type === 2);
       const hasVisibleStroke = Boolean(item.strokes?.length && (item.strokeThickness ?? 0) > 0 && strokeColor && (strokeColor.a ?? 1) > 0);
       put(105, map({ Width: f64(r.size.width), Height: f64(r.size.height) }));
       put(70, f64(item.opacity ?? 1));
       put(71, f64((hasVisibleFill || hasVisibleStroke) ? (item.corners?.[0] ?? 0) : 0));
       put(80, int(0)); // no phantom border sides
-      put(7, item.gradient ? paintGradient(item.gradient) : paint(fillColor));
+      put(7, item.gradient ? paintGradient(item.gradient, firstFill) : paint(fillColor));
       put(8, paint(strokeColor));
       put(15, f64(item.strokes?.length ? item.strokeThickness : 0));
       put(10, int(item.textAlignment ?? 0));
