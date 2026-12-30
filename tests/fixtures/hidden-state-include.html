@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>初始隐藏内容入稿</title>
+<style>
+body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;background:#f5f7fb;padding:24px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:20px;margin-bottom:16px;max-width:560px}
+.hidden-block{display:none}
+.secret-vis{visibility:hidden}
+.mask{position:fixed;inset:0;background:rgba(16,24,40,.45);display:flex;align-items:flex-start;justify-content:center;padding:44px 20px 28px;z-index:50}
+.hidden2{display:none!important}
+.modal-wrap{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px}
+.modal-wrap[hidden]{display:none}
+.dialog{background:#fff;border-radius:16px;padding:24px;width:360px;box-shadow:0 24px 64px rgba(16,24,40,.28)}
+.err{display:none;margin-top:5px;font-size:12px;color:#c0392b}
+.field input{width:100%;height:38px;border:1px solid #d0d5dd;border-radius:8px;padding:0 10px;box-sizing:border-box}
+button{height:38px;padding:0 16px;border:1px solid #d0d5dd;border-radius:8px;background:#fff}
+</style></head>
+<body>
+<div class="card">
+  <h3>可见活动标题</h3>
+  <p>可见活动正文</p>
+</div>
+
+<div class="card hidden-block" id="successBox">
+  <h3>报名信息已提交</h3>
+  <p>报名编号：MD2026123001</p>
+  <button type="button" id="resetBtn">重新填写一份</button>
+</div>
+
+<div class="field">
+  <label for="phone">家长手机号</label>
+  <input id="phone" type="tel">
+  <span class="err" role="alert" style="display:none">请填写家长手机号</span>
+</div>
+
+<div class="card secret-vis" id="visSecret">
+  <p>仅视觉隐藏的说明文字</p>
+</div>
+
+<div class="mask hidden2" id="taskMask" aria-hidden="true">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <h3>子任务</h3>
+    <p>活动记录</p>
+    <button type="button">关闭</button>
+  </div>
+</div>
+
+<div class="modal-wrap" id="logoutOverlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <h3>确认退出</h3>
+    <p>退出后需重新登录</p>
+    <button type="button" id="confirmLogout">确认退出</button>
+    <button type="button">取消</button>
+  </div>
+</div>
+
+<div id="transparentBox" style="opacity:0">
+  <h3>订单详情</h3>
+  <input type="text" value="订单备注">
+</div>
+
+<div id="nestedHidden" class="card hidden-block">
+  <h3>嵌套隐藏外层</h3>
+  <div style="display:none">
+    <p>嵌套隐藏内层</p>
+  </div>
+</div>
+</body></html>

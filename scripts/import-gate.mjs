@@ -99,13 +99,19 @@ async function main() {
     check(!!audit && inv.length === 0, '渐变/半透明背景上的白字不误报不可见', inv.map(x => x.widget + ' ' + x.contrastRatio).join(','));
   } catch (e) { check(false, 'gradient-contrast 导入', e.message); }
 
-  // 1c. 初始隐藏条件区块：无法自动还原时必须如实给出 warning，不许静默丢失
+  // 1c. 初始隐藏条件区块：run2-hidden 起有内容的隐藏块进入原生稿（初始隐藏元件），
+  //     旧断言只要求「未纳入」告警 —— 现在已纳入，改为断言文案进入产物、带 hidden=true、
+  //     且不再误报「未纳入原生稿」；真的未纳入的块仍由 hiddenBlocks 告警（见新单测上限/动态内容）。
   try {
     const r = await postImport('hidden-conditional.html', { rpVersion: '11' });
     const d = r.data || {};
     check(r.status === 200 && d.ok === true, 'hidden-conditional 导入成功', JSON.stringify(d).slice(0, 160));
     const ws = Array.isArray(d.warnings) ? d.warnings : [];
-    check(ws.some(w => w.includes('初始隐藏的内容未纳入原生稿')), '隐藏条件区块给出明确告警', ws.join(' | ').slice(0, 160));
+    const dir = d.rpPath ? path.dirname(d.rpPath) : '';
+    const rp1 = dir ? newestRp1(dir) : '';
+    check(rp1.includes('发票抬头') && rp1.includes('纳税人识别号'), '隐藏条件区块内容进入原生稿', rp1.slice(0, 160));
+    check(rp1.includes('hidden=true'), '隐藏条件区块元件标记为初始隐藏', rp1.slice(0, 160));
+    check(!ws.some(w => w.includes('初始隐藏的内容未纳入原生稿')), '已纳入的隐藏区块不再误报未纳入', ws.join(' | ').slice(0, 160));
   } catch (e) { check(false, 'hidden-conditional 导入', e.message); }
 
   // 1d. fixed/sticky 定位：静态还原必须如实告知滚动行为限制

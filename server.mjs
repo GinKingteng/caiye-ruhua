@@ -5495,6 +5495,10 @@ const server = http.createServer(async (req, res) => {
           const names = hiddenBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || h.tag || '').slice(0, 12) + '」').join('、');
           srcWarnings.push(`页面有 ${hiddenBlocks.length} 处初始隐藏的内容未纳入原生稿（${names}${hiddenBlocks.length > 3 ? ' 等' : ''}）：需要勾选/切换后才出现的区块不会自动还原，完整行为请用「可交互原页」查看。`);
         }
+        const hiddenPlaceholders = Array.isArray(sm.hiddenPlaceholders) ? sm.hiddenPlaceholders : [];
+        if (hiddenPlaceholders.length) {
+          srcWarnings.push(`页面有 ${hiddenPlaceholders.length} 处初始隐藏的空占位（如校验提示，文案由页面脚本动态写入）未纳入原生稿：静态采集拿不到脚本运行后的文字，完整状态请用「可交互原页」查看。`);
+        }
         const fixedBlocks = Array.isArray(sm.fixedBlocks) ? sm.fixedBlocks : [];
         if (fixedBlocks.length) {
           const names = fixedBlocks.slice(0, 3).map(h => '「' + String(h.text || h.id || h.cls || h.type || '').slice(0, 12) + '」').join('、');
