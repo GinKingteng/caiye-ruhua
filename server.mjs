@@ -546,11 +546,14 @@ function send(res, code, body, type = 'application/json; charset=utf-8') {
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let buf = '';
-    // 字符长度上限放宽到 16M：8MB HTML 以 base64 放进 JSON（约 10.7M 字符）也要能进来，
+    // 必须收集 Buffer 再一次 toString：逐分片 c.toString() 会在分片边界把多字节中文截成 U+FFFD，
+    // 高负载时源码请求被切得较碎，正文原有的极少量替换符会被放大到编码校验阈值而被误拒（真实样本回归踩过）。
+    const chunks = [];
+    let len = 0;
+    // 长度上限 16M（字节）：8MB HTML 以 base64 放进 JSON（约 10.7M 字符）也要能进来，
     // 真正的 8MB 上限由各入口按原始字节单独校验（见 /api/import-html），保证「8MB 文件能传、超 8MB 才拒」。
-    req.on('data', c => { buf += c; if (buf.length > 16 * 1024 * 1024) { const e = new Error('请求太大（上限 8 MB）'); e.status = 413; reject(e); } });
-    req.on('end', () => { try { resolve(buf ? JSON.parse(buf) : {}); } catch (e) { reject(e); } });
+    req.on('data', c => { chunks.push(c); len += c.length; if (len > 16 * 1024 * 1024) { const e = new Error('请求太大（上限 8 MB）'); e.status = 413; reject(e); req.destroy(); } });
+    req.on('end', () => { try { const buf = Buffer.concat(chunks).toString('utf8'); resolve(buf ? JSON.parse(buf) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
 }
