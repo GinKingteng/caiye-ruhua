@@ -315,9 +315,20 @@ def run_cli(argv):
         out_stream = sys.stdout if argv[:1] in (["check"], ["merge"], ["measure"], ["tokens"], ["doctor"]) else sys.stderr
         print(json.dumps(result, ensure_ascii=False), file=out_stream)
         return 1
-    except (OSError, UnicodeError, RuntimeError, ValueError) as error:
+    except (OSError, UnicodeError) as error:
         result = {"ok": False, "language": "rp/1", "diagnostics": [{
             "code": "E_SOURCE_IO", "pointer": "/", "severity": "error", "message": str(error),
+        }]}
+        out_stream = sys.stdout if argv[:1] in (["check"], ["merge"], ["measure"], ["tokens"], ["doctor"]) else sys.stderr
+        print(json.dumps(result, ensure_ascii=False), file=out_stream)
+        return 1
+    except Exception as error:
+        # 编译/渲染阶段的内部异常（例如布局像素渲染的 ValueError）不是源文件读不了。
+        # 单独归类并保留真实异常类型与 message，server 才能给出可定位的提示；
+        # 真正的文件读取/解码失败仍由上面的 OSError/UnicodeError 归为 E_SOURCE_IO。
+        result = {"ok": False, "language": "rp/1", "diagnostics": [{
+            "code": "E_COMPILE", "pointer": "/", "severity": "error",
+            "message": f"{type(error).__name__}: {error}",
         }]}
         out_stream = sys.stdout if argv[:1] in (["check"], ["merge"], ["measure"], ["tokens"], ["doctor"]) else sys.stderr
         print(json.dumps(result, ensure_ascii=False), file=out_stream)

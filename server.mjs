@@ -934,6 +934,21 @@ function humanizeError(e, fallback) {
   if (code === 'ENOSPC' || /\bENOSPC\b|no space left/i.test(raw)) {
     return mk('E_DISK_FULL', '磁盘空间不足，产物写不进去。请清理磁盘空间，或到「设置 → 产物」换一个磁盘后重试。', '清理磁盘后点「重转一次」即可。');
   }
+  // 编译/渲染阶段的内部异常（proto.py 归为 E_COMPILE）：保留真实原因，不能套用「读源文件」文案。
+  if (code === 'E_COMPILE' || /\bE_COMPILE\b/.test(raw)) {
+    let detail = '';
+    try {
+      const line = raw.split('\n').map((s) => s.trim()).filter((s) => s.startsWith('{')).pop();
+      const parsed = JSON.parse(line);
+      const d0 = (parsed && Array.isArray(parsed.diagnostics) && parsed.diagnostics[0]) || {};
+      detail = String(d0.message || '').trim();
+    } catch {}
+    if (!detail) {
+      const m = raw.match(/E_COMPILE[\s\S]*?"message"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      if (m) { try { detail = JSON.parse('"' + m[1] + '"'); } catch {} }
+    }
+    return mk('E_COMPILE', `转换器在编译/渲染页面时出错了：${detail || '内部渲染异常'}。这是转换器内部错误，不是你的文件有问题；请点「重转一次」再试，仍失败请把这张网页反馈给我们。`, detail ? `原始原因：${detail}` : '');
+  }
   if (code === 'E_SOURCE_IO' || /\bE_SOURCE_IO\b/i.test(raw)) {
     return mk('E_SOURCE_IO', '读源文件时出错了（文件可能被占用、已删除或没有读权限）。确认文件还能正常打开后重新拖一次。', '可先把文件复制到本地磁盘再试。');
   }
