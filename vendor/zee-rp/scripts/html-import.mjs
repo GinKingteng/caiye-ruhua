@@ -4377,8 +4377,8 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     if (!fields.length) return null;
     const errNodes = fields.map(f => (f.errorDomId ? nodeOf(f.errorDomId) : null));
     const successNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
-    const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id }));
-    const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id }] : [];
+    const hideAllErrors = errNodes.filter(Boolean).map(n => ({ type: 'hide', target: n.id, duration: 0 }));
+    const hideSuccess = successNode ? [{ type: 'hide', target: successNode.id, duration: 0 }] : [];
     const cases = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
@@ -4386,10 +4386,10 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       for (let i = 0; i < fields.length; i++) {
         if (i === fields.indexOf(f)) continue;
         const en = errNodes[i];
-        if (en) acts.push({ type: 'hide', target: en.id });
+        if (en) acts.push({ type: 'hide', target: en.id, duration: 0 });
       }
       const en = errNodes[fields.indexOf(f)];
-      if (en) acts.push({ type: 'show', target: en.id });
+      if (en) acts.push({ type: 'show', target: en.id, duration: 0 });
       if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
       acts.push(...hideSuccess);
       if (!en) reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby），未生成 show 动作`);
@@ -4412,7 +4412,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       if (f.maxLength > 0) pushViolation(f, { op: '>', left: { fn: 'length', args: [textRef(f)] }, right: f.maxLength }, `${label}超过 ${f.maxLength} 位：显示错误提示`);
       if (f.type === 'email') {
         const valid = astAnd({ fn: 'contains', args: [textRef(f), '@'] }, { fn: 'contains', args: [textRef(f), '.'] });
-        pushViolation(f, { fn: 'not', args: [valid] }, `${label}邮箱格式不正确：显示错误提示`);
+        pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不正确：显示错误提示`);
       } else if (f.type === 'url') {
         reportWarnings.push(`表单控件「${label}」的 url 格式校验无法用 Axure 原生谓词表达（没有 URL 解析函数），未生成该格式校验，请手动补充`);
       }
@@ -4432,12 +4432,12 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
           reportWarnings.push(`表单控件「${label}」的 pattern（${f.pattern}）无法拆成原生条件：${tp.unsupported}；未生成该格式校验，请手动补充`);
         } else {
           const valid = bindPatternAst(tp.valid, f.node.id);
-          pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不符合 pattern：显示错误提示`);
+          pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不符合要求：显示错误提示`);
         }
       }
     }
     // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
-    cases.push({ label: '校验通过：隐藏错误提示并显示成功提示', else: true, actions: [...hideAllErrors, ...(successNode ? [{ type: 'show', target: successNode.id }] : [])] });
+    cases.push({ label: '校验通过：隐藏错误提示并显示成功提示', else: true, actions: [...hideAllErrors, ...(successNode ? [{ type: 'show', target: successNode.id, duration: 0 }] : [])] });
     if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for），合法分支只隐藏错误提示`);
     return cases;
   };
@@ -4762,7 +4762,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const foldPanel = targets.length && targets.every(t => foldedNodePanel.get(t.id)?.root)
         ? foldedNodePanel.get(targets[0].id).panelId : null;
       if (foldPanel) {
-        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel });
+        (ix.dedupe ? pushModal : push)(trigger, ev, { type: 'hide', target: foldPanel, duration: 0 });
         // 关闭复位：把面板里的表单控件恢复为源页初始值（set-text / set-check / set-option）
         const resets = resetActionsFor(ix.resets);
         for (const a of resets) (ix.dedupe ? pushModal : push)(trigger, ev, a);
@@ -4892,7 +4892,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     const panels = new Map();
     for (const p of modalResetPlans) if (!panels.has(p.panelId)) panels.set(p.panelId, p.resets);
     const actions = [];
-    for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId });
+    for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId, duration: 0 });
     const pathInPanel = (panelId, n) => {
       const panel = (state.rootNode?.children || []).find(c => c.type === 'dynamic-panel' && c.id === panelId);
       if (!panel) return null;
