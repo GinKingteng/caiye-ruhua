@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>SVG 描边图标 / Checkbox 文本 / 按钮底图</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: "PingFang SC", "Helvetica Neue", Arial, sans-serif; color: #2a3a35; }
+  h1 { font-size: 18px; margin: 0 0 16px; }
+  .feature-icon { display: inline-flex; width: 22px; height: 22px; color: #1e6b5c; }
+  .feature-icon svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .agree-line { width: 420px; font-size: 13px; line-height: 1.6; color: #3c4a44; margin: 16px 0; }
+  .agree-line input[type="checkbox"] { width: 16px; height: 16px; margin: 2px 8px 0 0; vertical-align: top; }
+  .agree-line label { font-size: 13px; color: #3c4a44; line-height: 1.6; }
+  .agree-line label a { color: #1e6b5c; text-decoration: underline; }
+  .submit-btn { width: 360px; height: 48px; border: 0; border-radius: 11px; cursor: pointer; background: #1e6b5c; color: #fff; font-size: 16px; font-weight: 700; letter-spacing: 3px; box-shadow: 0 6px 16px rgba(30, 107, 92, .28); margin-top: 8px; }
+  .grad-btn { width: 360px; height: 48px; border: 0; border-radius: 11px; cursor: pointer; background: linear-gradient(122deg, #1c4b40 0%, #256152 55%, #2f7663 100%); color: #fff; font-size: 16px; font-weight: 700; box-shadow: 0 6px 16px rgba(30, 107, 92, .28); margin-top: 12px; }
+  .chart-wrap { width: 300px; height: 200px; margin-top: 24px; }
+  .chart-wrap svg { width: 300px; height: 200px; display: block; }
+</style>
+</head>
+<body>
+  <h1>视觉保真样本</h1>
+  <div class="feature">
+    <span class="feature-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.4"/><path d="M3.5 19c.5-3 2.8-4.6 5.5-4.6s5 1.6 5.5 4.6"/><path d="M15.5 19c.3-2 1.7-3.4 3.8-3.4 1 0 1.9.3 2.7.9"/></svg>
+    </span>
+    <span class="feature-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4z"/><path d="M8 9h8 M8 12h5"/></svg>
+    </span>
+  </div>
+
+  <div class="agree-line">
+    <input type="checkbox" id="agree" name="agree">
+    <label for="agree">我已阅读并同意<a href="#notice">《课程报名须知》</a>与<a href="#notice">《退费规则》</a>，并确认以上信息真实有效。</label>
+  </div>
+
+  <form>
+    <button type="submit" class="submit-btn" id="submit-btn">提交报名</button>
+    <button type="button" class="grad-btn" id="grad-btn">预约免费诊断</button>
+  </form>
+
+  <div class="chart-wrap">
+    <svg viewBox="0 0 300 200" role="img" aria-label="渐变与半透明图表">
+      <defs>
+        <linearGradient id="areaGold" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#e2b877" stop-opacity="0.38"/>
+          <stop offset="100%" stop-color="#e2b877" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="lineGold" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#c9964a"/>
+          <stop offset="100%" stop-color="#f2d29c"/>
+        </linearGradient>
+      </defs>
+      <rect x="16" y="30" width="268" height="150" rx="14" fill="rgba(255,255,255,0.055)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+      <path d="M30 150 C70 140 90 110 130 108 C170 106 200 80 240 70 L270 60 L270 170 L30 170 Z" fill="url(#areaGold)"/>
+      <path d="M30 150 C70 140 90 110 130 108 C170 106 200 80 240 70 L270 60" fill="none" stroke="url(#lineGold)" stroke-width="2.6" stroke-linecap="round"/>
+      <rect x="200" y="12" width="86" height="44" rx="10" fill="rgba(0,0,0,0.25)"/>
+      <rect x="198" y="8" width="86" height="44" rx="10" fill="#ffffff"/>
+    </svg>
+  </div>
+</body>
+</html>
