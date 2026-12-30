@@ -5338,9 +5338,12 @@ const server = http.createServer(async (req, res) => {
         const nativeWidgetsOpt = _targetRpVersion === 11
           ? { tables: !!_nw.tables, panels: !!_nw.panels, repeaters: !!_nw.repeaters, modals: !!_nw.modals }
           : null;
+        // Axure 9 永远走旧方案；额外做一次只读表格采集，仅用于把「9 不支持中继器行交互」如实写进 warning，
+        // 不改 9 的任何产物（nativeModels 在 nativeWidgetsOpt 为 null 时会被丢弃）。
+        const extractionNativeWidgets = nativeWidgetsOpt || (_targetRpVersion === 9 ? { detectOnly: true } : null);
         const baseOpts = {
           viewport: { width: mobileVp.width, height: mobileVp.height, dpr: mobileVp.dpr },
-          nativeWidgets: nativeWidgetsOpt,
+          nativeWidgets: extractionNativeWidgets,
           runScript: true,
           // 1200ms 对多数页面是白等：首屏 DOM 就绪后 900ms 已足够，复杂页仍由 beforeExtract 的 900ms 兜底。
           settleMs: 900,
@@ -5511,6 +5514,21 @@ const server = http.createServer(async (req, res) => {
         if (tableSkips.length) {
           const uniq = Array.from(new Set(tableSkips.map(x => x.name).filter(Boolean)));
           srcWarnings.push(`页面有 ${uniq.length || tableSkips.length} 个表格内含按钮/链接/表单控件（${uniq.slice(0, 3).map(n => '「' + n + '」').join('、')}${uniq.length > 3 ? ' 等' : ''}）：为保住这些交互控件已按形状组还原，不作为 Axure 原生表格；文字内容与控件都在，但不能像原生表格一样整体增删行列。`);
+        }
+        // M2：中继器行交互/行内控件未还原项逐条透出（不静默降级）。
+        const repeaterWarnings = [];
+        for (const r of (built.nativeRepeaters || [])) {
+          for (const w of (Array.isArray(r.warnings) ? r.warnings : [])) {
+            const text = typeof w === 'string' ? w : (w?.message || JSON.stringify(w));
+            if (text && !repeaterWarnings.includes(text)) repeaterWarnings.push(text);
+          }
+        }
+        if (repeaterWarnings.length) {
+          srcWarnings.push(...repeaterWarnings.slice(0, 12));
+          if (repeaterWarnings.length > 12) srcWarnings.push(`另有 ${repeaterWarnings.length - 12} 条中继器未还原提示，见 nativeRepeaters 报告。`);
+        }
+        if (built.rpVersionUsed === 9 && (Number(sm.nativeTableInteractive) || 0) > 0) {
+          srcWarnings.push(`已按 Axure 9 生成：Axure 9 不支持原生中继器的行内控件绑定、行展开、表头排序、筛选与分页（涉及 ${sm.nativeTableInteractive} 个交互表格），这些表格按形状组静态还原；需要原生行交互请选择 Axure 11。`);
         }
 
         const readableName = built.rpPath
