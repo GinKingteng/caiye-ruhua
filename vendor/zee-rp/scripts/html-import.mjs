@@ -419,12 +419,45 @@ async function probeDynamicOverlays() {
       if (!vis(el)) continue;
       const tid = ensureId(el);
       const before = visSet();
+      const beforeTok0 = tokOf();
       try { el.click(); } catch (e) { continue; }
       // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
       await tick(520);
       const ov = overlayOn(before);
       const opened = ov.roots;
-      if (!opened.length) { out.notes.push('click-no-overlay:' + tid); if (drifted(tid + ' ' + (cand.label || ''))) break; continue; }
+      if (!opened.length) {
+        // 没有出现「浮层样」容器：可能是手风琴/折叠（accordion-toggle 门禁：.acc-head 展开小文本块、#fold-toggle 收起可见块）。
+        // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
+        // 否则才按 drifted 判切页（原行为）。不这样做的话，候选阶段点一下折叠按钮就会把页面判成切页、丢掉整次探针。
+        const afterVis = visSet();
+        try { el.click(); } catch (e) {}
+        await tick(420);
+        if (tokOf().join('\u0001') === beforeTok0.join('\u0001')) {
+          const changed = [];
+          for (const e of before) if (!afterVis.has(e)) changed.push(e);
+          for (const e of afterVis) if (!before.has(e)) changed.push(e);
+          const cset = new Set(changed);
+          const tops = changed.filter(e => {
+            if (!e || e.nodeType !== 1) return false;
+            let p = e.parentElement;
+            while (p && p !== document.body && p !== document.documentElement) { if (cset.has(p)) return false; p = p.parentElement; }
+            const txt = String(e.textContent || '').trim();
+            return txt.length >= 8 || !!e.querySelector('button,input,select,textarea,table,canvas');
+          }).slice(0, 4);
+          if (tops.length) {
+            const tIds = tops.map(ensureId);
+            const key = tid + '|' + tIds.join(',');
+            if (!out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key)) {
+              out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+            }
+            out.notes.push('toggle-small:' + tid);
+            continue;
+          }
+        }
+        out.notes.push('click-no-overlay:' + tid);
+        if (drifted(tid + ' ' + (cand.label || ''))) break;
+        continue;
+      }
       const hiddenRoots = () => opened.every(r => !vis(r));
       // 再点一次同一触发器：若浮层全部收回去 → 这是 toggle 型（u7 查看详情/收起详情），
       // 不是「找内部关闭控件」型；否则原代码会去浮层内部找 closer（找不到「立即申请」以外的按钮）→ dirty 丢掉整次探针。
