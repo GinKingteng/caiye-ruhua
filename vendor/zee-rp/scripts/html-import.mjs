@@ -3929,13 +3929,12 @@ async function extractInBrowserDom() {
         const decls = new Map();
         while ((m = declRe.exec(text))) {
           const name = m[1];
-          if (m[2]) decls.set(name, { kind: 'id', value: m2(m[2]) });
+          if (m[2]) decls.set(name, { kind: 'id', value: m[2] });
           else if (m[4]) decls.set(name, { kind: m[3] ? 'all' : 'one', value: m[4] });
           else if (m[5]) decls.set(name, { kind: 'cls', value: m[5] });
           else if (m[6]) decls.set(name, { kind: 'tag', value: m[6] });
           else if (m[7]) decls.set(name, { kind: 'id', value: m[7] });
         }
-        function m2(v) { return v; }
         const resolveDecl = (d) => {
           if (!d) return [];
           if (d.kind === 'id') { const el = document.getElementById(d.value); return el ? [el] : []; }
@@ -3961,7 +3960,6 @@ async function extractInBrowserDom() {
               const inner = new RegExp('\\b' + param + '\\s*\\.\\s*addEventListener\\(\\s*[\'"]([a-z]+)[\'"]', 'gi');
               let im;
               while ((im = inner.exec(body))) for (const el of resolveDecl(d)) markListener(el, im[1], im[0]);
-              const forOf = new RegExp('for\\s*\\(\\s*(?:var|let|const)\\s+' + param + '\\s+of\\s+' + name + '\\s*\\)', 'g');
             }
           }
         }
