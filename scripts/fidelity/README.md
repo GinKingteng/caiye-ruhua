@@ -104,6 +104,33 @@ node scripts/fidelity/axure-official-preview.mjs \
 - **实测 not-run（RP9）**：同一 fixture 选 9 生成的 `.rp` → 脚本输出 `status:"not-run"`、退出码 **2**（缺 Axure RP 9.app / mono / 字体）。
 - 官方渲染里能看到源页和 Pillow 预览看不到的缺陷（例如中继器模板残留 `{{Item.订单号}}` 占位文本），说明 M7b 尺子有效。
 
+## M7b 接入 `audit-metrics.mjs`（`--m7b`，工作包 H）
+
+```bash
+# 固定样本集，附加真实 Axure 官方渲染评估（默认不开启；不带 --m7b 时旧门禁行为完全不变）
+node scripts/audit-metrics.mjs --manifest tests/baseline/manifest.json --m7b [--prev <上一份-m7b-baseline.json>] --out /tmp/audit-m7b.json
+```
+
+- 流程（每样本）：`/api/import-html` 转换出的 `.rp`（`rpPath`）→ `axure-official-preview.mjs --viewport 1280x900 --dpr 1`（官方 HTML + 每页首屏/整页 PNG）
+  → 按官方 `data/document.js` 的 sitemap 顺序选「首屏页」（注意 `report.pages` 顺序是反转的，首屏页在末尾）
+  → `capture-ref.mjs --width 1280 --height 900 --dpr 1` 截源页首屏 → `img.py compare --grid 3` 逐像素 RGB 均值差（与 M7a 同口径）→ `m7b.mean`（越低越好）。
+- 输出：`results[i].m7b = { status:'completed'|'not-run'|'failed', mean, worstBlock, page, pageSelection, pages[], source{ref,elementCount}, rpVersion, axureBuild, timings, elapsedMs, reason?/error? }`；
+  `total` 增加 `avgM7bMean / m7bCompleted / m7bNotRun / m7bFailed`；顶层 `m7b = { thresholdPct, prevTolerancePp, summary, gate }`。
+  证据（官方 HTML、首屏/整页 PNG、ref.json/ref.png）在同一机器 `tmpdir()/cyrh-m7b-audit/m7b-*`，不自动清理，不进 git。
+- 门禁：
+  - 绝对阈值 `M7B_GATE_PCT` 默认 **3%**（与 M7a 初值同口径，规划目标仍是 `compare.mjs` 的 2%）；
+    `--m7b` 时始终生效：`completed` 且 `mean ≤ 阈值` 才 PASS；超阈值 / failed → FAIL；not-run / 缺失 → **未验证（非 pass，exit 1）**，结果另写 `/tmp/p2-m7b-gate.json`。
+  - `--prev`：`gates.total.avgM7bMean` 与逐样本 `m7b.mean` 进入退化比较，方向 lower、容差 **+0.5pp**；
+    任一 prev/当前为 not-run / failed / 缺 m7b（mean=null）→ 该行 unverified，整体 UNVERIFIED（exit 1）。
+    **旧 baseline 两侧都没有 m7b 字段时不产生 m7b 行**（旧 `--manifest --prev` 仍是 51/0 PASS、53 行）；一旦任一侧有 m7b，缺测即未验证。
+  - `--m7b` 自身不改变 M7a 行，只看真实渲染。
+- 实测（2026-12-30，当前 main 未含中继器/渐变修复，RP11 build 11.0.0.4137）：6/6 completed，均值 4.00%；
+  powergrid 5.04% / baseline-full 4.35% / gradient-contrast 3.34% / visual-gradient 8.17% / long-page 0.10% / table-basic 2.98%
+  （对应 M7a 为 1.1 / 2.0 / 0.9 / 1.6 / 0.3 / 1.1%）。4 个样本超 3% → `--m7b` 门禁当前 FAIL（真实缺陷，不是门禁误报）。
+  单样本 M7b 增时约 5–9s（含官方导出 2.7–4.1s + 截图 0.8–3.4s / 页数）；6 样本 `--m7b` 全跑 95.6s（不带为 45.7s）。
+- 已知未覆盖：只比首屏首页（整页 PNG 已留但未对比）；源页/官方 HTML 的远程 Inter 字体未固定，Chrome 回退本机字体时数字会抖；
+  官方 HTML 截图里若出现 `document.fonts.status=loaded` 不代表 Inter 真加载（见上）；元素级样式/几何对比未接入 M7b 门禁（`compare.mjs` 另有离线口径）。
+
 ## 已知限制与未验证
 
 - **未安装/未验证 RP9 导出**：本机无 Axure RP 9.app，RP9 只有 not-run 证据。
