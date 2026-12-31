@@ -6642,6 +6642,28 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
           pushViolation(f, { fn: 'not', args: [{ op: '<=', left: v, right: Number(f.max) }] }, `${label}大于最大值 ${f.max}：显示错误提示`);
         }
       }
+      if (f.type === 'date') {
+        // 日期区间校验：date 值 "YYYY-MM-DD" → 数字 YYYYMMDD（去掉两个 '-' 再 number），与今天（nowYear*10000+(nowMonth+1)*100+nowDay）
+        // 或 min/max 的 YYYYMMDD 比较；比较前要求非空（空值由必填规则负责，避免同一字段同时报两条）。
+        const dText = textRef(f);
+        const dNum = { fn: 'number', args: [{ fn: 'remove', args: [{ fn: 'remove', args: [dText, '-'] }, '-'] }] };
+        const notEmptyD = { op: '!=', left: dText, right: '' };
+        // Axure STO 的 Now.getMonth() 返回 1–12（sto.js: funcs.getMonth = this.getMonth() + 1），不是 JS 的 0–11
+        const todayNum = { op: '+', left: { op: '+', left: { op: '*', left: { fn: 'nowYear', args: [] }, right: 10000 }, right: { op: '*', left: { fn: 'nowMonth', args: [] }, right: 100 } }, right: { fn: 'nowDay', args: [] } };
+        const staticYmd = (v) => { const t = String(v || '').trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return Number(t.replace(/-/g, '')); if (/^\d{8}$/.test(t)) return Number(t); return NaN; };
+        const todayStrNow = (() => { const d0 = new Date(); return d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0'); })();
+        if (f.min !== undefined && String(f.min) === todayStrNow) {
+          // min 是脚本在载入时设成「今天」的（日期输入常见）：用动态 nowYear/Month/Day 规则，跨天仍有效
+          pushViolation(f, { op: '&&', left: notEmptyD, right: { op: '<', left: dNum, right: todayNum } }, `${label}早于今天：显示错误提示`);
+        } else if (f.min !== undefined && Number.isFinite(staticYmd(f.min))) {
+          pushViolation(f, { op: '&&', left: notEmptyD, right: { op: '<', left: dNum, right: staticYmd(f.min) } }, `${label}早于最早可选日期 ${f.min}：显示错误提示`);
+        } else if (/今天|今日|之后|以后|未来|today/i.test(String(f.errorText || ''))) {
+          pushViolation(f, { op: '&&', left: notEmptyD, right: { op: '<', left: dNum, right: todayNum } }, `${label}早于今天：显示错误提示`);
+        }
+        if (f.max !== undefined && Number.isFinite(staticYmd(f.max))) {
+          pushViolation(f, { op: '&&', left: notEmptyD, right: { op: '>', left: dNum, right: staticYmd(f.max) } }, `${label}晚于最晚可选日期 ${f.max}：显示错误提示`);
+        }
+      }
       if (f.pattern && f.kind === 'input') {
         const tp = translatePattern(f.pattern);
         if (tp.unsupported) {
