@@ -7897,11 +7897,25 @@ function applyFilterPlans(plans, state) {
   const allNodes = (() => { const out = []; const w = (n) => { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } out.push(n); for (const k of (n.children || [])) w(k); if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) w(st.root); }; w(state.rootNode); return out; })();
   const kwNode = state.nodesByDomId.get('keyword') || allNodes.find(n => n.id === 'keyword') || null;
   const kwRef = kwNode ? kwNode.id : null;
-  const cardHay = (i) => {
-    const ts = subtreeOf(cards[i].n).filter(nd => nd && ['label', 'paragraph', 'button', 'badge'].includes(nd.type) && String(nd.text || '').trim()).map(nd => String(nd.text));
-    if (!ts.length) return '';
-    return ts.length === 1 ? ts[0] : { fn: 'concat', args: ts };
-  };
+  if (kwRef) for (const vn of ['kw_t', 'kw_r1', 'kw_r2', 'kw_r3', 'kw_r4', 'kw_w1', 'kw_w2', 'kw_w3', 'kw_w4', 'kw_w5']) if (!(vn in state.variables)) state.variables[vn] = { type: 'text', value: '' };
+  // 源页 haystack = data-keywords + textContent（小写），按空白分词后 every 词都要出现。
+  // 卡片可见文本很长、在条件里会重复多次 → 每张卡建一个页面级隐藏「检索文本」label（静态小写文本），
+  // 条件里只引用它的文本。（data-keywords 属性未采集：近似只用卡片可见文本，与之前一致。）
+  const hayRefs = [];
+  if (kwRef) {
+    state.rootNode.children = state.rootNode.children || [];
+    cards.forEach((c, i) => {
+      const ts = subtreeOf(c.n).filter(nd => nd && ['label', 'paragraph', 'button', 'badge'].includes(nd.type) && String(nd.text || '').trim()).map(nd => String(nd.text));
+      const hayId = '__hay' + i;
+      let hn = allNodes.find(n => n && n.id === hayId);
+      if (!hn) {
+        hn = { id: hayId, type: 'label', name: '检索文本 ' + (i + 1), text: ts.join(' ').toLowerCase(), x: 0, y: 0, w: 10, h: 10, hidden: true };
+        state.rootNode.children.push(hn);
+        allNodes.push(hn);
+      }
+      hayRefs[i] = hayId;
+    });
+  }
   const matchCond = (i) => {
     let cond = null;
     groups.forEach((g, gi) => {
@@ -7912,12 +7926,14 @@ function applyFilterPlans(plans, state) {
       cond = cond ? { op: '&&', left: cond, right: c } : c;
     });
     if (kwRef) {
-      const kw = { widget: { ref: kwRef } };
-      // Axure 导出的 input 把 placeholder 文本放在 value 里当水印：值等于 placeholder 文本时视同空关键词
-      const ph = String((kwNode && kwNode.placeholder) || '');
-      let emptyCond = { op: '==', left: kw, right: '' };
-      if (ph) emptyCond = { op: '||', left: emptyCond, right: { op: '==', left: kw, right: ph } };
-      const kwc = { op: '||', left: emptyCond, right: { fn: 'contains', args: [{ fn: 'lower', args: [cardHay(i)] }, { fn: 'lower', args: [kw] }] } };
+      // 关键词多词 AND（源页：kw 按空白分词 every(word => haystack.includes(word))）。
+      // 分词在点击动作开头用 set-variable 写进 kw_w1..kw_w5（表达式：indexOf(' ')+slice+trim 链），
+      // 条件里只引用变量与隐藏的检索文本 label —— 避免表达式树被重复展开（曾把 compile-plan 撑到 358MB）。
+      const hay = { widget: { ref: hayRefs[i] } };
+      let kwc = { fn: 'contains', args: [hay, { variable: 'kw_w1' }] };
+      for (const vn of ['kw_w2', 'kw_w3', 'kw_w4', 'kw_w5']) {
+        kwc = { op: '&&', left: kwc, right: { op: '||', left: { op: '==', left: { variable: vn }, right: '' }, right: { fn: 'contains', args: [hay, { variable: vn }] } } };
+      }
       cond = cond ? { op: '&&', left: cond, right: kwc } : kwc;
     }
     return cond || { op: '==', left: { variable: varNames[0] }, right: 'all' };
@@ -7939,6 +7955,29 @@ function applyFilterPlans(plans, state) {
   };
   const applyActs = () => {
     const acts = [];
+    if (kwRef) {
+      const kv = n => ({ variable: n });
+      const tpl = n => ({ fn: 'concat', args: [kv(n), ' '] });
+      const pIdx = n => ({ fn: 'indexOf', args: [tpl(n), ' '] });
+      const wordOf = n => ({ fn: 'trim', args: [{ fn: 'slice', args: [tpl(n), 0, pIdx(n)] }] });
+      const restOf = n => ({ fn: 'trim', args: [{ fn: 'slice', args: [tpl(n), { op: '+', left: pIdx(n), right: 1 }] }] });
+      const kwW = { widget: { ref: kwRef } };
+      const ph = String((kwNode && kwNode.placeholder) || '');
+      const isPh = ph ? { op: '||', left: { op: '==', left: kwW, right: '' }, right: { op: '==', left: kwW, right: ph } } : { op: '==', left: kwW, right: '' };
+      acts.push({ cases: [
+        { when: isPh, actions: [{ type: 'set-variable', variable: 'kw_t', value: '' }] },
+        { else: true, actions: [{ type: 'set-variable', variable: 'kw_t', value: { fn: 'lower', args: [{ fn: 'trim', args: [kwW] }] } }] },
+      ] });
+      acts.push({ type: 'set-variable', variable: 'kw_w1', value: wordOf('kw_t') });
+      acts.push({ type: 'set-variable', variable: 'kw_r1', value: restOf('kw_t') });
+      acts.push({ type: 'set-variable', variable: 'kw_w2', value: wordOf('kw_r1') });
+      acts.push({ type: 'set-variable', variable: 'kw_r2', value: restOf('kw_r1') });
+      acts.push({ type: 'set-variable', variable: 'kw_w3', value: wordOf('kw_r2') });
+      acts.push({ type: 'set-variable', variable: 'kw_r4', value: restOf('kw_r2') });
+      acts.push({ type: 'set-variable', variable: 'kw_w4', value: wordOf('kw_r4') });
+      acts.push({ type: 'set-variable', variable: 'kw_r3', value: restOf('kw_r4') });
+      acts.push({ type: 'set-variable', variable: 'kw_w5', value: { fn: 'trim', args: [kv('kw_r3')] } });
+    }
     acts.push({ type: 'set-variable', variable: 'f_pos', value: Math.round(cards[0].abs.y) });
     acts.push({ type: 'set-variable', variable: 'f_cnt', value: 0 });
     for (let i = 0; i < cards.length; i++) {
