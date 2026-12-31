@@ -2621,7 +2621,7 @@ async function actOpen(kind) {
       const ver = curVersion(); const src = (ver && ver.source) || {};
       if (!src.htmlName) { toast('这个任务没有可用于浏览器打开的原网页文件', 3000); return; }
       // 文件夹来源：把任务与版本一起交给后端，由它按当前服务地址现生成入口 HTML 再打开（资源在 /src/<previewKey>/ 下）。
-      const rbody = src.folder ? { taskId: t.id, versionId: ver.id, file: src.htmlName } : { file: src.htmlName };
+      const rbody = { taskId: t.id, versionId: ver.id, file: src.htmlName };
       await api('/api/open-html', { method: 'POST', body: rbody });
       toast('已请求用浏览器打开原网页', 2400);
       return;

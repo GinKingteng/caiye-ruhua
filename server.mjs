@@ -218,7 +218,7 @@ if (!process.env.PROTO_DATA && DATA_DIR !== HERE) {
 }
 const PROMPT_PATH = join(HERE, 'prompt', 'system.md');
 const PORT = Number(process.env.PORT || 7788);
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.4';
 // 构建时间：打包时用环境变量注入；源码运行回退到 server.mjs 的修改时间
 const BUILD_TIME = (() => {
   if (process.env.CAIYE_BUILD_TIME) return String(process.env.CAIYE_BUILD_TIME);
@@ -5853,9 +5853,27 @@ const server = http.createServer(async (req, res) => {
             return send(res, Number.isFinite(e && e.status) ? e.status : 500, { ok: false, code: (e && e.code) || 'E_OPEN_FAILED', error: (e && e.message) || '生成可打开的原网页失败' });
           }
         }
+        // 非文件夹任务（新任务 API / legacy）：源 html 在版本目录或预览目录里，不在 OUT 根（旧代码按 OUT/<basename> 找 → 404 文件不在了）。
+        if (src) {
+          const cands = [];
+          if (src.htmlPath) cands.push(String(src.htmlPath));
+          if (src.previewKey) {
+            cands.push(join(OUT, String(src.previewKey), basename(String(src.htmlName || 'source.html'))));
+            cands.push(join(OUT, String(src.previewKey), 'source.html'));
+          }
+          cands.push(join(OUT, String(body.taskId), String(body.versionId), 'source.html'));
+          const hit = cands.find((x) => x && existsSync(x));
+          if (hit) {
+            if (process.env.PROTO_OPEN_NOOP === '1') return send(res, 200, { ok: true, file: basename(hit), path: hit, noop: true });
+            const ok = openPath(hit);
+            if (!ok) return send(res, 500, { ok: false, error: '没能打开系统默认浏览器。请手动打开这个文件，或在系统设置里检查默认浏览器。' });
+            return send(res, 200, { ok: true, file: basename(hit) });
+          }
+        }
       }
       const f = join(OUT, basename(body.file || ''));
       if (!existsSync(f)) return send(res, 404, { error: '文件不在了' });
+      if (process.env.PROTO_OPEN_NOOP === '1') return send(res, 200, { ok: true, file: basename(f), path: f, noop: true });
       const ok = openPath(f);
       if (!ok) return send(res, 500, { ok: false, error: '没能打开系统默认浏览器。请手动打开这个文件，或在系统设置里检查默认浏览器。' });
       return send(res, 200, { ok: true });

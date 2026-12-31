@@ -133,7 +133,15 @@ export function openPath(p) {
 export function revealPath(p) {
   try {
     if (IS_WIN) {
-      execFileSync('explorer', ['/select,', toLocalPath(p)], { windowsHide: true, timeout: 5000 });
+      // explorer.exe 成功也常返回退出码 1（execFileSync 会当失败抛错 → 误报 E_OPEN_FAILED）；
+      // 用 PowerShell Start-Process 调 explorer，/select, 与路径拼成一个带引号的参数（路径有空格也不拆开）。
+      execFileSync('powershell', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'Start-Process explorer.exe -ArgumentList (\'/select,"\' + $env:CAIYE_REVEAL_PATH + \'"\')',
+      ], {
+        env: { ...process.env, CAIYE_REVEAL_PATH: toLocalPath(p) },
+        stdio: 'ignore', windowsHide: true, timeout: 10000,
+      });
     } else if (IS_MAC) {
       execFileSync('open', ['-R', p], { timeout: 5000 });
     } else {
