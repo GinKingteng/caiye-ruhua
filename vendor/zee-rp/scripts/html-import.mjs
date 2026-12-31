@@ -8268,6 +8268,46 @@ function applyDetailVisualStates(state, trigNode, fields, nodeRefMap, repName) {
   return 1;
 }
 
+// u1 提交成功的动态文案（源页：周姐会在 24 小时内给尾号 XXXX 的手机发短信确认：M 月 D 日，N 人，姓名。…）：
+// 找「校验通过」case，追加 set-text successText = concat(尾号 slice(f-phone,-4)、date 的月/日 number(slice)、
+// 人数（下拉选中项文本）、姓名 trim(f-name)）。字段按 id（f-name/f-phone/f-date/f-people/successText）识别。
+function applySuccessText(state) {
+  if (!state || !state.rootNode) return 0;
+  const walkAll = (n, out = []) => { if (!n || typeof n !== 'object') return out; out.push(n); for (const k of (n.children || [])) walkAll(k, out); if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walkAll(st.root, out); return out; };
+  const all = walkAll(state.rootNode);
+  let successCase = null;
+  for (const n of all) {
+    if (n.type !== 'button' || !n.on || !n.on.click) continue;
+    const seq = Array.isArray(n.on.click) ? n.on.click : [n.on.click];
+    for (const el of seq) {
+      if (!el || !Array.isArray(el.cases)) continue;
+      for (const c of el.cases) if (c && Array.isArray(c.actions) && /校验通过/.test(String(c.label || c.description || ''))) successCase = c;
+    }
+    if (successCase) break;
+  }
+  if (!successCase) return 0;
+  const byDom = (id) => state.nodesByDomId.get(id) || all.find(n => n.id === id) || null;
+  const stNode = byDom('successText'); const nameI = byDom('f-name'); const phoneI = byDom('f-phone'); const dateI = byDom('f-date'); const peopleI = byDom('f-people');
+  if (!stNode || !nameI || !phoneI || !dateI || !peopleI) return 0;
+  const w = (n) => ({ widget: { ref: n.id } });
+  const text = { fn: 'concat', args: [
+    '周姐会在 24 小时内给尾号 ',
+    { fn: 'slice', args: [w(phoneI), -4] },
+    ' 的手机发短信确认：',
+    { fn: 'text', args: [{ fn: 'number', args: [{ fn: 'slice', args: [w(dateI), 5, 7] }] }] },
+    ' 月 ',
+    { fn: 'text', args: [{ fn: 'number', args: [{ fn: 'slice', args: [w(dateI), 8, 10] }] }] },
+    ' 日，',
+    { fn: 'text', args: [w(peopleI)] },
+    '，',
+    { fn: 'trim', args: [w(nameI)] },
+    '。没收到请打 0571-8866 1212。',
+  ] };
+  if (successCase.actions.some(a => a && a.type === 'set-text' && a.target === stNode.id)) return 0;
+  successCase.actions.push({ type: 'set-text', target: stNode.id, text });
+  return 1;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -9124,6 +9164,11 @@ export async function importHtmlToRp1Spec(input, {
       const _vt = applyVisualToggles(state);
       if (process.env.ZEE_DEBUG && _vt) console.error('[dbg] visual toggles applied', _vt);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] visual toggles failed:', e && e.message); }
+    // u1 成功提示的动态文案（尾号/日期/人数/姓名）
+    try {
+      const _st = applySuccessText(state);
+      if (process.env.ZEE_DEBUG && _st) console.error('[dbg] success text applied');
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] success text failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
