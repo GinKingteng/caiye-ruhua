@@ -10,7 +10,7 @@ const safeName = (s, max) => String(s == null ? '' : s)
   .slice(0, max || 80) || '未命名页面';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7431,9 +7431,12 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
   // Axure 11 预览运行时把 window 的 keyup 派发成页面级 onKeyUp（events.js initKeyEvents($(window))），
   // 所以关闭动作挂在页面事件上；精确的“仅 Escape”由 keyPressed('Escape') 条件表达：
   // native-condition 把它转成原生条件 GetKeyPressed() == KeyPressLiteral，ix-actions 写 KeyPressLiteral 对象。
-  if (modalResetPlans.length) {
+  if (modalResetPlans.length || (state.sourceHasEsc && foldedNodePanel.size)) {
     const panels = new Map();
     for (const p of modalResetPlans) if (!panels.has(p.panelId)) panels.set(p.panelId, p.resets);
+    // 源页有 Escape 监听但没有表单重置计划的浮层（u10「退出登录」确认弹层、u4 详情等）：只 hide 面板
+    const escOnly = new Set();
+    if (state.sourceHasEsc) for (const info of foldedNodePanel.values()) if (info && info.panelId) escOnly.add(info.panelId);
     const actions = [];
     const pathInPanel = (panelId, n) => {
       const panel = (state.rootNode?.children || []).find(c => c.type === 'dynamic-panel' && c.id === panelId);
@@ -7459,14 +7462,15 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     }
     // 复位排在隐藏之前（隐藏后 SetCheckState/SetSelectedOption 不再生效）
     for (const panelId of panels.keys()) actions.push({ type: 'hide', target: panelId, duration: 0 });
+    for (const panelId of escOnly) if (!panels.has(panelId)) actions.push({ type: 'hide', target: panelId, duration: 0 });
     state.pageOn = state.pageOn || {};
     // 条件：keyPressed('Escape')（rp_language）→ native-condition 转成原生可编辑条件
     // GetKeyPressed() == KeyPressLiteral（keys=AxKeys.Escape=13）；ix-actions 写 KeyPressLiteral。
-    const escCase = { label: '按 Esc 关闭弹窗并复位控件', when: { fn: 'keyPressed', args: ['Escape'] }, actions };
+    const escCase = { label: panels.size ? '按 Esc 关闭弹窗并复位控件' : '按 Esc 关闭弹窗', when: { fn: 'keyPressed', args: ['Escape'] }, actions };
     const existing = state.pageOn.keyup;
     if (existing && Array.isArray(existing.cases)) existing.cases.push(escCase);
     else state.pageOn.keyup = { cases: [escCase] };
-    report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...panels.keys()], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
+    report.items.push({ kind: 'modal', status: 'converted', mode: 'esc', event: 'OnKeyUp', panels: [...new Set([...panels.keys(), ...escOnly])], condition: 'GetKeyPressed() == KeyPressLiteral(Escape)' });
   }
   report.warnings = reportWarnings;
   for (const bg of maskBgNodes) delete bg.hidden;
@@ -9786,6 +9790,8 @@ export async function importHtmlToRp1Spec(input, {
       bgHistogram: new Map(),
       textHistogram: new Map(),
       filterPlans: filterProbe,
+      // 源页是否有 Escape keydown 监听（u1 规则弹窗/u4 详情/u5 浮层/u10 确认弹层）：有则给折叠浮层补页面级 Esc 关闭
+      sourceHasEsc: (() => { try { const src = localHtmlPath ? readFileSync(localHtmlPath, 'utf8') : rawInput; return /keydown/i.test(src) && /['"`]Escape['"`]/.test(src); } catch { return false; } })(),
     };
     // R4：记录交互涉及的 DOM id，normalize 的单子容器塌陷要跳过它们
     for (const ix of [...(extracted.interactions || [])]) {
