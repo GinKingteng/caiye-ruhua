@@ -80,7 +80,8 @@ const convert = async (fixture, rpVersion = 11) => {
 const loadRp = async rpPath => {
   const { readRp } = await import(pathToFileURL(path.join(DIR, 'vendor/zee-rp/scripts/rp-read.mjs')).href);
   const rp = readRp(fs.readFileSync(rpPath), { full: true, path: rpPath, includeMasterWidgets: true });
-  return { rp, widgets: rp.pages.flatMap(p => p.widgets || []) };
+  // fixed→pin 后 fixed 元素在面板状态里 → containedWidgets（面板状态内元件）一并纳入按文字查找
+  return { rp, widgets: [...rp.pages.flatMap(p => p.widgets || []), ...(rp.containedWidgets || [])] };
 };
 
 test('D1 sticky/fixed：sticky 页头与 fixed 底栏/悬浮按钮保留首屏视口初始位置（不在页尾）', { timeout: 300000 }, async () => {
@@ -101,25 +102,38 @@ test('D1 sticky/fixed：sticky 页头与 fixed 底栏/悬浮按钮保留首屏�
   assert.equal(rp.counts.danglingRefs, 0, '不应有悬空引用');
 
   const findByText = re => widgets.filter(w => re.test(String(w.text || '')) || re.test(String(w.name || '')));
+  // fixed→pin 后 fixed 元素在单态 DynamicPanel 里（containedWidgets 的 container 记面板名，坐标是面板内相对坐标）：
+  // 按文字定位时要叠加面板的 y 才是页面绝对 y。
+  const pageLevel = rp.pages.flatMap(p => p.widgets || []);
+  const absYOf = (w) => {
+    let y = Number(w.y) || 0;
+    for (const c of (w.container || [])) {
+      const nm = String(c).replace(/\([^)]*\)\s*$/, '');
+      const par = pageLevel.find(x => x.name === nm && !(x.container && x.container.length));
+      if (par) y += Number(par.y) || 0;
+    }
+    return y;
+  };
 
   // sticky 页头：首屏顶部 y≈0–80
   const headerHits = findByText(/STICKY HEADER/);
   assert.ok(headerHits.length >= 1, 'rp 中应能按文字找到 sticky 页头');
-  const headerY = Math.min(...headerHits.map(w => Number(w.y) || 0));
+  const headerY = Math.min(...headerHits.map(absYOf));
   assert.ok(headerY >= 0 && headerY <= 80, `sticky 页头 y 应在首屏顶部 [0,80]，实际 ${headerY}`);
 
   // fixed 底栏：900 视口底部附近 y≈820–900，且不能落到整页底部
   const barHits = findByText(/FIXED BOTTOM BAR/);
   assert.ok(barHits.length >= 1, 'rp 中应能按文字找到 fixed 底栏');
-  const bar = barHits.slice().sort((a, b) => (a.y || 0) - (b.y || 0))[0];
-  assert.ok(bar.y >= 820 && bar.y <= 900, `fixed 底栏 y 应在 900 视口底部附近 [820,900]，实际 ${bar.y}`);
-  assert.ok(bar.y + (bar.h || 0) <= 905, `fixed 底栏不应超出 900 视口底部：y=${bar.y}, h=${bar.h}`);
-  assert.ok(bar.y < Number(data.source.h) - 1000, `fixed 底栏不得被搬到整页底部：y=${bar.y}, pageH=${data.source.h}`);
+  const bar = barHits.slice().sort((a, b) => absYOf(a) - absYOf(b))[0];
+  const barY = absYOf(bar);
+  assert.ok(barY >= 820 && barY <= 900, `fixed 底栏 y 应在 900 视口底部附近 [820,900]，实际 ${barY}`);
+  assert.ok(barY + (bar.h || 0) <= 905, `fixed 底栏不应超出 900 视口底部：y=${barY}, h=${bar.h}`);
+  assert.ok(barY < Number(data.source.h) - 1000, `fixed 底栏不得被搬到整页底部：y=${barY}, pageH=${data.source.h}`);
 
   // 悬浮按钮（fixed）：首屏下半部，不能被平移到页尾
   const floatHits = findByText(/FLOAT HELP/);
   if (floatHits.length) {
-    const fy = Math.min(...floatHits.map(w => Number(w.y) || 0));
+    const fy = Math.min(...floatHits.map(absYOf));
     assert.ok(fy >= 600 && fy <= 880, `fixed 悬浮按钮 y 应在首屏下部 [600,880]，实际 ${fy}`);
     assert.ok(fy < Number(data.source.h) - 1000, `fixed 悬浮按钮不得被搬到整页底部：y=${fy}, pageH=${data.source.h}`);
   }

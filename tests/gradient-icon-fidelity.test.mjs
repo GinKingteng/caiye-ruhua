@@ -147,7 +147,8 @@ function collectGradientFills(rpPath) {
   const records = readRecords(fs.readFileSync(rpPath));
   const fills = [];
   for (const r of records) {
-    if (r.className !== 'Axure:Page') continue;
+    // fixed→pin 把 fixed 元素包进了 PanelState 记录，渐变形状也可能在面板状态里 → 一并统计
+    if (r.className !== 'Axure:Page' && r.className !== 'Axure:PanelState') continue;
     let g;
     try { g = parsePayload(r); } catch { continue; }
     walkNodes(g.roots, n => {
@@ -171,7 +172,7 @@ function imageSizeStats(rpPath) {
   const records = readRecords(fs.readFileSync(rpPath));
   const stats = new Map();
   for (const r of records) {
-    if (r.className !== 'Axure:Page') continue;
+    if (r.className !== 'Axure:Page' && r.className !== 'Axure:PanelState') continue;
     let g;
     try { g = parsePayload(r); } catch { continue; }
     for (const o of g.objects.values()) {

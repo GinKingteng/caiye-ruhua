@@ -7590,6 +7590,9 @@ function applyFlowReflow(rootNode) {
   };
   walk(rootNode, 0, 0, false);
   const mainSet = new Set(all);
+  // 换块 set-size 用的「有可见样式」判断：拆分前算一次（拆分后样式会搬到 bg 叶子，A 本身无样式）
+  const FLOW_VIS_KEYS = ['fill', 'fill2', 'gradient', 'stroke', 'strokeWidth', 'radius', 'shadow', 'borderSides', 'borderDetail', 'strokeDashPattern', 'opacity', 'clip'];
+  const flowVisSet = new Set(all.filter(n => n && FLOW_VIS_KEYS.some(k => n[k] !== undefined)));
   const bgSplitOf = new Map();
   const bgIds = new Set();
   const isAnc = (a, b) => { let p = parentOf.get(b), d = 0; while (p && d++ < 60) { if (p === a) return true; p = parentOf.get(p); } return false; };
@@ -7701,7 +7704,11 @@ function applyFlowReflow(rootNode) {
           const dPost = (S0.hidden ? (Number(S0.h) || 0) : 0) - (!H0.hidden ? (Number(H0.h) || 0) : 0);
           const dPre = (S0.hidden ? 0 : -(Number(S0.h) || 0)) + (H0.hidden ? (Number(H0.h) || 0) : 0);
           const post = chainSizes(dPost), pre = chainSizes(dPre);
-          const boxOf = (ch) => ch.filter(e => e.A.id && mainSet.has(e.A) && e.A.type === 'box' && e.oh > 4 && e.nh > 4);
+          // 只有「有可见样式」的祖先 box 才需要 set-size（外观收缩）；无 fill/stroke 的纯容器
+          // 不拆背景、不 resize（u3 侧边栏 1 无样式 → 造出空背景盒被编译器丢掉，set-size 按名找不到）
+          const VIS_KEYS = FLOW_VIS_KEYS;
+          const hasVis = (A) => flowVisSet.has(A);
+          const boxOf = (ch) => ch.filter(e => e.A.id && mainSet.has(e.A) && e.A.type === 'box' && e.oh > 4 && e.nh > 4 && hasVis(e.A));
           const pb = boxOf(post), rb = boxOf(pre);
           const outerEntry = post.length ? post[post.length - 1] : null;
           const outerA = outerEntry && outerEntry.A;
@@ -7715,7 +7722,6 @@ function applyFlowReflow(rootNode) {
             // 所以带外观又有子件的祖先 box 不能直接 set-size：把它的外观（fill/stroke/radius/shadow…）
             // 搬到一个前插的同级背景叶子 box（无子件 → 编译成普通 vectorShape，set-size 只改它的尺寸），
             // 容器本身去掉外观只留子件；set-size 改指这个背景形状。
-            const VIS_KEYS = ['fill', 'fill2', 'gradient', 'stroke', 'strokeWidth', 'radius', 'shadow', 'borderSides', 'borderDetail', 'strokeDashPattern', 'opacity', 'clip'];
             const splitBg = (A) => {
               if (bgSplitOf.has(A)) return bgSplitOf.get(A);
               const kids = (A.children || []).filter(c => c && typeof c === 'object' && (c.type || c.kind));
@@ -7738,7 +7744,7 @@ function applyFlowReflow(rootNode) {
               const a2 = [];
               for (const F2 of below) { if (F2.id) a2.push({ type: 'move', target: F2.id, mode: 'delta', x: 0, y: dy, duration: 0 }); }
               // 祖先 set-size 无条件发（包括 nh===oh 的复位态）：否则反向只移动页脚、祖先框停在缩小态
-              for (const e of sizes) a2.push({ type: 'set-size', target: splitBg(e.A), height: e.nh, duration: 0 });
+              for (const e of sizes) if (hasVis(e.A)) a2.push({ type: 'set-size', target: splitBg(e.A), height: e.nh, duration: 0 });
               return a2;
             };
             swapPlan = {
