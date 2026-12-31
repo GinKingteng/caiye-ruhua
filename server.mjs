@@ -6490,6 +6490,10 @@ function mergePages(pages, navs = {}) {
       // 上面的 target= 文本形态替换不到它，单独补一次
       body = body.replace(/"target"\s*:\s*"html_([A-Za-z0-9_]+)"/g,
         (m0, id) => `"target":"p${idx + 1}_html_${id}"`);
+      // 兜底：page 2 起任何仍以 html_ 开头且未被前缀的引用/定义（条件、widget ref、state 动作等任意写法）
+      // 统一补 pN_ 前缀。已带 pN_ 的不会被匹配（前面是数字，非边界）。
+      body = body.replace(/(^|[^A-Za-z0-9_])html_([A-Za-z0-9_]+)/g,
+        (m0, pre, id) => `${pre}p${idx + 1}_html_${id}`);
     }
     out += body.trimEnd() + '\n';
   });

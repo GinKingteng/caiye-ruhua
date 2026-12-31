@@ -1676,6 +1676,11 @@ export function mergePagesRp1(pages, specName, { stripNavAll = false, warnings: 
       // 避开首行注释里的说明也要改 ID
       c = c.replace(/#html_/g, `#p${pageNo}_html_`);
       c = c.replace(/\btarget=html_/g, `target=p${pageNo}_html_`);
+      // JSON 动作（on.click [{cases:[{actions:[{type:'move',target:'html_box_4'}]}]}]，如让位 move）：
+      // 上面的文本形态替换不到 → 目标留在 page_2 里指向 page_1 的 id（E_REFERENCE html_box_4 in page_2）
+      c = c.replace(/"target"\s*:\s*"html_([A-Za-z0-9_]+)"/g, (m0, id) => `"target":"p${pageNo}_html_${id}"`);
+      // 兜底：其余未前缀的 html_ 引用/定义（已带 pN_ 的前面是数字，不匹配）
+      c = c.replace(/(^|[^A-Za-z0-9_])html_([A-Za-z0-9_]+)/g, (m0, pre, id) => `${pre}p${pageNo}_html_${id}`);
     }
     outs.push(c);
   });
