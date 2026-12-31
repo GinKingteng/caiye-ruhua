@@ -8138,6 +8138,136 @@ function applyVisualToggles(state) {
   return added;
 }
 
+// u4 详情弹窗：按行状态（dStatus 文本）切换 状态 pill 底色、步骤条 done/cur、取消说明、立即发货按钮显示。
+// 做法：pill 原节点保持 unpaid 样式 + 4 个状态副本（wait/shipped/done/cancel）；步骤原节点统一改 none 样式 +
+// 每步 2 个副本（done/cur）；查看按钮 click 末尾追加 if 链（当 dStatus 文本 == 待付款/待发货/...）。
+function applyDetailVisualStates(state, trigNode, fields, nodeRefMap, repName) {
+  if (!state || !trigNode || !Array.isArray(fields)) return 0;
+  const STATUS = ['待付款', '待发货', '已发货', '已完成', '已取消'];
+  const stField = fields.find(f => Array.isArray(f.values) && f.values.length && f.values.every(v => STATUS.includes(String(v).trim())));
+  if (!stField) return 0;
+  const nodes = []; const parentMap = new Map();
+  const walk = (n, par) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, par); return; }
+    nodes.push(n); if (par) parentMap.set(n, par);
+    for (const c of (n.children || [])) walk(c, n);
+    if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walk(st.root, n);
+  };
+  walk(state.rootNode, null);
+  const byId = (id) => nodes.find(n => n && n.id === id) || null;
+  const pill = byId('dStatus'); const steps = byId('dSteps'); const cancelNote = byId('dCancelNote'); const shipBtn = byId('dShipBtn');
+  if (!pill || !steps) return 0;
+  const stepBoxes = (steps.children || []).filter(c => c && c.type === 'box' && Array.isArray(c.children) && c.children.length >= 2).slice(0, 4);
+  if (stepBoxes.length < 4) return 0;
+  const dotOf = (sb) => (sb.children || []).find(c => c && c.type === 'label' && (Number(c.w) || 0) <= 30 && String(c.text || '').trim().length <= 2);
+  const txtOf = (sb) => (sb.children || []).find(c => c && c.type === 'label' && c !== dotOf(sb)) || null;
+  // 原 step 初始来自首行 unpaid（step1=cur, 步骤2-4=none）：收集 cur 样式与 none 样式
+  const d1 = dotOf(stepBoxes[0]), t1 = txtOf(stepBoxes[0]);
+  const dNone = dotOf(stepBoxes[1]), tNone = txtOf(stepBoxes[1]);
+  if (!d1 || !t1 || !dNone || !tNone) return 0;
+  const curDot = { fill: d1.fill, shadow: d1.shadow };
+  const curTxt = { color: t1.color, fontWeight: t1.fontWeight };
+  const noneDotFill = dNone.fill;
+  const noneTxt = { color: tNone.color, fontWeight: tNone.fontWeight };
+  // 原 step → none 样式；每步建 done/cur 副本
+  const stepCloneIds = { done: [], cur: [] };
+  for (let i = 0; i < 4; i++) {
+    const sb = stepBoxes[i];
+    const d = dotOf(sb), t = txtOf(sb);
+    if (!d || !t) return 0;
+    d.fill = noneDotFill; delete d.shadow; t.color = noneTxt.color; t.fontWeight = noneTxt.fontWeight;
+    for (const kind of ['done', 'cur']) {
+      const clone = { ...sb, children: (sb.children || []).map(c => ({ ...c, id: c.id ? String(c.id) + '__' + kind : c.id })) };
+      clone.id = String(sb.id) + '__' + kind;
+      delete clone.on; clone.hidden = true;
+      const cd = dotOf(clone), ct = txtOf(clone);
+      cd.fill = curDot.fill;
+      if (kind === 'cur') { if (curDot.shadow !== undefined) cd.shadow = curDot.shadow; ct.color = curTxt.color; ct.fontWeight = curTxt.fontWeight; }
+      else { delete cd.shadow; ct.color = '#0F172A'; ct.fontWeight = noneTxt.fontWeight; }
+      (steps.children || []).push(clone);
+      stepCloneIds[kind].push([clone.id, ...(clone.children || []).map(c => c.id)]);
+    }
+  }
+  // pill 副本（原 dStatus = unpaid 样式「待付款」）
+  const dotBox = (pill.children || []).find(c => c && c.type === 'box' && (Number(c.w) || 0) <= 12);
+  const labBg = (pill.children || []).find(c => c && (c.type === 'label' || c.type === 'paragraph'));
+  if (!dotBox || !labBg) return 0;
+  const PILLS = {
+    wait: { fill: '#E8F1FF', dot: '#1D4ED8', text: '#1D4ED8', label: '待发货' },
+    shipped: { fill: '#EEF0FF', dot: '#5B46D6', text: '#5B46D6', label: '已发货' },
+    done: { fill: '#E7F8EF', dot: '#15803D', text: '#15803D', label: '已完成' },
+    cancel: { fill: '#F1F5F9', dot: '#64748B', text: '#64748B', label: '已取消' },
+  };
+  const pillCloneIds = {};
+  const pillParent = parentMap.get(pill) || state.rootNode;
+  for (const key of Object.keys(PILLS)) {
+    const st = PILLS[key];
+    const clone = { ...pill, children: (pill.children || []).map(c => ({ ...c, id: c.id ? String(c.id) + '__' + key : c.id })) };
+    clone.id = 'dStatus__' + key;
+    delete clone.on; clone.hidden = true; clone.fill = st.fill;
+    const cb = (clone.children || []).find(c => c && c.type === 'box' && (Number(c.w) || 0) <= 12);
+    const cl = (clone.children || []).find(c => c && (c.type === 'label' || c.type === 'paragraph'));
+    if (cb) cb.fill = st.dot;
+    if (cl) { cl.text = st.label; cl.color = st.text; }
+    (pillParent.children || []).push(clone);
+    pillCloneIds[key] = clone.id;
+  }
+  // 查看按钮 click 追加 if 链
+  const list = (trigNode.on && trigNode.on.click) || [];
+  // 条件不能引用面板内元件（带路径 ref 会让 rp-read/STO 出错）：建一个页面级隐藏 label '__dstate' 镜像当前行状态，
+  // 查看 click 里用 set-text-from-repeater-item 把状态列写进去，条件读这个页面级 label 的文本。
+  state.rootNode.children = state.rootNode.children || [];
+  let mirror = state.rootNode.children.find(n => n && n.id === '__dstate');
+  if (!mirror) {
+    mirror = { id: '__dstate', type: 'label', name: '详情状态镜像', text: '待付款', x: 0, y: 0, w: 10, h: 10, hidden: true };
+    state.rootNode.children.push(mirror);
+  }
+  const statusRef = '__dstate';
+  const stIdx = fields.indexOf(stField);
+  if (repName && stIdx >= 0) {
+    const l2 = (trigNode.on && trigNode.on.click) || [];
+    l2.push({ type: 'set-text-from-repeater-item', target: '__dstate', repeater: repName, column: 'Detail' + (stIdx + 1) });
+    trigNode.on = trigNode.on || {}; trigNode.on.click = l2;
+  }
+  const stepsAll = [steps.id, ...stepBoxes.flatMap(sb => [sb.id, ...(sb.children || []).map(c => c.id)])];
+  const stepClonesAll = [...stepCloneIds.done, ...stepCloneIds.cur].flat();
+  const rawRef = String(stField.nodeRef || '');
+  const pref = rawRef.includes('/') ? rawRef.slice(0, rawRef.lastIndexOf('/') + 1) : '';
+  const P = (id) => pref + String(id);
+  const actsFor = (key) => {
+    const a = [];
+    if (key === 'unpaid') {
+      a.push({ type: 'show', target: P(pill.id), duration: 0 });
+      for (const k of Object.keys(pillCloneIds)) a.push({ type: 'hide', target: P(pillCloneIds[k]), duration: 0 });
+    } else {
+      a.push({ type: 'hide', target: P(pill.id), duration: 0 });
+      for (const k of Object.keys(pillCloneIds)) a.push({ type: k === key ? 'show' : 'hide', target: P(pillCloneIds[k]), duration: 0 });
+    }
+    if (key === 'cancel') {
+      for (const id of [...stepsAll, ...stepClonesAll]) a.push({ type: 'hide', target: P(id), duration: 0 });
+      if (cancelNote) a.push({ type: 'show', target: P(cancelNote.id), duration: 0 });
+    } else {
+      for (const id of stepsAll) a.push({ type: 'show', target: P(id), duration: 0 });
+      for (const id of stepClonesAll) a.push({ type: 'hide', target: P(id), duration: 0 });
+      const doneN = { unpaid: 1, wait: 2, shipped: 3, done: 4 }[key] || 1;
+      for (let i = 0; i < doneN - 1; i++) for (const id of stepCloneIds.done[i]) a.push({ type: 'show', target: P(id), duration: 0 });
+      const curIdx = doneN - 1;
+      if (curIdx >= 0 && curIdx < 4) for (const id of stepCloneIds.cur[curIdx]) a.push({ type: 'show', target: P(id), duration: 0 });
+      if (cancelNote) a.push({ type: 'hide', target: P(cancelNote.id), duration: 0 });
+    }
+    if (shipBtn) a.push({ type: key === 'wait' ? 'show' : 'hide', target: P(shipBtn.id), duration: 0 });
+    return a;
+  };
+  const cases = [];
+  for (const key of ['unpaid', 'wait', 'shipped', 'done', 'cancel']) {
+    cases.push({ when: { op: '==', left: { widget: { ref: statusRef } }, right: PILLS[key] ? PILLS[key].label : '待付款' }, actions: actsFor(key) });
+  }
+  list.push({ cases });
+  trigNode.on = trigNode.on || {}; trigNode.on.click = list;
+  return 1;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -8351,6 +8481,12 @@ function annotateNativeTableModels(models, state, harvest = null) {
                     }
                   }
                   model.jsDetailFields = fields.map((f, i) => ({ column: 'Detail' + (i + 1), values: f.values }));
+                  // u4 详情视觉状态（pill 底色/步骤高亮/取消说明/立即发货显隐）：挂在「查看」按钮 click 末尾
+                  try {
+                    if (applyDetailVisualStates(state, trigNode, fields, nodeRef, repName)) {
+                      if (process.env.ZEE_DEBUG) console.error('[dbg] detail visual states wired');
+                    }
+                  } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] detail visual states failed:', e && e.message); }
                   if (process.env.ZEE_DEBUG) console.error('[dbg] detail wired', model.name, 'fields', fields.length, 'dropped', JSON.stringify(dropped), JSON.stringify(fields.map(f => [f.nodeName, String((f.values || [])[0] || '').slice(0, 14), new Set(f.values || []).size])));
                 } else {
                   warn(model, { kind: 'detail-trigger-missing', message: `表格「${model.name}」的行内详情触发按钮没有对应的可编辑元件，未生成逐行详情填充` });
