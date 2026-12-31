@@ -149,6 +149,28 @@ async function probeDynamicOverlays() {
     }
     return el.id;
   };
+  // 浮层文本快照：同一浮层被不同入口打开时，文本可能按数据重填（u4 每行订单 / u5 每张卡片）。
+  // 首个打开该浮层的入口作为基线（即随后二次采集进原生稿的默认内容），其余入口的差异文本 → set-text。
+  const __ovTextBase = new WeakMap();
+  const __snapTexts = (root) => {
+    const map = {};
+    try {
+      const q = [root];
+      while (q.length) {
+        const cur = q.pop();
+        if (!cur || cur.nodeType !== 1) continue;
+        const tg = cur.tagName;
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SVG|PATH)$/.test(tg)) continue;
+        for (const ch of cur.children) q.push(ch);
+        if (cur.children && cur.children.length) continue;   // 只记录叶子文本元素的完整文本
+        let own = '';
+        for (const n of cur.childNodes) { if (n.nodeType === 3) { const t = String(n.nodeValue || '').trim(); if (t) own += (own ? ' ' : '') + t; } }
+        if (!own) continue;
+        try { const id = ensureId(cur); map[id] = String(cur.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 300); } catch (e) {}
+      }
+    } catch (e) {}
+    return map;
+  };
   // 新出现的、最外层的可见容器（过滤 toast/tooltip 与过小的碎片）
   const appearedTop = (before) => {
     const appeared = [];
@@ -435,13 +457,30 @@ async function probeDynamicOverlays() {
       const el = cand.el;
       if (!vis(el)) continue;
       const tid = ensureId(el);
+      const __txt0 = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const before = visSet();
       const beforeTok0 = tokOf();
       try { el.click(); } catch (e) { continue; }
       // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
       await tick(520);
+      const __txt1 = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const ov = overlayOn(before);
       const opened = ov.roots;
+      let ovTexts = null;
+      if (opened.length) {
+        try {
+          const merged = {};
+          for (const r of opened) { const m = __snapTexts(r); for (const k of Object.keys(m)) merged[k] = m[k]; }
+          const baseKey = opened[0];
+          const base = __ovTextBase.get(baseKey);
+          if (!base) __ovTextBase.set(baseKey, merged);
+          else {
+            const d = [];
+            for (const k of Object.keys(merged)) if (Object.prototype.hasOwnProperty.call(base, k) && base[k] !== merged[k]) d.push({ domId: k, text: merged[k], from: base[k] });
+            if (d.length) ovTexts = d;
+          }
+        } catch (e) {}
+      }
       if (!opened.length) {
         // 没有出现「浮层样」容器：可能是手风琴/折叠（accordion-toggle 门禁：.acc-head 展开小文本块、#fold-toggle 收起可见块）。
         // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
@@ -465,7 +504,7 @@ async function probeDynamicOverlays() {
             const tIds = tops.map(ensureId);
             const key = tid + '|' + tIds.join(',');
             if (!out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key)) {
-              out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+              out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label, ...(__txt1 && __txt1 !== __txt0 ? { toggleText: { off: __txt0, on: __txt1 } } : {}) });
             }
             out.notes.push('toggle-small:' + tid);
             continue;
@@ -485,7 +524,7 @@ async function probeDynamicOverlays() {
         const key = tid + '|' + tIds.join(',');
         const dup = out.interactions.some(ix => ix.kind === 'probe-toggle' && (ix.triggerId + '|' + (ix.targetIds || []).join(',')) === key);
         if (!dup) {
-          out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+          out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label, ...(__txt1 && __txt1 !== __txt0 ? { toggleText: { off: __txt0, on: __txt1 } } : {}) });
         }
         out.notes.push('toggle:' + tid);
         continue;
@@ -493,7 +532,7 @@ async function probeDynamicOverlays() {
       const ids = opened.map(ensureId);
       const looseMaskIds = ov.masks.map(ensureId);
       const targetIds = [...new Set([...ids, ...looseMaskIds])];
-      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds, hideTargetIds: [], initiallyHidden: true, label: cand.label });
+      out.interactions.push({ kind: 'probe-show', event: 'click', triggerId: tid, targetIds, hideTargetIds: [], initiallyHidden: true, label: cand.label, ...(ovTexts ? { setTexts: ovTexts } : {}) });
       out.containers.push(...targetIds);
       // 2b. 浮层内部若还有「再开一层」的按钮（如「打开二级弹窗」），也点开记录一层，关掉后再关外层
       const nestedSeen = new Set();
@@ -4420,10 +4459,12 @@ async function extractInBrowserDom() {
     } : null;
     const behaviors = [];
     for (const el of document.querySelectorAll('[onclick], [onchange], [oninput], [onsubmit], a[href]')) {
+      // 用 ixId 保证元素有 id：旧写法只取 el.id，无 id 的锚点/链接（u9 目录、u7 申请链接等）行为全被丢掉
+      const __bid = (() => { try { return ixId(el); } catch (e) { return el.id || null; } })();
       for (const trigger of ['onclick', 'onchange', 'oninput', 'onsubmit']) {
-        if (el.hasAttribute(trigger)) behaviors.push({ nodeId: el.id || null, trigger, code: el.getAttribute(trigger).slice(0, 2048) });
+        if (el.hasAttribute(trigger)) behaviors.push({ nodeId: __bid, trigger, code: el.getAttribute(trigger).slice(0, 2048) });
       }
-      if (el.matches('a[href]')) behaviors.push({ nodeId: el.id || null, trigger: 'href', code: el.getAttribute('href') });
+      if (el.matches('a[href]')) behaviors.push({ nodeId: __bid, trigger: 'href', code: el.getAttribute('href') });
     }
     // JS 事件监听（addEventListener）：静态扫描页面脚本，变量绑定、querySelectorAll 循环/forEach
     // 绑定的监听也要记成行为项（scriptListener）。以前只认 getElementById(...).addEventListener 直连，
@@ -6398,6 +6439,32 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         const mh = maskHostOf(trigger);
         for (const host of (mh ? [mh] : hosts)) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
       } else {
+        // 同一浮层被不同入口打开时内容按数据重填（u4 每行订单 / u5 每张卡片）：先 set-text 再 show。
+        if (Array.isArray(ix.setTexts)) {
+          for (const st of ix.setTexts) {
+            let n = nodeOf(st.domId);
+            let text = String(st.text == null ? '' : st.text);
+            // 行内 <span> 常被合并进所在段落（没有独立节点）：按旧文案在本浮层子树里找到包含它的段落，
+            // 用「旧文案 → 新文案」整段替换后 set-text（u4 弹窗的订单号/姓名/金额等字段）。
+            if (!n && st.from) {
+              const cands = [];
+              for (const root of targets) for (const t of subtreeOf([root])) {
+                if (!t || (t.type !== 'label' && t.type !== 'paragraph' && t.type !== 'button')) continue;
+                const tx = String(t.text == null ? '' : t.text);
+                if (tx.includes(st.from)) cands.push(t);
+              }
+              if (cands.length) {
+                cands.sort((a, b) => String(a.text).length - String(b.text).length);
+                n = cands[0];
+                text = String(n.text).split(st.from).join(text);
+              }
+            }
+            if (!n) continue;
+            const list = trigger.on && trigger.on[ev];
+            if (Array.isArray(list) && list.some(a => a && a.type === 'set-text' && a.target === n.id)) continue;
+            push(trigger, ev, { type: 'set-text', target: n.id, text });
+          }
+        }
         for (const host of hosts) {
           for (const id of ix.targetIds || []) eachTarget(id, tid => addShow(host, tid));
           for (const id of ix.hideTargetIds || []) {
@@ -6410,6 +6477,32 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       // 目标已折进动态面板状态（tab/浮层）时显隐由 setPanelState 负责；再补 toggle 会生成
       // 页面作用域指向面板内部元件的无效引用（E_REFERENCE，如 aria-expanded 的 tab 按钮）。
       const hasPanelSwitch = Array.isArray(trigger.on?.[ev]) && trigger.on[ev].some(a => a && a.type === 'set-panel-state');
+      // 展开/收起按钮的文案随状态切换（u7「查看详情」↔「收起详情」）：用条件用例实现双向切换，而不是只切显隐。
+      const tt = ix.toggleText;
+      if (tt && tt.off && tt.on && !hasPanelSwitch) {
+        const tgts = (ix.targetIds || []).map(nodeOf).filter(Boolean);
+        const subs = []; const seenT = new Set();
+        for (const n of tgts) {
+          if (panelByTarget.has(n.id) || foldedNodePanel.has(n.id)) continue;
+          liftToggleTarget(n);
+          for (const t of subtreeOf([n])) {
+            if (seenT.has(t.id) || panelByTarget.has(t.id) || foldedNodePanel.has(t.id)) continue;
+            seenT.add(t.id); subs.push(t);
+          }
+        }
+        const prev = trigger.on && trigger.on[ev];
+        if (subs.length && (!prev || (Array.isArray(prev) && prev.length === 0))) {
+          if (!trigger.on) trigger.on = {};
+          const toggles = subs.map(t => ({ type: 'toggle', target: t.id, duration: 0 }));
+          trigger.on[ev] = { cases: [
+            { label: `收起（当前为「${String(tt.on).slice(0, 14)}」）`, when: { op: '==', left: { widget: { ref: trigger.id } }, right: tt.on }, actions: [...toggles, { type: 'set-text', target: trigger.id, text: tt.off }] },
+            { label: `展开（当前为「${String(tt.off).slice(0, 14)}」）`, else: true, actions: [...toggles, { type: 'set-text', target: trigger.id, text: tt.on }] },
+          ] };
+          report.converted++;
+          report.items.push({ kind: ix.kind, trigger: trigger.id, status: 'converted', targets: tgts.map(t => t.id), event: 'click' });
+          continue;
+        }
+      }
       for (const id of ix.targetIds || []) {
         const n = nodeOf(id); if (!n) continue;
         if (hasPanelSwitch || panelByTarget.has(n.id) || foldedNodePanel.has(n.id)) continue;
@@ -6533,6 +6626,11 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
   };
   const linkAction = href => {
     if (typeof href !== 'string') return null;
+    if (href === '#') {
+      // 回到顶部：scroll-to 页面最上方的元件（root 不是可引用元件）
+      const top = Array.isArray(state.rootNode?.children) && state.rootNode.children.length ? state.rootNode.children[0] : null;
+      return top ? { type: 'scroll-to', target: top.id } : null;
+    }
     if (href.startsWith('#')) {
       const target = getTarget(href.slice(1));
       return target ? { type: 'scroll-to', target: target.id } : null;
