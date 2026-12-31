@@ -3424,7 +3424,24 @@ class Frontend:
                 fields(value, {"fn", "args"}, path)
                 fn, args = value["fn"], value.get("args")
                 self.typecheck(fn, "text", ptr(path, "fn"))
-                if fn in ("isOver", "isNotOver"):
+                if fn == "isVisible":
+                    if not isinstance(args, list) or len(args) != 1:
+                        fail("E_ARGUMENT", path, "isVisible requires exactly one widget reference")
+                    raw_arg = args[0]
+                    if isinstance(raw_arg, dict) and set(raw_arg.keys()) == {"widget"}:
+                        wref = raw_arg["widget"]
+                    elif isinstance(raw_arg, dict) and set(raw_arg.keys()) == {"ref"}:
+                        wref = raw_arg
+                    elif isinstance(raw_arg, str) and raw_arg.strip():
+                        wref = {"ref": raw_arg.strip()}
+                    else:
+                        fail("E_REFERENCE", ptr(path, "args"), "isVisible argument must be a widget reference")
+                    sym = self.resolve(wref, scope, ptr(path, "args"))
+                    if sym["pageId"] != scope.split("/")[0]:
+                        fail("E_TARGET_TYPE", ptr(path, "args"), "isVisible widget must belong to this page")
+                    out = {"kind": "call", "fn": fn, "args": [{"kind": "widget-ref", "name": sym["name"]}], "valueType": "boolean"}
+                    typ = "boolean"
+                elif fn in ("isOver", "isNotOver"):
                     if not isinstance(args, list) or len(args) != 2:
                         fail("E_ARGUMENT", path, f"{fn} requires exactly two widget references")
                     refs_compiled = []

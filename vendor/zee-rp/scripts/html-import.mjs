@@ -7443,93 +7443,178 @@ function applyFlowReflow(rootNode) {
   walk(rootNode, 0, 0, false);
   const mainSet = new Set(all);
   const isAnc = (a, b) => { let p = parentOf.get(b), d = 0; while (p && d++ < 60) { if (p === a) return true; p = parentOf.get(p); } return false; };
+  const isVis = id => ({ fn: 'isVisible', args: [String(id)] });
+  const and = (a, b) => (a ? (b ? { op: '&&', left: a, right: b } : a) : b);
   let added = 0;
-  const pushMoves = (list, block, dy) => {
+  // 下方重叠的最外层流节点（排除本组显隐目标，它们自己会被显隐处理，不该被彼此推拉）
+  const blockBelow = (block, exclude) => {
     const [bx, by, bw, bh] = block;
     const below = [];
     for (const F of all) {
+      if (!F.id || exclude.has(F) || F === rootNode) continue;
       if (F.type === 'dynamic-panel' || Array.isArray(F.states)) continue;
       const fr = rect.get(F);
       if (!fr || fr.w < 2 || fr.h < 2) continue;
-      // 展开块原先隐藏不占位：后续节点可能落在它的原坐标范围内（u7 第 2/3 张卡）→ 以块顶为界，
-      // 只要水平重叠就算「在它后面」的流节点。
+      // 展开块原先隐藏不占位：后续节点可能落在它的原坐标范围内（u7 第 2/3 张卡）→ 以块顶为界
       if (fr.y < by - 2) continue;
       const ov = Math.min(fr.x + fr.w, bx + bw) - Math.max(fr.x, bx);
       if (ov <= Math.min(fr.w, bw) * 0.25) continue;
       below.push(F);
     }
-    const tops = below.filter(F => !below.some(A => A !== F && isAnc(A, F)));
-    for (const F of tops) {
-      if (!F.id) continue;
-      if (list.some(a => a && a.type === 'move' && a.target === F.id && Number(a.y) === dy && a.x === 0)) continue;
-      list.push({ type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 });
-      added++;
-    }
+    return below.filter(F => !below.some(A => A !== F && isAnc(A, F)));
   };
-  const transformList = (list, caseObj) => {
-    if (!Array.isArray(list)) return;
-    const len = list.length;
-    // toggle（u7 查看/收起详情）：两条件用例按描述区分方向；多个 toggle 目标合成一个块按块高移动
+  const movesFor = (T, type, exclude) => {
+    const tr = rect.get(T);
+    if (!tr || tr.h < 6 || tr.w < 6) return null;
+    const tops = blockBelow([tr.x, tr.y, tr.w, tr.h], exclude);
+    if (!tops.length) return null;
+    const dy = type === 'show' ? tr.h : -tr.h;
+    return tops.map(F => { added++; return { type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 }; });
+  };
+  // 一个 case（或一段直接动作）的让位守卫：每个目标一条 {when, actions}；
+  // 守卫的条件 = 原条件 && 可见性真的变化（show: !isVisible(T)，hide: isVisible(T)）。
+  // 这样「重置错误提示」里 hide 一个本来就隐藏的元素不会拉动页面（u6 再提交复位偏 656px 的根因）。
+  const handleCase = (c, caseWhen, directActs) => {
+    const acts = c ? (c.actions || []) : (directActs || []);
+    const showT = [], hideT = [], toggles = [], allTargets = new Set();
+    for (const it of acts) {
+      if (!it || typeof it !== 'object') continue;
+      if (it.type === 'show' || it.type === 'hide') {
+        const T = byId.get(String(it.target));
+        if (!T) continue;
+        allTargets.add(T);
+        if (T.type === 'dynamic-panel' || Array.isArray(T.states)) continue;
+        if (it.showType === 'lightbox') continue;
+        (it.type === 'show' ? showT : hideT).push(T);
+      } else if (it.type === 'toggle') {
+        const T = byId.get(String(it.target));
+        if (T && mainSet.has(T) && T.type !== 'dynamic-panel' && !Array.isArray(T.states)) { allTargets.add(T); toggles.push(T); }
+      }
+    }
+    // 显隐/切换目标所在的祖先容器（卡片、表单容器等）不能被当成「下方节点」推走：
+    // 块在卡片内部时，卡片自身的顶与块顶同高，会被误判为排在后面（u7 展开把卡片 1 自己移了 498）。
+    const excludeSet = new Set(allTargets);
+    for (const T of allTargets) { let p = parentOf.get(T), d0 = 0; while (p && d0++ < 60) { excludeSet.add(p); p = parentOf.get(p); } }
+    const dominated = (T, arr) => arr.some(A => A !== T && isAnc(A, T));
+    const baseWhen = caseWhen;
+    const guards = [];
+    for (const T of showT) {
+      if (dominated(T, showT)) continue;
+      const mv = movesFor(T, 'show', excludeSet);
+      if (mv) guards.push({ when: and(baseWhen, { fn: 'not', args: [isVis(T.id)] }), actions: mv });
+    }
+    for (const T of hideT) {
+      if (dominated(T, hideT)) continue;
+      const mv = movesFor(T, 'hide', excludeSet);
+      if (mv) guards.push({ when: and(baseWhen, isVis(T.id)), actions: mv });
+    }
+    // toggle 条件组（u7 查看/收起详情）：按用例方向把一组 toggle 目标合成块，收起 −块高 / 展开 +块高
     {
-      const desc = String((caseObj && (caseObj.description || caseObj.label)) || '');
+      const desc = String((c && (c.description || c.label)) || '');
       const dir = /收起|折叠|collapse/i.test(desc) ? 'hide' : (/展开|expand/i.test(desc) ? 'show' : '');
-      if (dir) {
-        const trs = [];
-        for (const it of list) {
-          if (it && it.type === 'toggle' && it.target) {
-            const T = byId.get(String(it.target));
-            if (T && mainSet.has(T) && T.type !== 'dynamic-panel' && !Array.isArray(T.states)) { const r = rect.get(T); if (r && r.w >= 2 && r.h >= 6) trs.push({ n: T, r }); }
+      if (dir && toggles.length) {
+        const trs = toggles.map(n => rect.get(n)).filter(r => r && r.w >= 2 && r.h >= 6);
+        if (trs.length) {
+          const bx = Math.min(...trs.map(r => r.x)), by = Math.min(...trs.map(r => r.y));
+          const bx2 = Math.max(...trs.map(r => r.x + r.w)), by2 = Math.max(...trs.map(r => r.y + r.h));
+          const bh = by2 - by;
+          if (bh >= 6) {
+            const tops = blockBelow([bx, by, bx2 - bx, bh], excludeSet);
+            if (tops.length) {
+              const dy = dir === 'show' ? bh : -bh;
+              const mv = tops.map(F => { added++; return { type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 }; });
+              // toggle 的方向已由按钮文案条件（==收起详情 / 非收起）唯一确定，不再叠加 isVisible：
+              // 实测对 toggle 目标（隐藏的 box 分组）读可见性会在收起分支求值时中断后续 case（u7 收起失效）
+              guards.push({ when: baseWhen, actions: mv });
+            }
           }
         }
-        if (trs.length) {
-          const bx = Math.min(...trs.map(t => t.r.x)), by = Math.min(...trs.map(t => t.r.y));
-          const bx2 = Math.max(...trs.map(t => t.r.x + t.r.w)), by2 = Math.max(...trs.map(t => t.r.y + t.r.h));
-          const bh = by2 - by;
-          if (bh >= 6) pushMoves(list, [bx, by, bx2 - bx, bh], dir === 'show' ? bh : -bh);
+      }
+    }
+    return guards;
+  };
+  // 事件序列：{cases:[...]} 是一个 if/else 链（else 必须收尾），守卫要作为独立组插在它前面；
+  // 连续的直接动作（u6 再提交按钮的 show/hide 平铺列表）视为一组，守卫整组插在段首。
+  const processEvent = (evValue) => {
+    let seq;
+    if (Array.isArray(evValue)) seq = evValue;
+    else if (evValue && typeof evValue === 'object' && Array.isArray(evValue.cases)) seq = [evValue];
+    else return evValue;
+    const out = [];
+    let i = 0;
+    while (i < seq.length) {
+      const el = seq[i];
+      if (el && Array.isArray(el.cases)) {
+        // toggle 条件组（u7 查看/收起详情）保持轮 10 的已验证形态：按文案方向把 move 追加进 case 动作，
+        // 不展开链、不加可见性守卫（实测展开后收起分支在 Axure 里不触发）。
+        if (el.cases.some(c => Array.isArray(c.actions) && c.actions.some(a => a && a.type === 'toggle'))) {
+          for (const c of el.cases) {
+            const acts = c && Array.isArray(c.actions) ? c.actions : [];
+            const toggles = [], tset = new Set();
+            for (const it of acts) {
+              if (!it || it.type !== 'toggle' || !it.target) continue;
+              const T = byId.get(String(it.target));
+              if (T && mainSet.has(T) && T.type !== 'dynamic-panel' && !Array.isArray(T.states)) { toggles.push(T); tset.add(T); }
+            }
+            if (!toggles.length) continue;
+            const desc = String((c && (c.description || c.label)) || '');
+            const dir = /收起|折叠|collapse/i.test(desc) ? 'hide' : (/展开|expand/i.test(desc) ? 'show' : '');
+            if (!dir) continue;
+            const excludeSet = new Set(tset);
+            for (const T of tset) { let p = parentOf.get(T), d0 = 0; while (p && d0++ < 60) { excludeSet.add(p); p = parentOf.get(p); } }
+            const trs = toggles.map(n => rect.get(n)).filter(r => r && r.w >= 2 && r.h >= 6);
+            if (!trs.length) continue;
+            const bx = Math.min(...trs.map(r => r.x)), by = Math.min(...trs.map(r => r.y));
+            const bx2 = Math.max(...trs.map(r => r.x + r.w)), by2 = Math.max(...trs.map(r => r.y + r.h));
+            const bh = by2 - by;
+            if (bh < 6) continue;
+            const tops = blockBelow([bx, by, bx2 - bx, bh], excludeSet);
+            const dy = dir === 'show' ? bh : -bh;
+            for (const F of tops) { if (!F.id) continue; acts.push({ type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 }); added++; }
+          }
+          out.push(el);
+          i++;
+          continue;
         }
+        // cases 链保持原样（c.when/else 不动，测试与原生语义都不变），守卫插在链前：
+        // 每个守卫的条件 = 「前面所有 case 都不成立」&& 该 case 的条件 && 可见性真的变化。
+        // 这样同一字段的多条规则（未填/长度不足，else-if 链）在空提交时只有第一条的可见性条件成立，
+        // 不会重复推挤（u1 实测 4 字段的按钮从错误地推 114px 修正为 4×19=76px）。
+        let prevOr;
+        for (const c of el.cases) {
+          let cond;
+          if (c && c.when !== undefined) cond = c.when;
+          if (prevOr) cond = cond !== undefined ? { op: '&&', left: { fn: 'not', args: [prevOr] }, right: cond } : { fn: 'not', args: [prevOr] };
+          for (const g of handleCase(c, cond, null)) out.push({ cases: [g] });
+          if (c && c.when !== undefined) prevOr = prevOr ? { op: '||', left: prevOr, right: c.when } : c.when;
+        }
+        out.push(el);
+        i++;
+      } else {
+        const seg = [];
+        while (i < seq.length && !(seq[i] && Array.isArray(seq[i].cases))) { seg.push(seq[i]); i++; }
+        for (const g of handleCase(null, undefined, seg)) out.push({ cases: [g] });
+        out.push(...seg);
       }
     }
-    for (let i = 0; i < len; i++) {
-      const it = list[i];
-      if (it && Array.isArray(it.cases)) { for (const c of it.cases) transformList(c.actions, c); continue; }
-      if (!it || typeof it !== 'object' || (it.type !== 'show' && it.type !== 'hide') || !it.target) continue;
-      if (it.showType === 'lightbox') continue;
-      const T = byId.get(String(it.target));
-      if (!T || !mainSet.has(T) || T.type === 'dynamic-panel' || Array.isArray(T.states)) continue;
-      const tr = rect.get(T);
-      if (!tr || tr.h < 6 || tr.w < 6) continue;
-      const below = [];
-      for (const F of all) {
-        if (F === T || F === rootNode) continue;
-        if (F.type === 'dynamic-panel' || Array.isArray(F.states)) continue; // 浮层/面板不参与垂直流
-        if (isAnc(T, F) || isAnc(F, T)) continue;
-        const fr = rect.get(F);
-        if (!fr || fr.w < 2 || fr.h < 2) continue;
-        if (fr.y < tr.y - 2) continue;
-        const ov = Math.min(fr.x + fr.w, tr.x + tr.w) - Math.max(fr.x, tr.x);
-        if (ov <= Math.min(fr.w, tr.w) * 0.25) continue;
-        below.push(F);
-      }
-      const tops = below.filter(F => !below.some(A => A !== F && isAnc(A, F)));
-      const dy = it.type === 'show' ? tr.h : -tr.h;
-      for (const F of tops) {
-        if (!F.id) continue;
-        if (list.some(a => a && a.type === 'move' && a.target === F.id && Number(a.y) === dy && a.x === 0)) continue;
-        list.push({ type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 });
-        added++;
-      }
-    }
+    return out;
   };
   const visit = (n) => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) visit(x); return; }
-    if (n.on && typeof n.on === 'object') for (const ev of Object.keys(n.on)) {
-      const v = n.on[ev];
-      // 两种形态：动作数组（含 {cases} 分组对象），或直接 {cases:[...]}（u7 toggleText 条件用例）
-      if (v && !Array.isArray(v) && Array.isArray(v.cases)) { for (const c of v.cases) transformList(c.actions, c); }
-      else transformList(v, null);
+    if (n.on && typeof n.on === 'object') {
+      for (const ev of Object.keys(n.on)) {
+        // 只处理 click 级事件：hover 交互常与浮层折叠进面板的宿主共享/相邻，面板内副本引用
+        // 页面级节点会触发跨作用域 E_REFERENCE（baseline-full 实测），hover 保持既有形态。
+        if (ev !== 'click' && ev !== 'tap') continue;
+        const v = n.on[ev];
+        const nv = processEvent(v);
+        if (nv !== v) n.on[ev] = nv;
+      }
     }
     if (Array.isArray(n.children)) n.children.forEach(visit);
+    // 不递归面板 states：面板内是浮层/内联交互，其动作引用页面级元件会跨作用域（编译 E_REFERENCE），
+    // 且旧版（轮10）也只处理页面级 host，面板内交互不参与垂直流让位。
   };
   visit(rootNode);
   return added;

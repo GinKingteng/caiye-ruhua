@@ -132,7 +132,7 @@ export function nativeRuntimeValue(ast, ctx, { targetRows = false } = {}) {
     if (node.kind === 'global') return node.name;
     if (node.kind === 'binary') return `(${render(node.left)} ${node.op} ${render(node.right)})`;
     if (node.kind === 'call') {
-      const args = node.args.map(arg => (node.fn === 'isOver' || node.fn === 'isNotOver') ? arg : render(arg)), a = args[0];
+      const args = node.args.map(arg => (node.fn === 'isOver' || node.fn === 'isNotOver' || node.fn === 'isVisible') ? arg : render(arg)), a = args[0];
       const ra = node.args[0] ? wrapRecv(node.args[0], a) : a;
       switch (node.fn) {
         case 'text': {
@@ -215,6 +215,16 @@ export function nativeRuntimeValue(ast, ctx, { targetRows = false } = {}) {
         case 'acos': return `Math.acos(${a})`;
         case 'atan': return `Math.atan(${a})`;
         case 'atan2': return `Math.atan2(${args[0]},${args[1]})`;
+        case 'isVisible': {
+          const name = node.args[0]?.name;
+          const widget = findWidget(name);
+          const p0 = pathTo(widget.id);
+          const lit0 = obj(newGuid(), 'Axure:Expr:DiagramObjectPathLiteral', { value: ref(p0.id) });
+          const call0 = obj(newGuid(), 'Axure:Expr:FCall', { 'function-name': str('GetWidgetVisibility'), args: list([ref(lit0.id)]) });
+          const alias0 = nextLocalName();
+          scope.push([str(alias0), ref(call0.id)]);
+          return alias0;
+        }
         case 'isOver':
         case 'isNotOver': {
           const nameA = node.args[0]?.name;
