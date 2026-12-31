@@ -1530,19 +1530,6 @@ async function extractInBrowserDom() {
     // （a / button / li / role=tab|menuitem）补上同一标记：只加属性，不动布局。
     const NAV_PROPAGATED = (() => {
       try {
-        // 可点击候选：除了 a/button/li/role，还包含 cursor:pointer 的 div/span
-        //（侧边栏常见 <div class="nav-item" data-page="users"> 不是 button/a，
-        //  之前传播只认 a/button/li → 「用户管理」这类项在所有页上都缺 data-zi-nav，
-        //  合并后点它不会跳页）。
-        const NAV_CANDS = (() => {
-          const base = [...document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"],[role="link"],[role="button"],[onclick]')];
-          const extra = [...document.querySelectorAll('div,span')].filter(el => {
-            try { return getComputedStyle(el).cursor === 'pointer'; } catch (e) { return false; }
-          });
-          const seen = new Set(); const out = [];
-          for (const el of [...base, ...extra]) { if (seen.has(el)) continue; seen.add(el); out.push(el); }
-          return out;
-        })();
         const norm = t => String(t || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '');
         const marked = [];
         document.querySelectorAll('[data-zi-nav]').forEach(el => {
@@ -1552,7 +1539,7 @@ async function extractInBrowserDom() {
         });
         if (!marked.length) return 0;
         let n = 0;
-        NAV_CANDS.forEach(el => {
+        document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"],[role="link"]').forEach(el => {
           if (el.hasAttribute('data-zi-nav') || el.closest('[data-zi-nav]')) return;
           const cs = getComputedStyle(el);
           if (cs.display === 'none' || cs.visibility === 'hidden') return;
@@ -1572,7 +1559,7 @@ async function extractInBrowserDom() {
         // 说明这组就是页面导航、顺序与视图顺序一致，按索引差把标记推给其余项。
         // 这样每一页上的侧边栏都能点去任意页，而不是只有当前页那一条能点。
         const groups = new Map();
-        NAV_CANDS.forEach(el => {
+        document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"]').forEach(el => {
           if (!el.parentElement) return;
           if (el.parentElement.closest('[data-zi-nav]')) return;
           const cs = getComputedStyle(el);
@@ -1598,6 +1585,29 @@ async function extractInBrowserDom() {
             if (idx < 0) return;
             el.setAttribute('data-zi-nav', 'v' + idx);
             n++;
+          });
+        });
+        // 同类兄弟补全（div/span 导航项）：侧边栏常是 <div class="nav-item">（不是 a/button/li），
+        // 上面的组只认 a/button/li/role → 「用户管理」这类项在容器里找不到锚点。这里只对
+        // 已标记 data-zi-nav 的元素的「同父 + 同 class」兄弟按索引差补 v 编号（不扫全页面，
+        // 避免 powergrid 的表格/菜单标题等被误当导航）。
+        document.querySelectorAll('[data-zi-nav]').forEach(anchor => {
+          const par = anchor.parentElement; if (!par) return;
+          const m = /^v(\d+)$/.exec(anchor.getAttribute('data-zi-nav') || ''); if (!m) return;
+          const base = Number(m[1]);
+          const cls = [...(anchor.classList || [])][0] || '';
+          const arr = [...par.children].filter(x => cls ? (x.classList && x.classList.contains(cls)) : (x.tagName === anchor.tagName));
+          if (arr.length < 3 || arr.length > 12) return;
+          const ai = arr.indexOf(anchor); if (ai < 0) return;
+          const anchors = arr.filter(x => x.hasAttribute('data-zi-nav'));
+          if (anchors.length > 1) return;
+          arr.forEach((el, i) => {
+            if (el.hasAttribute('data-zi-nav')) return;
+            try { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return; } catch (e) {}
+            const t = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!t || t.length > 24) return;
+            const idx = base + (i - ai); if (idx < 0) return;
+            el.setAttribute('data-zi-nav', 'v' + idx); n++;
           });
         });
         return n;

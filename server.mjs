@@ -1109,10 +1109,47 @@ async function compileAndBuild(cfg, specPath, jobId, onStage, rpVersionOverride,
   const outDir = join(OUT, jobId);
   mkdirSync(outDir, { recursive: true });
   if (onStage) onStage('compile');
-  const comp = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'compile', '--spec', specPath, '--out-dir', outDir], {
+  let comp = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'compile', '--spec', specPath, '--out-dir', outDir], {
     env: pythonEnv(cfg),
   });
   const planPath = join(outDir, 'compile-plan.json');
+  // 嵌套 scope 引用自动修复：多页合并/弹窗面板等场景，page 2+ 里可能残留裸引用
+  // （show target=modalMask，而 modalMask 在 panel_modalMask 的嵌套 scope 里）。
+  // 编译器的 E_REFERENCE 诊断会给出全路径建议（use 'panel_modalMask/s1/modalMask'）；
+  // 只修「引用 scope 已知」的这一类（只改目标页段里的 target），最多 4 轮，其他错误照旧抛出。
+  // 诊断每次只报一个未知引用：一页里可能连环出现多个（中继器/弹窗内元素），把上限放宽到 80 轮
+  for (let fxRound = 0; fxRound < 80 && comp.code !== 0 && !existsSync(planPath); fxRound++) {
+    const diagText = (comp.err || '') + '\n' + (comp.out || '');
+    const fixes = [];
+    const reFx = /Unknown reference '([^']+)' in scope '(page_\d+)'; [^"]*?use '([^']+)'/g;
+    let fm;
+    while ((fm = reFx.exec(diagText))) fixes.push({ ref: fm[1], page: fm[2], fix: fm[3] });
+    if (!fixes.length) break;
+    let text = readFileSync(specPath, 'utf8');
+    let changed = 0;
+    for (const fx of fixes) {
+      const escRef = fx.ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const lines = text.split('\n');
+      let inPage = false; const outLines = [];
+      for (let line of lines) {
+        if (/^page #page_\d+/.test(line)) inPage = new RegExp('^page #' + fx.page + '(\\s|$)').test(line);
+        if (inPage) {
+          const before = line;
+          line = line.replace(new RegExp('\\btarget=@?' + escRef + '(?=\\s|,|\\}|\\]|$)', 'g'), 'target=' + fx.fix);
+          line = line.replace(new RegExp('"target"\\s*:\\s*"' + escRef + '"', 'g'), '"target":"' + fx.fix + '"');
+          if (line !== before) changed++;
+        }
+        outLines.push(line);
+      }
+      text = outLines.join('\n');
+    }
+    if (!changed) break;
+    writeFileSync(specPath, text, 'utf8');
+    console.warn(`[compile] 已自动修正 ${changed} 处嵌套 scope 引用，重试编译（第 ${fxRound + 1} 轮）`);
+    comp = await run(effectivePython(cfg), [join(VENDOR, 'scripts', 'proto.py'), 'compile', '--spec', specPath, '--out-dir', outDir], {
+      env: pythonEnv(cfg),
+    });
+  }
   // proto.py 在「结构性审计不过」时也会返回非 0，但 plan 已经产出了。
   // 这种情况要继续，把审计结论如实告诉用户，不要当成编译失败。
   if (comp.code !== 0 && !existsSync(planPath)) {
