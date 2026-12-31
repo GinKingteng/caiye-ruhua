@@ -8092,8 +8092,27 @@ function applyFilterPlans(plans, state) {
     }
   });
   // 搜索按钮 / 热门搜索标签 / 清除筛选条件（u7 原页行为：填入关键词或清空后重新筛选）
+  // 源页：搜索提交、热门搜索点击后都会 scrollIntoView(#jobs)（#jobs = section.filters）。
+  let jobsNode = state.nodesByDomId.get('jobs') || allNodes.find(n => n && (n.id === 'jobs' || n.domId === 'jobs')) || null;
+  if (!jobsNode) {
+    // #jobs（section.filters）的 domId 在转换里丢了：用筛选 chip 节点的最近公共祖先当滚动目标
+    try {
+      const chipNodes = [];
+      for (const g of groups) for (const ch of (g.chips || [])) { const nd = state.nodesByDomId.get(String(ch.id)); if (nd) chipNodes.push(nd); }
+      if (chipNodes.length) {
+        const anc = (a, b) => { let p = state.parentOf?.get(b.id), d = 0; while (p && d++ < 60) { if (p === a) return true; p = state.parentOf?.get(p.id); } return false; };
+        let p0 = state.parentOf?.get(chipNodes[0].id);
+        while (p0 && p0 !== state.rootNode) {
+          if (chipNodes.every(c => c === p0 || anc(p0, c))) { jobsNode = p0; break; }
+          p0 = state.parentOf?.get(p0.id);
+        }
+      }
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] u7 jobs lca failed', e && e.message); }
+  }
+  const scrollJobs = jobsNode && jobsNode.id ? { type: 'scroll-to', target: jobsNode.id } : null;
+  if (process.env.ZEE_DEBUG) console.error('[dbg] u7 jobs scroll target', jobsNode ? jobsNode.id : 'none');
   const searchBtn = allNodes.find(n => n.type === 'button' && /搜索职位/.test(String(n.text || '')));
-  if (searchBtn) { searchBtn.on = searchBtn.on || {}; searchBtn.on.click = applyActs(); added++; }
+  if (searchBtn) { searchBtn.on = searchBtn.on || {}; searchBtn.on.click = [...applyActs(), ...(scrollJobs ? [scrollJobs] : [])]; added++; }
   const hotBox = allNodes.find(n => n.type === 'box' && /热门搜索/.test(String(n.name || '')));
   if (hotBox && kwRef) {
     for (const nd of subtreeOf(hotBox)) {
@@ -8101,7 +8120,7 @@ function applyFilterPlans(plans, state) {
       const t = String(nd.text || '').trim();
       if (!t || t.length > 12) continue;
       nd.on = nd.on || {};
-      nd.on.click = [{ type: 'set-text', target: kwRef, text: t }, ...applyActs()];
+      nd.on.click = [{ type: 'set-text', target: kwRef, text: t }, ...applyActs(), ...(scrollJobs ? [scrollJobs] : [])];
       added++;
     }
   }
