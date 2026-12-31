@@ -4234,6 +4234,26 @@ async function extractInBrowserDom() {
         }
       }
 
+      // 源页 position:fixed → 记录「固定到浏览器」pin（轴向对齐 + 边距）。
+      // 真值样本：DynamicPanel pin 字段 horizontal/vertical-pin-alignment 0 左/上（margin=left/top）；
+      // 1 中、2 右/下 按 Axure 通用约定；margin 为到所贴边的距离（px）。
+      let fixedPin;
+      try {
+        if (cs.position === 'fixed' && !tableRect) {
+          const vw0 = window.innerWidth || 0, vh0 = window.innerHeight || 0;
+          if (vw0 > 0 && vh0 > 0) {
+            const ld = rect.left, rd = vw0 - rect.right, td = rect.top, bd = vh0 - rect.bottom;
+            let h, hm, v, vm;
+            if (ld <= 4) { h = 0; hm = Math.round(ld); }
+            else if (rd <= 4) { h = 2; hm = Math.round(rd); }
+            else { h = 1; hm = 0; } // 不贴边（如 left:50%+translateX(-50%)）→ 横向居中
+            if (td <= 4) { v = 0; vm = Math.round(td); }
+            else if (cs.bottom && cs.bottom !== 'auto' && bd >= -2) { v = 2; vm = Math.round(Math.max(0, bd)); } // bottom: 104px 这类不贴底边也要按 bottom 固定
+            else { v = 1; vm = 0; }
+            fixedPin = { h, v, hm: Math.max(0, hm), vm: Math.max(0, vm) };
+          }
+        }
+      } catch (e) {}
       const base = {
         domId: el.id || null, nav: el.getAttribute('data-zi-nav') || null,
         tag,
@@ -4241,6 +4261,7 @@ async function extractInBrowserDom() {
         absY,
         w,
         h,
+        ...(fixedPin ? { fixed: fixedPin } : {}),
         ...(groupName ? { tableGroup: true, name: groupName } : {}),
         ...(fill ? { fill } : {}),
         ...(radius !== undefined ? { radius } : {}),
@@ -6081,6 +6102,7 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
 
   if (cur.domId && !state.nodesByDomId.has(cur.domId)) state.nodesByDomId.set(cur.domId, out);
   if (cur.nav) out.nav = cur.nav;
+  if (cur.fixed) out.fixed = cur.fixed;
   if (cur.hidden) out.hidden = true;
   if (out.type === 'box') out.layout = 'stack';
   // 表格结构语义：table/tr 的组名即结构标记（layout.py 按「表格 N/表格行 N」前缀提升为
@@ -8557,6 +8579,70 @@ function applySuccessText(state) {
   return 1;
 }
 
+
+// 能力 5：fixed → 固定到浏览器（pin）。Axure 只有 DynamicPanel 的 pin 才会导出 position:fixed
+//（真值样本 固定到浏览器.rp：DP body is-fixed + *-pin-alignment + *-pin-margin）。源页页面级的
+// position:fixed 节点包成一个单态 DP（写 browserPin），并把所有指向被包子树节点的 action target
+// 改写成 "panelId/s1/id"；条件（when 里的 widget ref / isVisible）不能带路径 → 若条件引用了
+// 被包 subtree 的节点，就跳过该节点（不包）并只 debug 记录。
+function applyFixedPanels(state) {
+  if (!state || !state.rootNode) return 0;
+  const root = state.rootNode;
+  const all = [];
+  const isPanel = n => n && (n.type === 'dynamic-panel' || Array.isArray(n.states));
+  (function w(n) { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } all.push(n); for (const c of (n.children || [])) w(c); for (const st of (n.states || [])) w(st && st.root); })(root);
+  const parentOf = new Map();
+  (function w(n) { if (!n || typeof n !== 'object') return; for (const c of (n.children || [])) { parentOf.set(c, n); w(c); } for (const st of (n.states || [])) w(st && st.root); })(root);
+  const cands = [];
+  (function w(n, inPanel) {
+    if (!n || typeof n !== 'object') return;
+    if (!inPanel && n.fixed && n.id && !isPanel(n) && n.type) cands.push(n);
+    if (isPanel(n)) return;
+    for (const c of (n.children || [])) w(c, inPanel);
+  })(root, false);
+  const isAnc = (a, b) => { let p = parentOf.get(b), d = 0; while (p && d++ < 60) { if (p === a) return true; p = parentOf.get(p); } return false; };
+  const outer = cands.filter(c => !cands.some(o => o !== c && isAnc(o, c)));
+  let added = 0;
+  for (const cand of outer) {
+    const ids = new Set();
+    (function w(n) { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } if (n.id) ids.add(String(n.id)); for (const c of (n.children || [])) w(c); })(cand);
+    // 条件里引用被包 subtree 节点 → 不能包（条件 ref 不能带路径）
+    let conflict = false;
+    for (const nd of all) {
+      if (!nd.on || typeof nd.on !== 'object' || ids.has(String(nd.id))) continue;
+      const scanCond = (v) => { if (conflict) return; if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(scanCond); return; } for (const k of Object.keys(v)) { const x = v[k]; if (typeof x === 'string' && ids.has(x) && (k === 'ref' || k === 'name' || k === 'args')) { conflict = true; return; } stop: { scanCond(x); } } };
+      const walkOn = (v) => { if (conflict || !v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(walkOn); return; } if (v.when !== undefined) scanCond(v.when); for (const k of Object.keys(v)) if (k !== 'when') walkOn(v[k]); };
+      walkOn(nd.on);
+    }
+    if (conflict) { if (process.env.ZEE_DEBUG) console.error('[dbg] fixed panel skipped (condition refs subtree)', cand.id); continue; }
+    const panelId = 'pinPanel_' + String(cand.id);
+    const sx = Number(cand.x) || 0, sy = Number(cand.y) || 0;
+    const sw = Number(cand.w) || 0, sh = Number(cand.h) || 0;
+    cand.x = 0; cand.y = 0;
+    const stateRoot = { id: panelId + '_s1_root', type: 'box', layout: 'stack', x: 0, y: 0, w: sw, h: sh, gap: 0, padding: 0, children: [cand] };
+    const panel = { id: panelId, name: (cand.name ? cand.name + '·固定' : '固定面板'), type: 'dynamic-panel', x: sx, y: sy, w: sw, h: sh, browserPin: { h: Number(cand.fixed.h) || 0, v: Number(cand.fixed.v) || 0, hm: Number(cand.fixed.hm) || 0, vm: Number(cand.fixed.vm) || 0 }, states: [{ id: 's1', name: '默认', root: stateRoot }] };
+    delete cand.fixed;
+    // 替换父容器的 children 里的 cand → panel
+    const par = parentOf.get(cand) || root;
+    const arr = par.children || [];
+    const idx = arr.indexOf(cand);
+    if (idx >= 0) arr[idx] = panel; else { arr.push(panel); par.children = arr; }
+    parentOf.set(panel, par); parentOf.set(stateRoot, panel); parentOf.set(cand, stateRoot);
+    // 改写：所有 action 的 target（含 buttons/targets 数组）指向被包 subtree 节点的，加 panelId/s1/ 前缀
+    const pref = panelId + '/s1/';
+    const rw = (v) => { if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(rw); return; }
+      if (typeof v.target === 'string' && ids.has(v.target)) v.target = pref + v.target;
+      if (Array.isArray(v.targets)) v.targets = v.targets.map(t => (typeof t === 'string' && ids.has(t) ? pref + t : t));
+      for (const k of Object.keys(v)) if (k !== 'target' && k !== 'targets') rw(v[k]); };
+    for (const nd of all) if (nd.on && typeof nd.on === 'object') rw(nd.on);
+    added++;
+    if (process.env.ZEE_DEBUG) console.error('[dbg] fixed panel wrapped', cand.id, '->', panelId, 'pin', JSON.stringify(panel.browserPin));
+  }
+  // 未包装的 fixed 标记也要删（rp1 节点不接受 fixed 属性）
+  for (const nd of all) if (nd && nd.fixed) delete nd.fixed;
+  return added;
+}
+
 // 能力 5 语义命名：泛型名（图标/文字/区块/按钮/列表项…）继承最近具名祖先——「卡片-设置·图标」「区块-设置·文字」。
 // 放在所有按 name 查找的交互生成之后，只改可读名，不动几何/交互。
 function applySemanticNames(state) {
@@ -9547,6 +9633,11 @@ export async function importHtmlToRp1Spec(input, {
         console.error('[dbg] pin test injected', hit.length, pid0);
       } catch (e) { console.error('[dbg] pin test failed', e && e.message); }
     }
+    // 能力 5：源页 position:fixed → 包单态 DynamicPanel + browserPin（固定到浏览器）
+    try {
+      const _fx = applyFixedPanels(state);
+      if (process.env.ZEE_DEBUG && _fx) console.error('[dbg] fixed panels wrapped', _fx);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] fixed panels failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
