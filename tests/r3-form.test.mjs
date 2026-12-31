@@ -132,7 +132,11 @@ test('r3-form：novalidate + submit 监听 + 邻近 .field-err → 提交按钮�
   const conditional = cases.filter(c => c.hasCondition === true);
   const fallback = cases.filter(c => c.hasCondition === false);
   assert.ok(conditional.length >= 5, `when 条件 case 应 ≥5（空值/长度/格式/勾选），实际 ${conditional.length}`);
-  assert.equal(fallback.length, 1, '应恰好 1 个合法分支（else）');
+  // 新语义：合法分支不再是 if/else-if 链的 else，而是独立一组、条件为「所有违规条件都不成立」
+  const successCases = cases.filter(c => /校验通过/.test(String(c.description || '')));
+  assert.equal(successCases.length, 1, '应恰好 1 个合法分支（校验通过）');
+  assert.equal(successCases[0].hasCondition, true, '合法分支应是条件组（所有违规条件取反）');
+  const successCase = successCases[0];
 
   // 非法分支：空/格式不符 → show 对应错误提示 + focus
   const badCase = conditional.find(c => /请填写至少 2 个字/.test(human((c.actions || []).filter(a => a.type === 'show'))));
@@ -149,8 +153,8 @@ test('r3-form：novalidate + submit 监听 + 邻近 .field-err → 提交按钮�
   assert.ok(/charAt|indexOf/.test(condText), 'pattern 应转换为字符判定公式：' + condText);
 
   // 合法分支：hide 错误 + show 成功 + hide 表单（成功块在 form 外，hide 表单安全）
-  assert.ok((fallback[0].actions || []).some(a => a.type === 'show'), '合法分支应 show 成功块');
-  const fallbackHide = human((fallback[0].actions || []).filter(a => a.type === 'hide'));
+  assert.ok((successCase.actions || []).some(a => a.type === 'show'), '合法分支应 show 成功块');
+  const fallbackHide = human((successCase.actions || []).filter(a => a.type === 'hide'));
   for (const hint of ['请填写至少 2 个字', '请输入正确的 11', '请输入正确的邮箱地址', '请先勾选同意活动规则']) {
     assert.ok(fallbackHide.includes(hint), `合法分支应 hide 错误提示「${hint}」：` + fallbackHide.slice(0, 500));
   }
@@ -172,9 +176,9 @@ test('r3-form：错误提示是运行时写入的空 span（u3 模式）→ 不�
   // 空 span 没有文案/尺寸，不入稿 → 不能有指向它的 show（更不能造文案）
   const condShow = human(conditional.flatMap(c => (c.actions || []).filter(a => a.type === 'show')));
   assert.ok(!/err|错误|请填写/.test(condShow), '空错误提示不得伪造 show/文案：' + condShow.slice(0, 300));
-  const fallback = cases.filter(c => c.hasCondition === false);
-  assert.equal(fallback.length, 1);
-  assert.ok((fallback[0].actions || []).some(a => a.type === 'show' && /报名信息已提交/.test(String(a.human || ''))), '合法分支应 show form 外的 .success 成功块');
+  const successCases = cases.filter(c => /校验通过/.test(String(c.description || '')));
+  assert.equal(successCases.length, 1, '应恰好 1 个合法分支（校验通过）');
+  assert.ok((successCases[0].actions || []).some(a => a.type === 'show' && /报名信息已提交/.test(String(a.human || ''))), '合法分支应 show form 外的 .success 成功块');
 
   const warnings = (d.warnings || []).join('\n');
   assert.match(warnings, /运行时|文案为空|空.*未入稿/, 'warnings 应如实说明错误提示文案由脚本运行时写入/为空、未入稿：' + warnings);

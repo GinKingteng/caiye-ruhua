@@ -200,7 +200,9 @@ test('A4b-1 form-validation：提交按钮 click 多 Case（when 空值/长度/�
   const conditional = cases.filter(c => c.hasCondition === true);
   const fallback = cases.filter(c => c.hasCondition === false);
   assert.ok(conditional.length >= 4, `when 条件 case 应 ≥4 个，实际 ${conditional.length}`);
-  assert.ok(fallback.length >= 1, '应有合法分支（无条件/else case）');
+  // 新语义：合法分支是独立条件组（所有违规条件取反），不是无条件/else case
+  const successCases = cases.filter(c => /校验通过/.test(String(c.description || '')));
+  assert.equal(successCases.length, 1, '应有 1 个合法分支（校验通过条件组）');
   assert.ok(/(成功|提交成功)/.test(cases.map(c => c.description).join('|')), '应有提交成功分支的 case 说明');
 
   const actions = cases.flatMap(c => c.actions || []);
@@ -216,7 +218,7 @@ test('A4b-1 form-validation：提交按钮 click 多 Case（when 空值/长度/�
   // 非法分支（条件 case）里必须有 show + focus；合法分支（else）里必须有 hide + show 成功
   const badCase = conditional.find(c => (c.actions || []).some(a => a.type === 'show') && (c.actions || []).some(a => a.type === 'focus'));
   assert.ok(badCase, '应存在“show 错误提示 + focus”的非法分支');
-  const okCase = fallback.find(c => (c.actions || []).some(a => a.type === 'hide') && (c.actions || []).some(a => a.type === 'show'));
+  const okCase = successCases.find(c => (c.actions || []).some(a => a.type === 'hide') && (c.actions || []).some(a => a.type === 'show'));
   assert.ok(okCase, '合法分支应同时有 hide 错误提示 + show 成功提示');
 
   // 条件解码：必填（GetWidgetText 比较空串）、长度（GetWidgetValueLength）、勾选（GetCheckState）、格式（STO 公式 contains）

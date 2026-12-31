@@ -5965,27 +5965,31 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         successNode.y = Math.round(fm.y - pa.y);
       }
     }
-    const cases = [];
+    // 每个 {cases} 数组是一组独立的 if/else-if；多组并列写入事件数组即可同时判断多个字段。
+    const groups = [];
+    groups.push({ cases: [{ label: '重置错误提示', actions: [...hideAllErrors, ...hideSuccess] }] });
+    const fieldGroups = new Map();
+    const violationWheres = [];
     const pushViolation = (f, when, label) => {
       const acts = [];
-      // 先隐藏其它字段的错误提示（if/else-if 组只执行首个命中 case，避免旧提示残留）
-      for (let i = 0; i < fields.length; i++) {
-        if (i === fields.indexOf(f)) continue;
-        if (errNodes[i]) acts.push(...subtreeVis(errNodes[i], 'hide'));
-      }
-      const en = errNodes[fields.indexOf(f)];
+      const fi = fields.indexOf(f);
+      const en = errNodes[fi];
       if (en) acts.push(...subtreeVis(en, 'show'));
       if (f.node.type === 'input' || f.node.type === 'combobox') acts.push({ type: 'focus', target: f.node.id });
-      acts.push(...hideSuccess);
       if (!en && f.errorDomId && !String(f.errorText || '').trim()) {
         reportWarnings.push(`表单控件「${f.label || f.domId}」的错误提示文案由脚本运行时写入（静态采集为空，未入稿），未生成 show 动作，该分支只保留 focus`);
       } else if (!en) {
         reportWarnings.push(`表单控件「${f.label || f.domId}」缺少错误提示元素（data-error-for / aria-describedby / 邻近 .field-err/.error），未生成 show 动作`);
       }
-      if (!en && !acts.length) return;
       let cond = when;
       if (!f.required && f.kind !== 'checkbox' && f.kind !== 'radio') cond = astAnd(presentAst(f), when);
-      cases.push({ label, when: cond, actions: acts });
+      violationWheres.push(cond);
+      if (!en && !acts.length) return;
+      // 同一字段的多条规则（必填/长度/格式）共用一组 if/else-if，避免同一字段同时冒多条；
+      // 不同字段各为一组（多个 {cases} 分组独立判断），空提交时能同时显示所有不合格字段的错误。
+      let fg = fieldGroups.get(fi);
+      if (!fg) { fg = []; fieldGroups.set(fi, fg); groups.push({ cases: fg }); }
+      fg.push({ label, when: cond, actions: acts });
     };
     for (const f of fields) {
       const label = f.label || '该项';
@@ -6026,15 +6030,18 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         }
       }
     }
-    // 合法分支：else（Axure if/else-if 组里排最后，前面都不命中才执行）
+    // 合法分支：所有字段的违规条件都不成立（独立的一组，不依赖前面分组的 else）
     const successActs = subtreeVis(successNode, 'show');
     const okLabel = canHideForm && hideForm.length
       ? '校验通过：隐藏错误提示、隐藏表单并显示成功提示'
       : '校验通过：隐藏错误提示并显示成功提示';
-    cases.push({ label: okLabel, else: true, actions: [...hideAllErrors, ...successActs, ...hideForm] });
+    const allViolations = violationWheres.length ? violationWheres.reduce((a, b) => astOr(a, b), null) : null;
+    const successCase = { label: okLabel, actions: [...hideAllErrors, ...successActs, ...hideForm] };
+    if (allViolations) successCase.when = { fn: 'not', args: [allViolations] };
+    groups.push({ cases: [successCase] });
     if (!successNode) reportWarnings.push(`表单「${ix.formDomId || ''}」缺少成功提示元素（data-success-for / .form-success / .success / 邻近兄弟），合法分支只隐藏错误提示`);
     else if (canHideForm && !formNode) reportWarnings.push(`表单「${ix.formDomId || ''}」没有对应的可编辑容器元件，合法分支未生成隐藏表单动作`);
-    return cases;
+    return groups;
   };
   // ── 表单校验交互处理（kind='form'）──────────────────────────────────────────
   const modalResetPlans = []; // [{ panelId, resets }] 供页面级 Esc 关闭使用
@@ -6322,11 +6329,15 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         continue;
       }
       const prior = Array.isArray(prev) ? prev.slice() : [];
-      const merged = cases.map(c => ({ ...c, actions: [...prior, ...c.actions] }));
+      // 多组 cases（每组独立 if/else-if）→ 事件数组里放多个 {cases}，原有动作用例原样保留在最前
+      const merged = [];
+      if (prior.length) merged.push({ cases: prior.map(a => ({ label: '原有动作', actions: [a] })) });
+      for (const g of cases) merged.push({ cases: g.cases.map(c => ({ ...c, actions: [...prior, ...c.actions] })) });
       if (!trigger.on) trigger.on = {};
-      trigger.on.click = { cases: merged };
-      report.items.push({ kind: 'form', trigger: trigger.id, status: 'converted', cases: merged.length,
-        conditionalCases: merged.filter(c => c.when).length, event: 'click' });
+      trigger.on.click = merged;
+      const totalCases = cases.reduce((n, g) => n + g.cases.length, 0);
+      report.items.push({ kind: 'form', trigger: trigger.id, status: 'converted', cases: totalCases,
+        conditionalCases: cases.reduce((n, g) => n + g.cases.filter(c => c.when).length, 0), event: 'click' });
       report.converted++;
       continue;
     }
