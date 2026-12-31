@@ -4061,7 +4061,8 @@ async function extractInBrowserDom() {
                   absX: Math.round(lb.x + sx), absY: Math.round(lb.y + sy),
                   w: Math.max(18, Math.round(String(lb.text).length * lb.size * 0.7)),
                   h: Math.round(lb.size * 1.5),
-                  color: '#8FA3BD', fontSize: lb.size, textAlign: lb.align,
+                  color: lb.color || '#8FA3BD', fontSize: lb.size, textAlign: lb.align,
+                  ...(lb.weight ? { fontWeight: lb.weight } : {}),
                 })),
               ],
             };
@@ -5643,6 +5644,24 @@ async function extractInBrowserDom() {
         if (!res.segs.length && !res.bars.length && !res.axisLabels.length) {
           try { readPixels(cv, rc, res); } catch (e) {}
         }
+        // 补充：从 2D 绘制录制里取 canvas 文字（数值标签/品类/刻度）——readPixels 只认柱体
+        try {
+          const dr = (window.__ZI_CANVAS_DRAWS__ || []).find(x => x.canvas === cv);
+          if (dr && dr.ops && dr.ops.length) {
+            const kx = rc.width / Math.max(1, cv.width || rc.width), ky = rc.height / Math.max(1, cv.height || rc.height);
+            for (const op of dr.ops) {
+              if (op.op !== 'fillText' || !op.text) continue;
+              const mm = /(\d+(?:\.\d+)?)px/.exec(op.font || '');
+              const fsz = mm ? Number(mm[1]) : 12;
+              const tw = Math.max(8, Array.from(op.text).reduce((a, ch) => a + (ch.charCodeAt(0) > 127 ? fsz : fsz * 0.6), 0));
+              let lx = rc.left + op.x * kx;
+              const bl = String(op.baseline || 'alphabetic');
+              let ly = rc.top + op.y * ky - (bl === 'top' || bl === 'hanging' ? 0 : bl === 'middle' ? fsz / 2 : bl === 'bottom' || bl === 'ideographic' ? fsz : fsz * 0.8);
+              if (op.align === 'center') lx -= tw / 2; else if (op.align === 'right') lx -= tw;
+              res.axisLabels.push({ text: op.text, x: lx, y: ly, align: op.align, size: fsz, color: op.fill, weight: /bold/i.test(op.font || '') ? 700 : 400, font: op.font });
+            }
+          }
+        } catch (e) {}
         if (res.segs.length || res.bars.length || res.axisLabels.length) {
           out[idx] = res;
         }
@@ -9432,6 +9451,21 @@ export async function importHtmlToRp1Spec(input, {
     page = await browser.openPage('about:blank');
     _mark('launch');
     await page.send('Emulation.setScriptExecutionDisabled', { value: !runScript });
+    // 图表 canvas 录制：页面脚本运行前 hook 2D 绘制调用（clearRect 开新批次，fillRect/fillText 记录），
+    // 供 canvas 图表转成可编辑形状时补上数值/刻度/品类标签（readPixels 只认柱体，文字要另采）。
+    try {
+      const hookSrc = `(() => {
+        if (window.__ziCanvasHook) return; window.__ziCanvasHook = 1;
+        const list = window.__ZI_CANVAS_DRAWS__ = [];
+        const P = window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype; if (!P) return;
+        const getRec = c => { let r = list.find(x => x.canvas === c); if (!r) { r = { canvas: c, ops: [] }; list.push(r); } return r; };
+        const wrap = (name, fn) => { const o = P[name]; if (typeof o !== 'function') return; P[name] = function () { try { fn(this, arguments); } catch (e) {} return o.apply(this, arguments); }; };
+        wrap('clearRect', (ctx) => { const r = list.find(x => x.canvas === ctx.canvas); if (r) r.ops.length = 0; });
+        wrap('fillRect', (ctx, a) => { getRec(ctx.canvas).ops.push({ op: 'fillRect', x: +a[0], y: +a[1], w: +a[2], h: +a[3], fill: String(ctx.fillStyle) }); });
+        wrap('fillText', (ctx, a) => { getRec(ctx.canvas).ops.push({ op: 'fillText', text: String(a[0]), x: +a[1], y: +a[2], fill: String(ctx.fillStyle), font: String(ctx.font), align: String(ctx.textAlign || 'start'), baseline: String(ctx.textBaseline || 'alphabetic') }); });
+      })();`;
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: hookSrc });
+    } catch (e) {}
     await page.navigate(targetUrl, timeoutMs);
     await page.send('Emulation.setScriptExecutionDisabled', { value: false });
     _mark('nav');
