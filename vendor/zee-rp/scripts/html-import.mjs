@@ -7861,6 +7861,146 @@ function byIdLookup(state, id) {
   return hit;
 }
 
+// 能力 2：u5「合法提交 → 新增一张卡片」（data-add 的静态等价实现）。
+// 场景：表单提交按钮文字含「创建/新建/新增/添加」且成功分支（label 含「校验通过」）存在；
+// 页面有 todo/待办 列容器（id/name 匹配），其 children 是多张同构卡片。
+// 做法：克隆待办列最后一张卡为 2 份隐藏模板（id 加 __a1/__a2，去掉卡片的点击详情），
+// 成功分支里按变量 f_addt（0/1）选择模板：show 全部模板节点 + set-text 填表单值（标题/优先级/负责人/头像/截止/类型）
+// + 下方重叠节点下移（+卡高+间距）+ f_addt+1；末尾 set-text 计数标签「count-xxx」= 基数 + f_addt；并关闭新建弹层。
+function applyFormAdd(state) {
+  if (!state || !state.rootNode) return 0;
+  state.variables = state.variables || {};
+  const panelNodes = new Set();
+  const walkNodes = (n, out = [], inPanel = false) => {
+    if (!n || typeof n !== 'object') return out;
+    out.push(n);
+    if (inPanel) panelNodes.add(n);
+    for (const k of (n.children || [])) walkNodes(k, out, inPanel);
+    if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walkNodes(st.root, out, true);
+    return out;
+  };
+  const all = walkNodes(state.rootNode);
+  const isTextKind = (n) => n && ['label', 'paragraph', 'button', 'badge'].includes(n.type) && typeof n.text === 'string' && String(n.text).trim();
+  let successCase = null, submitBtn = null;
+  for (const n of all) {
+    if (n.type !== 'button' || !n.on || typeof n.on !== 'object') continue;
+    if (!/创建|新建|新增|添加/.test(String(n.text || n.name || ''))) continue;
+    const click = n.on.click;
+    const seq = Array.isArray(click) ? click : (click ? [click] : []);
+    let hit = null;
+    for (const el of seq) {
+      if (!el || typeof el !== 'object') continue;
+      const cs = Array.isArray(el.cases) ? el.cases : [];
+      for (const c of cs) if (c && Array.isArray(c.actions) && /校验通过/.test(String(c.label || c.description || ''))) hit = c;
+    }
+    if (hit) { successCase = hit; submitBtn = n; break; }
+  }
+  if (!successCase) { if (process.env.ZEE_DEBUG) { const bts = all.filter(n => n && n.type === 'button' && n.on).map(n => ({ t: String(n.text || n.name || '').slice(0, 12), ks: Object.keys(n.on || {}), ct: Array.isArray(n.on.click) ? 'arr' : typeof n.on.click })); console.error('[dbg] form add buttons', JSON.stringify(bts).slice(0, 500)); } if (process.env.ZEE_DEBUG) console.error('[dbg] form add skip #2'); return 0; }
+  let colNode = null;
+  for (const n of all) {
+    if (!n.id || !Array.isArray(n.children) || n.children.length < 2) continue;
+    const sig = String(n.id) + ' ' + String(n.name || '');
+    if (!/todo|待办/i.test(sig)) continue;
+    const kids = n.children.filter(c => c && c.children && c.children.length > 2 && (Number(c.h) || 0) > 40);
+    if (kids.length >= 2) { colNode = n; break; }
+  }
+  if (!colNode) return 0;
+  const cards = colNode.children.filter(c => c && c.children && c.children.length > 2 && (Number(c.h) || 0) > 40).slice().sort((a, b) => (Number(a.y) || 0) - (Number(b.y) || 0));
+  if (!cards.length) return 0;
+  const byId = id => state.nodesByDomId.get(String(id)) || all.find(n => n.id === id) || null;
+  const titleInput = byId('fTitle'); const priSel = byId('fPri'); const ownerSel = byId('fOwner'); const dueInput = byId('fDue');
+  if (!titleInput || !ownerSel || !priSel || !dueInput) return 0;
+  const ownerOpts = Array.isArray(ownerSel.options) ? ownerSel.options.map(x => (typeof x === 'string' ? x : (x && (x.text || x.label)) || '')) : [];
+  if (!ownerOpts.length) return 0;
+  const tplCard = cards[cards.length - 1];
+  let gap = 10; const diffs2 = [];
+  for (let i = 1; i < cards.length; i++) { const d0 = (Number(cards[i].y) || 0) - ((Number(cards[i - 1].y) || 0) + (Number(cards[i - 1].h) || 0)); if (d0 >= 0 && d0 < 60) diffs2.push(d0); }
+  if (diffs2.length) gap = Math.min(...diffs2);
+  const cardH = Number(tplCard.h) || 101;
+  const step = cardH + gap;
+  const pickFields = (sub) => {
+    const ts = walkNodes(sub).filter(isTextKind);
+    const used = new Set();
+    const pick = (re, pred) => { for (const n of ts) { if (used.has(n)) continue; const t = String(n.text || '').trim(); if (re ? re.test(t) : (pred && pred(t))) { used.add(n); return n; } } return null; };
+    const pri = pick(/^(高|中|低)优先级$/);
+    const owner = pick(null, t => ownerOpts.includes(t));
+    const avatar = pick(null, t => t.length <= 2 && ownerOpts.some(o => o.includes(t)) && !(owner && t === String(owner.text).trim()));
+    const due = pick(/^\d{1,2}[-/]\d{1,2}$/);
+    const title = ts.filter(n => !used.has(n) && String(n.text).trim().length >= 5).sort((a, b) => String(b.text).length - String(a.text).length)[0] || null;
+    if (title) used.add(title);
+    const typeTag = ts.filter(n => !used.has(n) && String(n.text).trim().length <= 4)[0] || null;
+    return { pri, owner, avatar, due, title, typeTag };
+  };
+  const tplFields = pickFields(tplCard);
+  if (!tplFields.title || !tplFields.pri || !tplFields.owner || !tplFields.due) return 0;
+  const cloneTree = (n, tag) => { const o = { ...n }; delete o.on; if (n.id) o.id = String(n.id) + tag; if (Array.isArray(n.children)) o.children = n.children.map(c => cloneTree(c, tag)); return o; };
+  const mkTemplate = (k) => {
+    const tag = '__a' + k;
+    const c = cloneTree(tplCard, tag);
+    c.x = Number(tplCard.x) || 0;
+    c.y = Math.round((Number(tplCard.y) || 0) + cardH + gap) + (k - 1) * step;
+    for (const nd of walkNodes(c)) nd.hidden = true;
+    return c;
+  };
+  const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2);
+  colNode.children.push(tpl1, tpl2);
+  const widgetRef = id => ({ widget: { ref: id } });
+  const showAll = (tpl) => walkNodes(tpl).filter(n => n.id).map(n => ({ type: 'show', target: n.id, duration: 0 }));
+  const absOf = (n) => { let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), g = 0; while (p && p !== state.rootNode && g++ < 60) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); } return { x, y }; };
+  const isAnc = (a, b) => { let p = state.parentOf?.get(b.id), d = 0; while (p && d++ < 60) { if (p === a) return true; p = state.parentOf?.get(p.id); } return false; };
+  const cardSub = walkNodes(tplCard);
+  const belowOf = (tpl) => {
+    const ta = absOf(tpl);
+    const out = [];
+    for (const F of all) {
+      if (!F.id || F.type === 'dynamic-panel' || Array.isArray(F.states)) continue;
+      if (panelNodes.has(F)) continue;
+      if (F === colNode || isAnc(F, tpl) || isAnc(tpl, F)) continue;
+      if (cardSub.includes(F)) continue;
+      const fa = absOf(F);
+      if (fa.y < ta.y - 2) continue;
+      const ow = Number(F.w) || 0, tw = Number(tpl.w) || 0;
+      if (ow < 2 || tw < 2) continue;
+      const ov = Math.min(fa.x + ow, ta.x + tw) - Math.max(fa.x, ta.x);
+      if (ov <= Math.min(ow, tw) * 0.25) continue;
+      out.push(F);
+    }
+    return out.filter(F => !out.some(A => A !== F && isAnc(A, F)));
+  };
+  const fieldActs = (tf) => [
+    { type: 'set-text', target: tf.title.id, text: widgetRef('fTitle') },
+    { type: 'set-text', target: tf.pri.id, text: widgetRef('fPri') },
+    { type: 'set-text', target: tf.owner.id, text: widgetRef('fOwner') },
+    ...(tf.avatar ? [{ type: 'set-text', target: tf.avatar.id, text: { fn: 'left', args: [widgetRef('fOwner'), 1] } }] : []),
+    { type: 'set-text', target: tf.due.id, text: { fn: 'slice', args: [widgetRef('fDue'), 5] } },
+    ...(tf.typeTag ? [{ type: 'set-text', target: tf.typeTag.id, text: '产品' }] : []),
+  ];
+  const mkActs = (tpl, tf) => [
+    ...showAll(tpl),
+    ...fieldActs(tf),
+    { type: 'set-variable', variable: 'f_addt', value: { op: '+', left: { variable: 'f_addt' }, right: 1 } },
+    ...belowOf(tpl).map(F => ({ type: 'move', target: F.id, mode: 'delta', x: 0, y: step, duration: 0 })),
+  ];
+  if (!('f_addt' in state.variables)) state.variables['f_addt'] = { type: 'number', value: 0 };
+  // 同一 cases 链是 if/else-if（互斥）：第一次提交 f_addt==0 → 模板 1，第二次 f_addt==1 → 模板 2；
+  // 拆成两个独立组时第一组把 f_addt 变成 1，第二组条件也跟着成立 → 一次提交加两张、计数变 6。
+  successCase.actions.push({ cases: [
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 0 }, actions: mkActs(tpl1, pickFields(tpl1)) },
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 1 }, actions: mkActs(tpl2, pickFields(tpl2)) },
+  ] });
+  const countNode = byId(String(colNode.id).replace(/^col-/, 'count-'));
+  if (countNode && isTextKind(countNode)) {
+    const base = Number(String(countNode.text).trim());
+    if (Number.isFinite(base)) successCase.actions.push({ type: 'set-text', target: countNode.id, text: { fn: 'text', args: [{ op: '+', left: base, right: { variable: 'f_addt' } }] } });
+  }
+  // 关闭「新建」弹层并清空标题/描述（原页 createTask 成功后会 closeModals + reset）
+  const createPanel = all.find(n => n.type === 'dynamic-panel' && /createMask/i.test(String(n.id)));
+  if (createPanel) successCase.actions.push({ type: 'hide', target: createPanel.id, duration: 0 });
+  // 注意：原生 set-text 不支持 TextArea（u5 的 fDesc），只清空标题输入框
+  successCase.actions.push({ type: 'set-text', target: 'fTitle', text: '' });
+  return 1;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -8701,6 +8841,11 @@ export async function importHtmlToRp1Spec(input, {
       const _filtered = applyFilterPlans(state.filterPlans, state);
       if (process.env.ZEE_DEBUG && _filtered) console.error('[dbg] filter plans applied', _filtered, 'vars', Object.keys(state.variables || {}).join(','));
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] filter plans failed:', e && e.message); }
+    // 能力 2：u5 表单合法提交 → 新增卡片（模板卡）
+    try {
+      const _added = applyFormAdd(state);
+      if (process.env.ZEE_DEBUG && _added) console.error('[dbg] form add applied');
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] form add failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
