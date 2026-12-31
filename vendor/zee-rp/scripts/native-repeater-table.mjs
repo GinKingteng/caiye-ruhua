@@ -651,12 +651,19 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         // 列顺序与 columnNames 对齐：主列 → Expanded（无绑定控件）→ Detail1..K（绑定行明细元件）。
         if (expandedColumn) addColumn(expandedColumn, null);
         for (let k = 0; k < detailColumnNames.length; k++) addColumn(detailColumnNames[k], detailShapeIds[k] ?? null);
+        // 行上下文详情列（u4 订单详情逐行字段）：无绑定控件，供 set-text-from-repeater-item 读 [[Item.DetailN]]。
+        for (const f of (model.jsDetailFields || [])) addColumn(String(f.column), null);
+        const harvestIndex = new Map(dataRowIndices.map((ri, i) => [ri, i]));
         for (const rowIdx of dataRowIndices) {
           const values = [...(matrix[rowIdx] || [])].slice(0, columnCount);
           if (expandedColumn) {
             values.push('0');
             const details = (detailRowsOf.get(rowIdx) || []).map(detailTextOfRow);
             for (let k = 0; k < detailCountMax; k++) values.push(details[k] ?? '');
+          }
+          if (Array.isArray(model.jsDetailFields)) {
+            const hi = harvestIndex.get(rowIdx) ?? 0;
+            for (const f of model.jsDetailFields) values.push(String((f.values || [])[hi] ?? ''));
           }
           const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
           const elements = field(rowObject.body, 'elements');

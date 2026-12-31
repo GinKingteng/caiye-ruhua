@@ -1174,6 +1174,126 @@ async function probeTableData() {
           if (filterCol >= 0) rec.filters.push({ colIndex: filterCol, options: opts, clearIndex: origIdx, rect: selRect });
         }
       } catch (e) { rec.notes.push('filter-error:' + ((e && e.message) || e)); }
+
+      // ── 4. 行内详情（u4 每行「查看」→ 订单详情）：逐行点开，读详情浮层里变化的可见文本字段 ──
+      rec.details = null;
+      try {
+        let tbSeq = 0;
+        const tbId = (el) => { if (el.id) return el.id; el.id = 'zi_tbd_' + (++tbSeq) + '_' + Math.random().toString(36).slice(2, 7); return el.id; };
+        const readRowEls = () => [...table.querySelectorAll('tr')].filter(tr => tr.closest('table') === table && !tr.closest('thead') && !tr.closest('tfoot') && vis(tr));
+        const TEXT_RE = /^(查看|详情|查看详情|编辑|处理)$/;
+        // 深度可见性：祖先链上任一 opacity:0 / visibility:hidden / display:none 都算不可见
+        // （浮层用 opacity:0 藏起来时，内部叶子的自身 opacity 仍是 1，只查自身会误判为可见）。
+        const visDeep = (el) => {
+          for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+            try {
+              const cs = getComputedStyle(n);
+              if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
+            } catch (e) { return false; }
+          }
+          return vis(el);
+        };
+        // 页面上除表格单元格外的可见叶子文本：id → 文本
+        const visTexts = () => {
+          const m = new Map();
+          for (const el of document.body.querySelectorAll('*')) {
+            if (el.closest('table') === table) continue;
+            if (el.children.length > 0) continue;
+            if (!visDeep(el)) continue;
+            const tx = norm(el.textContent);
+            if (!tx) continue;
+            m.set(tbId(el), tx);
+          }
+          return m;
+        };
+        const rowTrig = (tr) => [...tr.querySelectorAll('button,a,[role="button"],[onclick]')].find(b => vis(b) && TEXT_RE.test(txtOf(b))) || null;
+        const anyTrigger = [...table.querySelectorAll('tbody tr, tr')].map(rowTrig).find(Boolean);
+        if (anyTrigger) {
+          const detailBySig = new Map();
+          const fieldIds = [];
+          let fails = 0;
+          const pageList = pageNums.length ? pageNums : [null];
+          for (const pn of pageList) {
+            if (pn !== null) {
+              const cur = findPagerCtrls().find(c => c.kind === 'value' && Number(c.page) === pn);
+              if (cur) { try { cur.el.click(); } catch (e) {} await settle(100); }
+            }
+            const trs = readRowEls();
+            for (const tr of trs) {
+              const rt = [...tr.children].map(td => txtOf(td));
+              const sig = rt.join('\u0001');
+              if (detailBySig.has(sig)) continue;
+              const trig = rowTrig(tr);
+              if (!trig) continue;
+              const before = visTexts();
+              try { trig.click(); } catch (e) { continue; }
+              await settle(150);
+              const after = visTexts();
+              const fields = [];
+              for (const [k, v] of after) {
+                if (before.get(k) === v) continue;
+                // 父级整段文本：被合并进父文字节点的字段（u4「订单号 QT261230091」「实付金额 ¥129.90」）
+                // 只有叶子 id 找不到节点，需要父级整段文本 + 父级默认文本匹配。
+                let pid = '', ptx = '';
+                try {
+                  const el0 = document.getElementById(k);
+                  const p0 = el0 ? el0.parentElement : null;
+                  if (p0 && p0 !== document.body && !p0.closest('table')) { pid = tbId(p0); ptx = norm(p0.textContent); if (ptx.length > 120) ptx = ''; }
+                } catch (e) {}
+                fields.push([k, v, pid, ptx]);
+              }
+              // 关闭浮层：优先点新出现的关闭/取消按钮（u4 的 ✕ 关闭），没有再用 Esc。
+              // 浮层多为 opacity/transform 过渡（.18s）：关后等 240ms 再判定是否已不可见。
+              const appearedEls = [...after.keys()].map(k => document.getElementById(k)).filter(Boolean);
+              const closeBtn = appearedEls.find(el => el.matches && el.matches('button,[role="button"],a') && visDeep(el) && /^(关闭|取消|close|×|✕|✖|done|ok)$/i.test((txtOf(el) || el.getAttribute('aria-label') || '').trim()));
+              if (closeBtn) { try { closeBtn.click(); } catch (e) {} await settle(240); }
+              else {
+                try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })); } catch (e) {}
+                await settle(240);
+              }
+              let closed = fields.every(([k]) => { const el = document.getElementById(k); return !el || !visDeep(el); });
+              if (!closed) {
+                // 仍可见：可能是遮罩没关，再按一次 Esc / 找浮层内的关闭按钮
+                try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true })); } catch (e) {}
+                const anyBtn = [...document.querySelectorAll('button,[role="button"],a')].find(el => visDeep(el) && !el.closest('table') && /^(关闭|取消|close|×|✕|✖|done|ok)$/i.test((txtOf(el) || el.getAttribute('aria-label') || '').trim()));
+                if (anyBtn) { try { anyBtn.click(); } catch (e) {} }
+                await settle(240);
+                closed = fields.every(([k]) => { const el = document.getElementById(k); return !el || !visDeep(el); });
+              }
+              if (!closed) {
+                fails++;
+                try {
+                  const still = fields.filter(([k]) => { const el = document.getElementById(k); return el && visDeep(el); }).map(([k]) => k + ':' + String((document.getElementById(k) && document.getElementById(k).textContent) || '').slice(0, 12));
+                  rec.notes.push('detail-close-fail:' + (closeBtn ? 'btn' : 'esc') + ':' + still.slice(0, 3).join('|'));
+                } catch (e) {}
+                if (fails > 3) break; continue;
+              }
+              for (const [k] of fields) if (!fieldIds.includes(k)) fieldIds.push(k);
+              detailBySig.set(sig, fields);
+            }
+            if (fails > 3) break;
+          }
+          // 回到初始页
+          if (pageNums.length > 1) {
+            const init = initialCtrls.find(c => c.kind === 'value' && (c.el.classList.contains('on') || c.el.classList.contains('active') || c.el.classList.contains('current'))) || initialCtrls.find(c => c.kind === 'value');
+            const fb = init ? findPagerCtrls().find(c => c.kind === 'value' && c.text === init.text) : null;
+            if (fb) { try { fb.el.click(); } catch (e) {} await settle(100); }
+          }
+          if (detailBySig.size && fieldIds.length) {
+            // 只保留至少一半行有值的字段（字段按行对齐 rec.rows 顺序；无触发按钮的行留空）
+            const outRows = rec.rows || [];
+            const fields = [];
+            for (const k of fieldIds) {
+              const vals = outRows.map(r => { const f = detailBySig.get(r.join('\u0001')); const hit = f && f.find(x => x[0] === k); return hit ? hit[1] : ''; });
+              const pvals = outRows.map(r => { const f = detailBySig.get(r.join('\u0001')); const hit = f && f.find(x => x[0] === k); return hit && hit[3] ? hit[3] : ''; });
+              const nonEmpty = vals.filter(x => x !== '').length;
+              if (nonEmpty >= Math.max(1, Math.floor(outRows.length * 0.5))) fields.push({ domId: k, values: vals, parentValues: pvals });
+            }
+            if (fields.length) rec.details = { fields, rows: outRows.length, captured: detailBySig.size, fails };
+          }
+          if (fails) rec.notes.push('detail-close-failed:' + fails);
+        }
+      } catch (e) { rec.notes.push('detail-error:' + ((e && e.message) || e)); }
       rec.ok = true;
     } catch (e) { rec.ok = false; rec.error = String((e && e.message) || e); }
     out.tables.push(rec);
@@ -7272,17 +7392,24 @@ function annotateNativeTableModels(models, state, harvest = null) {
           // 遍历整棵归一化树：nodesByDomId 只收有 DOM id 的节点，分页按钮/表头文字没有 id 时不在里面。
           const allNodes = [];
           const nodePos = new Map();
+          const nodeRef = new Map();
           {
             const seen = new Set();
-            const wNode = (n, ox, oy) => {
+            const wNode = (n, ox, oy, scope) => {
               if (!n || typeof n !== 'object') return;
-              if (Array.isArray(n)) { for (const x of n) wNode(x, ox, oy); return; }
+              if (Array.isArray(n)) { for (const x of n) wNode(x, ox, oy, scope); return; }
               const ax = ox + (Number(n.x) || 0), ay = oy + (Number(n.y) || 0);
-              if (!seen.has(n) && (n.type || n.kind)) { seen.add(n); nodePos.set(n, { cx: ax + (Number(n.w) || 0) / 2, cy: ay + (Number(n.h) || 0) / 2 }); allNodes.push(n); }
-              if (Array.isArray(n.children)) for (const c of n.children) wNode(c, ax, ay);
-              if (Array.isArray(n.states)) for (const st of n.states) wNode(st && st.root, ax, ay);
+              if (!seen.has(n) && (n.type || n.kind)) {
+                seen.add(n);
+                nodePos.set(n, { cx: ax + (Number(n.w) || 0) / 2, cy: ay + (Number(n.h) || 0) / 2 });
+                nodeRef.set(n, (scope || '') + n.id);
+                allNodes.push(n);
+              }
+              if (Array.isArray(n.children)) for (const c of n.children) wNode(c, ax, ay, scope);
+              // 动态面板状态内元件的 rp1 引用是 panelId/stateId/widgetId（如 panel_detail/s1/xxx）
+              if (Array.isArray(n.states)) for (const st of n.states) wNode(st && st.root, ax, ay, (scope || '') + n.id + '/' + ((st && st.id) || 's1') + '/');
             };
-            wNode(state.rootNode, 0, 0);
+            wNode(state.rootNode, 0, 0, '');
           }
           const nearRect = (n, rect, tol = 48) => {
             if (!rect) return false;
@@ -7344,6 +7471,66 @@ function annotateNativeTableModels(models, state, harvest = null) {
                 direction: srt.ascending ? 'asc' : 'desc',
                 text: srt.headerText, jsSort: true, numeric: !!srt.numeric,
               });
+            }
+          }
+          // 行内详情（u4 每行「查看」→ 订单详情逐行内容）：详情字段 → 额外隐藏数据列；
+          // 模板行的触发按钮补 set-text-from-repeater-item（把 [[Item.DetailN]] 写到页面详情元件）。
+          {
+            const det = hv.details;
+            const hasMerges = model.hasMerges === true || (Array.isArray(model.visualMerges) && model.visualMerges.some(m => ((m && m.rowSpan) || 1) > 1 || ((m && m.columnSpan) || 1) > 1));
+            if (det && Array.isArray(det.fields) && det.fields.length && Array.isArray(model.harvestRows) && model.harvestRows.length && !hasMerges) {
+              const fields = [];
+              const dropped = [];
+              const textKind = (n) => n && (n.type === 'label' || n.type === 'paragraph' || n.type === 'button' || n.type === 'badge');
+              for (const f of det.fields) {
+                let node = textKind(state.nodesByDomId.get(String(f.domId))) ? state.nodesByDomId.get(String(f.domId)) : null;
+                let vals = f.values || [];
+                if (!node && Array.isArray(f.parentValues) && f.parentValues.some(x => x)) {
+                  // 被合并进父文字节点的字段（「订单号 XX」「实付金额 ¥XX」）：在动态面板内按默认整段文本找节点
+                  // （提取时相邻文本会去掉/加上空格，这里忽略空白比较）
+                  const squeeze = (x) => String(x || '').replace(/\s+/g, '');
+                  const pv0 = squeeze(f.parentValues.find(x => x));
+                  if (pv0) {
+                    let cands = allNodes.filter(n => textKind(n) && String(nodeRef.get(n) || '').includes('/') && squeeze(n.text) === pv0);
+                    if (cands.length !== 1) cands = allNodes.filter(n => textKind(n) && String(nodeRef.get(n) || '').includes('/') && squeeze(n.text).includes(pv0));
+                    if (cands.length === 1) { node = cands[0]; vals = f.parentValues; }
+                  }
+                }
+                if (!node) {
+                  if (process.env.ZEE_DEBUG) {
+                    const probeTxt = String((f.values || []).find(x => x) || '').slice(0, 12);
+                    const shots = allNodes.filter(n => String(n.text || '').includes(probeTxt)).slice(0, 4).map(n => [n.type, String(n.name || '').slice(0, 20), String(n.text || '').slice(0, 24), nodeRef.get(n), n.hidden]);
+                    console.error('[dbg] detail-miss', f.domId, 'probe=' + probeTxt, 'parent=' + String((f.parentValues || []).find(x => x) || '').slice(0, 30), JSON.stringify(shots));
+                  }
+                  dropped.push(String(f.domId) + ':no-node'); continue;
+                }
+                // 所有行文本完全相同的字段是静态标题/说明（订单详情、收货人…），不生成逐行写文本动作
+                const distinct = new Set(vals.map(x => String(x)));
+                if (distinct.size <= 1) continue;
+                const nref = nodeRef.get(node) || node.id;
+                if (fields.some(x => x.nodeRef === nref)) continue; // 同一合并节点被多个叶子/父级同时命中（实付金额 span + b）→ 去重
+                fields.push({ domId: f.domId, nodeId: node.id, nodeRef: nref, nodeName: node.name, values: vals });
+              }
+              if (fields.length) {
+                const repName = /中继器/.test(String(model.name || '')) ? String(model.name) : `${model.name} 中继器`;
+                const trigRe = /^(查看|详情|查看详情|编辑|处理)$/;
+                const trigCtl = (model.controls || []).find(c => c && c.row === templateRow && trigRe.test(String(c.text || '').trim()));
+                const trigNode = trigCtl ? (trigCtl.domId ? state.nodesByDomId.get(String(trigCtl.domId)) : null) : null;
+                if (trigNode) {
+                  trigNode.on = trigNode.on || {};
+                  const list = (trigNode.on.click ||= []);
+                  for (let fi = 0; fi < fields.length; fi++) {
+                    const col = 'Detail' + (fi + 1);
+                    if (!list.some(a => a && a.type === 'set-text-from-repeater-item' && a.target === fields[fi].nodeRef)) {
+                      list.push({ type: 'set-text-from-repeater-item', target: fields[fi].nodeRef, repeater: repName, column: col });
+                    }
+                  }
+                  model.jsDetailFields = fields.map((f, i) => ({ column: 'Detail' + (i + 1), values: f.values }));
+                  if (process.env.ZEE_DEBUG) console.error('[dbg] detail wired', model.name, 'fields', fields.length, 'dropped', JSON.stringify(dropped), JSON.stringify(fields.map(f => [f.nodeName, String((f.values || [])[0] || '').slice(0, 14), new Set(f.values || []).size])));
+                } else {
+                  warn(model, { kind: 'detail-trigger-missing', message: `表格「${model.name}」的行内详情触发按钮没有对应的可编辑元件，未生成逐行详情填充` });
+                }
+              }
             }
           }
           // 筛选下拉：按选项集匹配 combobox 节点（u8 来源渠道筛选）
@@ -7715,7 +7902,7 @@ export async function importHtmlToRp1Spec(input, {
     if (runScript && (nativeWidgets?.tables || nativeWidgets?.repeaters) && process.env.ZEE_TABLE_HARVEST !== '0') {
       try {
         tableHarvest = await page.evaluate(`(${probeTableData.toString()})()`, { timeoutMs: Math.max(8000, timeoutMs) });
-        if (process.env.ZEE_DEBUG) console.error('[dbg] table harvest', JSON.stringify(tableHarvest && tableHarvest.tables ? tableHarvest.tables.map(t => ({ ok: t.ok, rows: (t.rows || []).length, pageSize: t.pageSize, pagers: (t.pagers || []).length, sorts: t.sorts, filters: t.filters && t.filters.map(f => ({ colIndex: f.colIndex, clearIndex: f.clearIndex, options: (f.options || []).map(o => o.text) })), notes: t.notes })) : tableHarvest));
+        if (process.env.ZEE_DEBUG) console.error('[dbg] table harvest', JSON.stringify(tableHarvest && tableHarvest.tables ? tableHarvest.tables.map(t => ({ ok: t.ok, rows: (t.rows || []).length, pageSize: t.pageSize, pagers: (t.pagers || []).length, sorts: t.sorts, filters: t.filters && t.filters.map(f => ({ colIndex: f.colIndex, clearIndex: f.clearIndex, options: (f.options || []).map(o => o.text) })), det: t.details && { fields: t.details.fields.length, rows: t.details.rows, captured: t.details.captured, fails: t.details.fails, sample: t.details.fields.slice(0, 24).map(f => [f.domId, String(f.values[0] || '').slice(0, 12), String(f.values[13] || '').slice(0, 12), new Set(f.values).size]) }, notes: t.notes })) : tableHarvest));
         const dirty = !!(tableHarvest && (tableHarvest.tables || []).some(t => (t.notes || []).includes('sort-restore-mismatch')));
         if (dirty) {
           // 排序没还原：重载页面回到干净的初始态，避免浮层探针与后续采集读到错状态。

@@ -1040,9 +1040,9 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
         });
       }
       case 'set-text-from-repeater-item': {
-        // Set an external form field from the row handled by an interaction inside a repeater item.
+        // Set an external form field or text shape from the row handled by an interaction inside a repeater item.
         // The Item.Column expression shape is based on Axure-authored Sample form patterns.rplib.
-        const { path } = paths();
+        const { widget: targetWidget, path } = paths();
         if (!spec.repeater || !spec.column) throw new Error('set-text-from-repeater-item requires repeater=<name> and column=<name>');
         const repeater = findWidget(spec.repeater);
         const columnId = repeaterColumnId(repeater, String(spec.column));
@@ -1062,12 +1062,16 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
         });
         field(expression.body, 'variable-identifiers').items.push(ref(variable.id));
         const pathLiteral = obj(newGuid(), 'Axure:Expr:DiagramObjectPathLiteral', { value: ref(path.id) });
+        const isShape = targetWidget && targetWidget.className === 'Axure:DiagramObject:VectorShape';
+        const fnName = isShape ? 'SetWidgetRichText' : 'SetWidgetFormText';
+        const callArgs = [ref(pathLiteral.id), ref(expression.id)];
+        if (isShape) callArgs.push(ref(obj(newGuid(), 'Axure:Expr:BooleanLiteral', { value: str('True') }).id));
         const call = obj(newGuid(), 'Axure:Expr:FCall', {
-          'function-name': str('SetWidgetFormText'), args: list([ref(pathLiteral.id), ref(expression.id)])
+          'function-name': str(fnName), args: list(callArgs)
         });
         const block = obj(newGuid(), 'Axure:Expr:Block', { subexpressions: list([ref(call.id)]) });
         return obj(newGuid(), 'Axure:InterationActionSetFunction',
-          { Disabled: bool(false), action: ref(block.id), SetFunction: str('SetWidgetFormText') });
+          { Disabled: bool(false), action: ref(block.id), SetFunction: str(fnName) });
       }
       case 'raise-event': {
         // Axure:InteractionRaiseEventAction + Axure:FireEventsActionInfo.

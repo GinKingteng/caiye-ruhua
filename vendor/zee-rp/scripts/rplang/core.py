@@ -724,6 +724,8 @@ for _kind in FORM_KINDS | {"label", "paragraph", "button", "badge"}:
     NODE_PROPS[_kind] |= {"styles", "selected", "disabled", "selectionGroup"}
 SHORTHAND_NODE_KINDS |= FORM_KINDS | {"droplist"}
 ACTION_PROPS.update({"set-check": {"target", "checked"}, "set-selected": {"target", "selected"}, "set-option": {"target", "value"}})
+# 中继器行上下文写文本：在行模板内的触发元件上，把 [[Item.<列>]] 写到页面上的文本元件（外部详情字段）。
+ACTION_PROPS["set-text-from-repeater-item"] = {"target", "repeater", "column"}
 
 EVENT_SHORTHANDS = {
     "onClick": "click", "onDblClick": "dblclick", "onDoubleClick": "doubleclick",
