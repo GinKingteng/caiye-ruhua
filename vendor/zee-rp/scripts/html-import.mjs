@@ -93,6 +93,68 @@ function rgbToHex(cssColor) {
 // 渲染稳定后 diff 出「原本隐藏、现在可见」的容器，把动作记成 Axure 交互；测完点关闭控件 /
 // 按 Esc 还原页面。只试点「文案像打开浮层」的可见触发 + 模拟一次右键，不命中就快速返回。
 // 注意：本函数经 toString() 送进浏览器执行，必须自包含，不能引用模块内的任何变量。
+async function probeFilterGroups() {
+  const out = { ok: false, groups: [], cards: [], notes: [] };
+  let idc = 0;
+  const idOf = el => { try { if (!el.id) el.id = '__zf' + (++idc); } catch (e) { return ''; } return el.id; };
+  const vis = el => { if (!el || !el.isConnected) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return false; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
+  const txt = el => String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const ALL_RE = /^(全部|不限|所有|all)$/i;
+  const parentGroups = new Map();
+  for (const el of document.querySelectorAll('article,li,div,section')) {
+    if (!vis(el)) continue;
+    const cls = String(el.className || '').trim(); if (!cls) continue;
+    const p = el.parentElement; if (!p) continue;
+    if (!p.__fgid) p.__fgid = '__fg' + (parentGroups.size);
+    const key = p.__fgid + '|' + el.tagName + '|' + cls;
+    if (!parentGroups.has(key)) parentGroups.set(key, []);
+    parentGroups.get(key).push(el);
+  }
+  const cardGroups = [];
+  for (const [key, els] of parentGroups.entries()) {
+    if (els.length < 4 || els.length > 60) continue;
+    const r = els[0].getBoundingClientRect();
+    if (r.height < 40) continue;
+    const tt = els.reduce((a, e) => a + txt(e).length, 0) / els.length;
+    if (tt < 10) continue;
+    cardGroups.push({ key, parent: els[0].parentElement, items: els });
+  }
+  cardGroups.sort((a, b) => b.items.length - a.items.length);
+  if (!cardGroups.length) { out.notes.push('no-card-group'); return out; }
+  const cardEls = cardGroups[0].items;
+  const parentMap = new Map();
+  for (const el of document.querySelectorAll('button,a,[role="button"],[onclick]')) {
+    if (!vis(el)) continue;
+    const t = txt(el); if (!t || t.length > 12) continue;
+    const p = el.parentElement; if (!p || p === document.body) continue;
+    if (!parentMap.has(p)) parentMap.set(p, []);
+    parentMap.get(p).push(el);
+  }
+  const snap = () => cardEls.map(e => vis(e));
+  for (const [p, els] of parentMap.entries()) {
+    if (els.length < 2 || els.length > 12) continue;
+    if (p === cardEls[0].parentElement) continue;
+    if (!els.some(e => ALL_RE.test(txt(e)))) continue;
+    const before = snap();
+    const initIdx = els.findIndex(e => /(^|\s)(active|selected|on|cur)(\s|$)/.test(String(e.className || '')));
+    const rows = [];
+    for (const chip of els) {
+      try { chip.click(); } catch (err) {}
+      rows.push(snap().map(v => v ? 1 : 0));
+    }
+    try { els[initIdx >= 0 ? initIdx : 0].click(); } catch (err) {}
+    const after = snap();
+    if (after.map(v => v ? 1 : 0).join('') !== before.map(v => v ? 1 : 0).join('')) continue;
+    const variants = new Set(rows.map(r => r.join('')));
+    if (variants.size < 2) continue;
+    out.groups.push({ chips: els.map((e, i) => ({ id: idOf(e), text: txt(e), active: i === (initIdx >= 0 ? initIdx : 0), visible: rows[i].map((v, j) => v ? j : -1).filter(j => j >= 0) })) });
+  }
+  if (!out.groups.length) { out.notes.push('no-filter-group'); return out; }
+  out.cards = cardEls.map(idOf);
+  out.ok = true;
+  return out;
+}
+
 async function probeDynamicOverlays() {
   const out = { ok: false, ran: false, dirty: false, interactions: [], notes: [], containers: [], contextTargetId: null, prepared: false, preparedSteps: [], meta: {} };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -7620,6 +7682,185 @@ function applyFlowReflow(rootNode) {
   return added;
 }
 
+// 能力 2 最后一块：列表筛选（u7 城市/类型 chips）。探针给出「chip 组 × 卡片可见性」矩阵后，
+// 生成原生交互：全局变量 f_g<gi> 存当前选中值（初始 all），chip 点击 set-variable 后按数据顺序
+// 对每张卡做条件显隐（多组 AND）并用 f_pos 累加把可见卡重新贴到列表顶（move location，间距=相邻卡高差）；
+// 同时累加 f_cnt 更新「共 N 个职位」计数与空状态。
+function applyFilterPlans(plans, state) {
+  if (!plans || !plans.ok || !Array.isArray(plans.groups) || !Array.isArray(plans.cards)) return 0;
+  const ALL_RE = /^(全部|不限|所有|all)$/i;
+  const groups = plans.groups.filter(g => Array.isArray(g.chips) && g.chips.length > 1 && g.chips.some(c => ALL_RE.test(String(c.text || ''))));
+  const nodes = plans.cards.map(id => state.nodesByDomId.get(String(id))).filter(Boolean);
+  if (!groups.length || nodes.length < 3) return 0;
+  const absOf = (n) => { let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), g = 0; while (p && p !== state.rootNode && g++ < 60) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); } return { x, y }; };
+  const cards = nodes.map(n => ({ n, abs: absOf(n) })).sort((a, b) => a.abs.y - b.abs.y || a.abs.x - b.abs.x);
+  const diffs = []; for (let i = 1; i < cards.length; i++) { const d0 = cards[i].abs.y - cards[i - 1].abs.y; if (d0 > 20) diffs.push(d0); }
+  diffs.sort((a, b) => a - b);
+  const fallbackGap = (Number(cards[0].n.h) || 100) + 14;
+  const gap = diffs.length ? diffs[Math.floor(diffs.length / 2)] : fallbackGap;
+  if (!(gap > 20)) return 0;
+  const cardVals = cards.map((c, i) => groups.map(g => {
+    for (const ch of g.chips) {
+      if (ALL_RE.test(String(ch.text || ''))) continue;
+      if ((ch.visible || []).includes(i)) return String(ch.text);
+    }
+    return null;
+  }));
+  const subtreeOf = (n, out = []) => { if (!n || typeof n !== 'object') return out; out.push(n); for (const k of (n.children || [])) subtreeOf(k, out); return out; };
+  const togglesOf = (node) => {
+    const set = new Set();
+    for (const nd of subtreeOf(node)) {
+      if (!nd.on || typeof nd.on !== 'object') continue;
+      for (const ev of Object.keys(nd.on)) {
+        const v = nd.on[ev];
+        const seq = Array.isArray(v) ? v : (v && Array.isArray(v.cases) ? [{ cases: v.cases }] : (v ? [v] : []));
+        for (const el of seq) {
+          if (!el || typeof el !== 'object') continue;
+          if (Array.isArray(el.cases)) for (const c2 of el.cases) for (const a of (c2.actions || [])) if (a && a.type === 'toggle' && a.target) set.add(String(a.target));
+          else if (el.type === 'toggle' && el.target) set.add(String(el.target));
+        }
+      }
+    }
+    return set;
+  };
+  const detailSets = cards.map(c => togglesOf(c.n));
+  state.variables = state.variables || {};
+  const varNames = groups.map((g, gi) => `f_g${gi}`);
+  for (const vn of varNames) if (!(vn in state.variables)) state.variables[vn] = { type: 'text', value: 'all' };
+  if (!('f_pos' in state.variables)) state.variables['f_pos'] = { type: 'number', value: 0 };
+  if (!('f_cnt' in state.variables)) state.variables['f_cnt'] = { type: 'number', value: 0 };
+  const countNode = state.nodesByDomId.get('resultCount') || null;
+  const emptyNode = state.nodesByDomId.get('emptyState') || null;
+  const isTextTarget = (n) => n && ['label', 'paragraph', 'button', 'badge', 'input', 'textarea'].includes(n.type);
+  const matchCond = (i) => {
+    let cond = null;
+    groups.forEach((g, gi) => {
+      const vn = varNames[gi];
+      const v = cardVals[i][gi];
+      const allCond = { op: '==', left: { variable: vn }, right: 'all' };
+      const c = v !== null ? { op: '||', left: allCond, right: { op: '==', left: { variable: vn }, right: v } } : allCond;
+      cond = cond ? { op: '&&', left: cond, right: c } : c;
+    });
+    return cond || { op: '==', left: { variable: varNames[0] }, right: 'all' };
+  };
+  const showList = (i) => {
+    const ex = new Set();
+    for (const t of detailSets[i]) ex.add(String(t));
+    return subtreeOf(cards[i].n).filter(nd => nd.id && !ex.has(String(nd.id))).map(nd => ({ type: 'show', target: nd.id, duration: 0 }));
+  };
+  const hideList = (i) => {
+    const list = subtreeOf(cards[i].n).filter(nd => nd.id).map(nd => ({ type: 'hide', target: nd.id, duration: 0 }));
+    const seen = new Set(list.map(a => a.target));
+    for (const t of detailSets[i]) {
+      const dn = state.nodesByDomId.get(String(t)) || byIdLookup(state, String(t));
+      if (!dn) continue;
+      for (const nd of subtreeOf(dn)) if (nd.id && !seen.has(nd.id)) { seen.add(nd.id); list.push({ type: 'hide', target: nd.id, duration: 0 }); }
+    }
+    return list;
+  };
+  const applyActs = () => {
+    const acts = [];
+    acts.push({ type: 'set-variable', variable: 'f_pos', value: Math.round(cards[0].abs.y) });
+    acts.push({ type: 'set-variable', variable: 'f_cnt', value: 0 });
+    for (let i = 0; i < cards.length; i++) {
+      acts.push({ cases: [
+        { when: matchCond(i), actions: [
+          ...showList(i),
+          { type: 'move', target: cards[i].n.id, mode: 'location', x: Math.round(cards[i].abs.x), y: { variable: 'f_pos' }, duration: 0 },
+          { type: 'set-variable', variable: 'f_pos', value: { op: '+', left: { variable: 'f_pos' }, right: gap } },
+          { type: 'set-variable', variable: 'f_cnt', value: { op: '+', left: { variable: 'f_cnt' }, right: 1 } },
+        ] },
+        { else: true, actions: hideList(i) },
+      ] });
+    }
+    if (countNode && isTextTarget(countNode)) {
+      acts.push({ type: 'set-text', target: countNode.id, text: { fn: 'concat', args: ['共 ', { fn: 'text', args: [{ variable: 'f_cnt' }] }, ' 个职位'] } });
+    }
+    if (emptyNode) {
+      const showAll = subtreeOf(emptyNode).filter(nd => nd.id).map(nd => ({ type: 'show', target: nd.id, duration: 0 }));
+      const hideAll = subtreeOf(emptyNode).filter(nd => nd.id).map(nd => ({ type: 'hide', target: nd.id, duration: 0 }));
+      acts.push({ cases: [{ when: { op: '==', left: { variable: 'f_cnt' }, right: 0 }, actions: showAll }, { else: true, actions: hideAll }] });
+    }
+    return acts;
+  };
+  // chips 的选中视觉：rp1 没有「选中样式」动作，这里用「选中态副本」盖章：
+  // 原 chip 统一改成未选中样式，每组给每个 chip 复制一个 active 样式副本（初始只有 active 的副本可见），
+  // 点击任一 chip 时隐藏本组全部副本、只显示自己那份副本（副本与 chip 共用同一 click 动作）。
+  const STYLE_KEYS = ['fill', 'stroke', 'strokeWidth', 'borderSides', 'borderTop', 'borderBottom', 'color', 'fontSize', 'fontWeight', 'fontFamily', 'radius', 'letterSpacing', 'lineHeight', 'align', 'valign', 'textPaddingX', 'textPaddingLeft', 'textPaddingRight', 'textPaddingTop', 'textPaddingBottom', 'gradient', 'shadow', 'opacity', 'rotation', 'width', 'height'];
+  const grabStyle = (nd) => { const o = {}; for (const k of STYLE_KEYS) if (nd[k] !== undefined) o[k] = nd[k]; return o; };
+  let added = 0;
+  groups.forEach((g, gi) => {
+    const nodesOfGroup = g.chips.map(ch => state.nodesByDomId.get(String(ch.id)) || null);
+    const activeIdx = g.chips.findIndex(ch => ch.active);
+    const activeNode = nodesOfGroup[activeIdx >= 0 ? activeIdx : 0];
+    const normalNode = nodesOfGroup.find((nd, i) => nd && i !== (activeIdx >= 0 ? activeIdx : 0)) || activeNode;
+    const activeStyle = activeNode ? grabStyle(activeNode) : {};
+    const normalStyle = normalNode ? grabStyle(normalNode) : {};
+    const selMap = new Array(g.chips.length).fill(null);
+    if (activeNode && normalNode) {
+      g.chips.forEach((ch, i) => {
+        const node = nodesOfGroup[i];
+        if (!node) return;
+        // 原 chip → 未选中样式（「全部」原本是蓝色 active，也要改成灰）
+        for (const k of STYLE_KEYS) { if (normalStyle[k] !== undefined) node[k] = normalStyle[k]; else delete node[k]; }
+        const parent = state.parentOf?.get(node.id) || state.rootNode;
+        if (!parent) return;
+        let clone;
+        try { clone = { ...node }; if ('children' in clone) clone.children = []; } catch (e) { return; }
+        const selId = String(node.id) + '__sel';
+        if (state.usedIds) state.usedIds.add(selId);
+        clone.id = selId;
+        clone.name = String(node.name || ch.text || '') + '（选中）';
+        if (clone.domId) delete clone.domId;
+        delete clone.on; delete clone.visible;
+        for (const k of STYLE_KEYS) { if (activeStyle[k] !== undefined) clone[k] = activeStyle[k]; }
+        clone.hidden = !(i === (activeIdx >= 0 ? activeIdx : 0));
+        if (clone.hidden === false) delete clone.hidden;
+        parent.children = parent.children || [];
+        parent.children.push(clone);
+        selMap[i] = selId;
+      });
+    }
+    for (let i = 0; i < g.chips.length; i++) {
+      const ch = g.chips[i];
+      const node = nodesOfGroup[i];
+      if (!node) continue;
+      node.on = node.on || {};
+      const setAct = { type: 'set-variable', variable: varNames[gi], value: ALL_RE.test(String(ch.text || '')) ? 'all' : String(ch.text) };
+      const prev = node.on.click;
+      const prevActs = prev ? (Array.isArray(prev) ? prev : [prev]) : [];
+      const clickActs = [...prevActs, setAct, ...applyActs()];
+      // 本组选中副本切换（放在筛选动作之后；副本自身也共用这个数组）
+      const selIds = selMap.map(x => x).filter(Boolean);
+      if (selIds.length) {
+        for (const sid of selIds) clickActs.push({ type: 'hide', target: sid, duration: 0 });
+        if (selMap[i]) clickActs.push({ type: 'show', target: selMap[i], duration: 0 });
+      }
+      node.on.click = clickActs;
+      added++;
+    }
+    // 副本共用对应 chip 的 click 数组（此时数组已完整；对象引用共享）
+    if (selMap.some(Boolean)) {
+      const parent = state.parentOf?.get(nodesOfGroup.find(Boolean).id) || state.rootNode;
+      for (let i = 0; i < g.chips.length; i++) {
+        if (!selMap[i]) continue;
+        const clone = (parent.children || []).find(nd => nd && nd.id === selMap[i]);
+        if (clone) { clone.on = { click: nodesOfGroup[i].on.click }; }
+      }
+    }
+  });
+  return added;
+}
+function byIdLookup(state, id) {
+  let hit = null;
+  (function w(n) {
+    if (hit || !n || typeof n !== 'object') return;
+    if (n.id === id) { hit = n; return; }
+    for (const k of (n.children || [])) w(k);
+  })(state.rootNode);
+  return hit;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -8326,6 +8567,26 @@ export async function importHtmlToRp1Spec(input, {
       total: (_t.dslDone || _t.shot) - _t.start,
     });
 
+    // 能力 2 最后一块：列表筛选探测（chip 组点击 → 卡片可见性矩阵）。逐 chip 点击并还原；
+    // 为 chip 与卡片补 id 后重采一次树，让「筛选计划」与转换树节点对上。
+    let filterProbe = null;
+    if (runScript && extracted && extracted.root) {
+      try {
+        const fp = await page.evaluate(`(${probeFilterGroups.toString()})()`, { timeoutMs: Math.max(4000, timeoutMs) });
+        if (fp && fp.ok && Array.isArray(fp.groups) && fp.groups.length && Array.isArray(fp.cards) && fp.cards.length) {
+          await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
+          const rich3 = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
+          if (rich3 && rich3.root) {
+            const extra = (extracted.interactions || []).filter(ix => ix && /^probe-/.test(ix.kind || ''));
+            rich3.interactions = [...(rich3.interactions || []), ...extra];
+            extracted = rich3;
+            filterProbe = fp;
+          }
+        }
+        if (process.env.ZEE_DEBUG) console.error('[dbg] filter probe', JSON.stringify({ ok: !!(fp && fp.ok), groups: (fp && fp.groups || []).length, cards: (fp && fp.cards || []).length }));
+      } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] filter probe failed:', (e && e.message) || e); }
+    }
+
     // 页面级渐变/背景图 → 单独截一张纯背景垫底（先隐藏 body 子元素），视觉接近 100%
     if (assetsDir && extracted.pageBg && (extracted.pageBg.hasGradient || extracted.pageBg.hasImage)) {
       try {
@@ -8396,6 +8657,7 @@ export async function importHtmlToRp1Spec(input, {
       interactionIds: new Set(),
       bgHistogram: new Map(),
       textHistogram: new Map(),
+      filterPlans: filterProbe,
     };
     // R4：记录交互涉及的 DOM id，normalize 的单子容器塌陷要跳过它们
     for (const ix of [...(extracted.interactions || [])]) {
@@ -8434,6 +8696,11 @@ export async function importHtmlToRp1Spec(input, {
       const _moved = applyFlowReflow(state.rootNode);
       if (process.env.ZEE_DEBUG && _moved) console.error('[dbg] flow reflow moves', _moved);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] flow reflow failed', e && e.message); }
+    // 能力 2：列表筛选（u7 城市/类型）——在让位之后生成，交互自带 move 重排，不受垂直让位影响
+    try {
+      const _filtered = applyFilterPlans(state.filterPlans, state);
+      if (process.env.ZEE_DEBUG && _filtered) console.error('[dbg] filter plans applied', _filtered, 'vars', Object.keys(state.variables || {}).join(','));
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] filter plans failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
@@ -8456,6 +8723,7 @@ export async function importHtmlToRp1Spec(input, {
     const spec = {
       language: 'rp/1',
       target: 9,
+      ...(state.variables && Object.keys(state.variables).length ? { variables: state.variables } : {}),
       name: safeName(name || extracted.title || 'HTML 导入原型'),
       domain: effectiveDomain,
       theme: effectiveDomain === 'mobile' ? 'mobile-hifi' : 'enterprise-light',
