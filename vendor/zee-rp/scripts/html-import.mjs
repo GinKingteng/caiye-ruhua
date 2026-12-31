@@ -6731,7 +6731,26 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
         if (tp.unsupported) {
           reportWarnings.push(`表单控件「${label}」的 pattern（${f.pattern}）无法拆成原生条件：${tp.unsupported}；未生成该格式校验，请手动补充`);
         } else {
-          const valid = bindPatternAst(tp.valid, f.node.id);
+          // 手机号（源页先 digits = phone.replace(/[\s-]/g,'') 再验 11 位）：pattern 里的文本引用先做 digits 化，
+          // remove 只去首次匹配 → 重复 4 次去空格 + 4 次去横线（覆盖常见书写）
+          const isPhone = /phone|tel|手机|电话/i.test(String(f.domId || '') + ' ' + String(label) + ' ' + String(f.type || ''));
+          let valid;
+          if (isPhone) {
+            let digits = textRef(f);
+            for (let i = 0; i < 4; i++) digits = { fn: 'remove', args: [digits, ' '] };
+            for (let i = 0; i < 4; i++) digits = { fn: 'remove', args: [digits, '-'] };
+            const deep = JSON.parse(JSON.stringify(tp.valid));
+            const swap = (o) => {
+              if (!o || typeof o !== 'object') return o;
+              if (Array.isArray(o)) return o.map(swap);
+              if (o.widget && o.widget.ref === '__ID__') return JSON.parse(JSON.stringify(digits));
+              for (const k of Object.keys(o)) o[k] = swap(o[k]);
+              return o;
+            };
+            valid = swap(deep);
+          } else {
+            valid = bindPatternAst(tp.valid, f.node.id);
+          }
           pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不符合要求：显示错误提示`);
         }
       }
