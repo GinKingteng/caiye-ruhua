@@ -50,19 +50,21 @@ test('分组：7 类、默认只挑 1–2 个代表、组和状态稳定', () =>
   assert.deepEqual(a.defaultSelection, b.defaultSelection);
   for (const g of a.groups) {
     const reps = g.states.filter((s) => s.defaultSelected);
-    assert.ok(reps.length >= 1 && reps.length <= 2, `${g.kind} 默认代表应为 1–2 个`);
+    // 页签是整页切换：默认全选（全部页签都要有对应页，点任何一个才能跳）；其余类别仍只挑 1–2 个代表。
+    assert.ok(g.kind === 'tab' ? reps.length === g.states.length : (reps.length >= 1 && reps.length <= 2), `${g.kind} 默认代表应${g.kind === 'tab' ? '为全部页签' : '为 1–2 个'}`);
     assert.equal(g.defaultSelectedCount, reps.length);
     assert.equal(g.stateCount, g.states.length);
   }
-  // 页签默认前两个，不按分数跳
-  assert.deepEqual(a.groups.find((g) => g.kind === 'tab').states.filter((s) => s.defaultSelected).map((s) => s.stateId), ['s01', 's02']);
+  // 页签默认全选（整页切换要互相跳），不按分数跳
+  const allTabs = a.groups.find((g) => g.kind === 'tab').states.map((s) => s.stateId);
+  assert.deepEqual(a.groups.find((g) => g.kind === 'tab').states.filter((s) => s.defaultSelected).map((s) => s.stateId), allTabs);
   // 默认代表不挑删除/重置/保存/导出这类破坏性或动作型？至少不挑删除/重置
   const repIds = new Set(a.defaultSelection.stateIds);
   assert.equal(repIds.has('s16'), false, '删除不应成为默认代表');
   assert.equal(repIds.has('s09'), false, '重置不应成为默认代表');
   assert.ok(repIds.size < 19, '默认不应平铺全选');
-  // 每个分类默认至多 2 个
-  assert.ok(a.defaultSelection.stateIds.length <= a.groups.length * 2);
+  // 每个分类默认至多 2 个（页签类默认全选）
+  assert.ok(a.defaultSelection.stateIds.length <= (a.groups.length - 1) * 2 + allTabs.length);
 });
 
 test('选择解析：默认 / 仅页签 / 指定类别 / 指定状态 / 空选择', () => {

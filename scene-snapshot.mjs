@@ -1743,9 +1743,13 @@ export function mergeFlatPagesRp1(pages, specName, { columns = 2, gap = 28, pad 
         line = line.replace(/ nav="to:[^"]*"/g, '');
         line = line.replace(/\s\+click="[^"]*\bgoto page_\d+[^"]*"/g, '');
         if (idx > 0) {
-          // 只改元素声明的 id 与 target 引用，避免误改颜色(#FFFFFF)、文本中的 #话题
-          line = line.replace(/^(\s*[a-z][a-z0-9_]*\s+)#([A-Za-z0-9_]+)/, (m, a, id) => `${a}#f${idx}_${id}`);
+          // 只改元素声明的 id 与 target 引用，避免误改颜色(#FFFFFF)、文本中的 #话题。
+          // 类型名可以带连字符（dynamic-panel / inline-frame / text-area 等）：之前正则漏了 '-'，
+          // 平铺多个画面时同名的 #pinPanel_userModal 等声明原样保留 → 编译报 E_DUPLICATE_ID。
+          line = line.replace(/^(\s*[a-z][a-z0-9_-]*\s+)#([A-Za-z0-9_]+)/, (m, a, id) => `${a}#f${idx}_${id}`);
           line = line.replace(/\btarget=([A-Za-z0-9_]+)/g, (m, id) => `target=f${idx}_${id}`);
+          // JSON 动作里的 target（{"type":"show","target":"panel_x"}）文本形态替换不到，单独改
+          line = line.replace(/"target"\s*:\s*"([A-Za-z0-9_]+)"/g, (m, id) => `"target":"f${idx}_${id}"`);
         }
         if (/^ {2}[a-z][a-z0-9_]*\s+#/.test(line)) {
           // 顶层元素平移到网格单元；子元素坐标是相对父级的，保持不动

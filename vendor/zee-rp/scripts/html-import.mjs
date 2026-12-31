@@ -1530,6 +1530,19 @@ async function extractInBrowserDom() {
     // （a / button / li / role=tab|menuitem）补上同一标记：只加属性，不动布局。
     const NAV_PROPAGATED = (() => {
       try {
+        // 可点击候选：除了 a/button/li/role，还包含 cursor:pointer 的 div/span
+        //（侧边栏常见 <div class="nav-item" data-page="users"> 不是 button/a，
+        //  之前传播只认 a/button/li → 「用户管理」这类项在所有页上都缺 data-zi-nav，
+        //  合并后点它不会跳页）。
+        const NAV_CANDS = (() => {
+          const base = [...document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"],[role="link"],[role="button"],[onclick]')];
+          const extra = [...document.querySelectorAll('div,span')].filter(el => {
+            try { return getComputedStyle(el).cursor === 'pointer'; } catch (e) { return false; }
+          });
+          const seen = new Set(); const out = [];
+          for (const el of [...base, ...extra]) { if (seen.has(el)) continue; seen.add(el); out.push(el); }
+          return out;
+        })();
         const norm = t => String(t || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '');
         const marked = [];
         document.querySelectorAll('[data-zi-nav]').forEach(el => {
@@ -1539,7 +1552,7 @@ async function extractInBrowserDom() {
         });
         if (!marked.length) return 0;
         let n = 0;
-        document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"],[role="link"]').forEach(el => {
+        NAV_CANDS.forEach(el => {
           if (el.hasAttribute('data-zi-nav') || el.closest('[data-zi-nav]')) return;
           const cs = getComputedStyle(el);
           if (cs.display === 'none' || cs.visibility === 'hidden') return;
@@ -1559,7 +1572,7 @@ async function extractInBrowserDom() {
         // 说明这组就是页面导航、顺序与视图顺序一致，按索引差把标记推给其余项。
         // 这样每一页上的侧边栏都能点去任意页，而不是只有当前页那一条能点。
         const groups = new Map();
-        document.querySelectorAll('a,button,li,[role="tab"],[role="menuitem"]').forEach(el => {
+        NAV_CANDS.forEach(el => {
           if (!el.parentElement) return;
           if (el.parentElement.closest('[data-zi-nav]')) return;
           const cs = getComputedStyle(el);

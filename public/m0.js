@@ -393,7 +393,7 @@ function pendingArtHtml(a) {
   }
   if (st === 'queued') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物排队中</b><span>等待后端引擎处理；完成后这里会自动显示结果图。</span></div>';
   if (st === 'running') return '<div class="m0-shot-ph"><span class="m0-spin"></span><b>产物生成中</b><span>' + esc((a.stage ? a.stage + ' · ' : '') + (a.progress && a.progress.label ? a.progress.label : '完成前这里不会有截图。')) + '</span></div>';
-  if (st === 'failed') return '<div class="m0-shot-ph err"><b>产物生成失败</b><span>' + esc(errTextOf(a) || '后端没有给出失败原因。') + '</span></div>';
+  if (st === 'failed') return `<div class="m0-shot-ph err"><b>产物生成失败</b><span>${esc(errTextOf(a) || '后端没有给出失败原因。')}</span><button type="button" class="m0-btn sm pri" data-retry-art="${esc(a.id)}">重转一次</button></div>`;
   if (st === 'canceled') return '<div class="m0-shot-ph"><b>已取消</b><span>这个产物已被取消。如需重做，请新建任务重新生成。</span></div>';
   if (st === 'interrupted') return '<div class="m0-shot-ph err"><b>已中断</b><span>生成过程中断（可能是应用退出）。如需重做，请新建任务重新生成。</span></div>';
   return '<div class="m0-shot-ph"><b>产物不可用</b><span>状态：' + esc(st) + '</span></div>';
@@ -2289,7 +2289,7 @@ function artChipHtml(a, active, showType = true) {
   return `<button type="button" class="m0-art${active ? ' on' : ''}" role="tab" aria-selected="${active}" data-aid="${esc(a.id)}" title="${esc(L('点击查看这个已生成的产物（直接复用，不会重新生成）' + (a.rpName ? ' · ' + a.rpName : '') + ' · ' + st, 'Click to view this generated output (reused as is, no regeneration)' + (rpNameEn ? ' · ' + rpNameEn : '') + ' · ' + T(st)))}">
     ${showType ? `<span class="m0-tb ${type.cls}">${esc(type.text)}</span>` : ''}
     <span class="co"><span class="r1"><span class="lb">${esc(artLabel(a))}</span>${isA ? '<i class="m0-abtag a">A</i>' : ''}${isB ? '<i class="m0-abtag b">B</i>' : ''}</span>
-    <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span><span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? '<span class="m0-ai-tag">✦ AI 增强</span>' : ''}${dg ? '<span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
+    <span class="mt"><span class="pg">${pgTxt}${esc(partTxt)}</span><span class="m0-st ${esc(a.status || 'done')}"><i></i>${esc(st)}</span>${a.aiEnhanced ? '<span class="m0-ai-tag">✦ AI 增强</span>' : ''}${(a.options && a.options.ix === true) || (a.snapshot && a.snapshot.ix === true) ? '<span class="m0-ai-tag">交互版</span>' : ''}${dg ? '<span class="m0-dg">' + esc(dg) + '</span>' : ''}</span></span>
   </button>`;
 }
 function runtimeChipHtml(a) {
@@ -2613,6 +2613,31 @@ function exitFull() {
   renderResult(); updateResetUI();
 }
 
+/* 失败产物的「重转一次」：重试这个产物最后一次失败的 job（POST /api/jobs/:id/retry），
+   不新建版本、不重选画面；与后端 /api/jobs/:id/retry 契约一致，成功后重新打开任务进入轮询。 */
+async function retryFailedArtifact(aid) {
+  const t = curTask(); if (!t || !aid) return;
+  const art = rawArts().find((x) => x.id === aid) || artById(aid);
+  if (!art) { toast('找不到这份产物', 2600); return; }
+  const atts = Array.isArray(art.attempts) ? art.attempts : [];
+  let jid = '';
+  for (let i = atts.length - 1; i >= 0; i--) { const a = atts[i]; if (a && a.jobId) { jid = String(a.jobId); break; } }
+  if (!jid) {
+    try {
+      const r = await api('/api/tasks/' + encodeURIComponent(t.id));
+      const js = Array.isArray(r && r.activeJobs) ? r.activeJobs : [];
+      const j = js.filter((x) => x && x.artifactId === aid).pop();
+      if (j && j.id) jid = String(j.id);
+    } catch (e) {}
+  }
+  if (!jid) { toast('这份产物没有可重试的失败作业；请点「重选画面」重新生成', 3400); return; }
+  try {
+    await api('/api/jobs/' + encodeURIComponent(jid) + '/retry', { method: 'POST', body: { clientRequestId: 'm0retry-' + aid + '-' + Date.now() } });
+    toast('已开始重新生成这一份产物…', 2600);
+    openTask(t.id);
+  } catch (e) { toast('重转失败：' + friendly(e), 3800); }
+}
+
 /* ---------------- 打开发起动作 ---------------- */
 async function actOpen(kind) {
   const t = curTask(); const art = curArtifact(); if (!t) return;
@@ -2834,6 +2859,7 @@ function bindResultDom() {
   E('m0Res').addEventListener('click', (e) => {
     const r = e.target.closest('[data-retry-shot]'); if (r) { renderShots(); return; }
     const ro = e.target.closest('[data-retry-open]'); if (ro) { const id = S.router.state.taskId; if (id) openTask(id); }
+    const ra = e.target.closest('[data-retry-art]'); if (ra) { retryFailedArtifact(ra.dataset.retryArt); }
   });
   E('m0ResetBtn1').addEventListener('click', clickReset);
   E('m0ResetBtn2').addEventListener('click', clickReset);

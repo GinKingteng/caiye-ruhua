@@ -55,8 +55,10 @@ test('场景快照新任务 API：deferArtifact / 分类候选推荐 / 空选与
     assert.ok(g.json.groups.length >= 2, '候选要归类');
     const tab = g.json.groups.find((x) => x.kind === 'tab');
     assert.ok(tab && tab.states.length === 3, '三个页签归入页签类');
-    assert.equal(tab.defaultSelectedCount, 2, '每类页签默认只挑两个代表');
-    assert.ok(g.json.defaultSelection.stateIds.length < g.json.candidateCount, '默认不是全选');
+    assert.equal(tab.defaultSelectedCount, 3, '页签是整页切换：默认全选（3 个页签都要有页，点击才能互相跳）');
+    // 页签整页切换默认全选（都要有对应页才能互相跳）；非页签类别仍只挑最多 2 个代表
+    assert.ok(tab.states.every((s) => s.defaultSelected), '全部页签默认选中');
+    for (const gr of g.json.groups.filter((x) => x.kind !== 'tab')) assert.ok(gr.states.filter((s) => s.defaultSelected).length <= 2, '非页签类别默认最多 2 个代表');
     assert.equal(g.json.defaultPlan.plan.volumeCount, 1);
 
     const empty = await api('POST', `/api/tasks/${tid}/versions/${vid}/artifacts`, { method: 'snapshot', clientRequestId: 'empty-1', options: { selectedStateIds: [] } });
@@ -67,7 +69,8 @@ test('场景快照新任务 API：deferArtifact / 分类候选推荐 / 空选与
     const limit = 2;
     const sub = await api('POST', `/api/tasks/${tid}/versions/${vid}/artifacts`, { method: 'snapshot', rpVersion: 11, clientRequestId: 'default-limit', options: { selectedStateIds: g.json.defaultSelection.stateIds, volumePolicy: { maxStatePagesPerVolume: limit } } });
     assert.equal(sub.status, 200); assert.equal(sub.json.ok, true);
-    assert.equal(sub.json.parts.length, Math.ceil(g.json.defaultSelection.stateIds.length / limit), '超过每卷上限自动分卷');
+    // 页签整组默认全选（3 个）超过单卷上限 2 → 按策略独占一卷（3 页）不硬拆，其余状态一巻 → 2 卷
+    assert.ok(sub.json.parts.length >= 2 && sub.json.parts.length <= Math.ceil(g.json.defaultSelection.stateIds.length / limit), '超过每卷上限自动分卷（整组超限独占一卷）');
     assert.equal(sub.json.plan.totalPages, g.json.defaultSelection.stateIds.length + sub.json.parts.length, '每卷带初始页');
     const re = await api('POST', `/api/tasks/${tid}/versions/${vid}/artifacts`, { method: 'snapshot', rpVersion: 11, clientRequestId: 'default-limit', options: { selectedStateIds: g.json.defaultSelection.stateIds, volumePolicy: { maxStatePagesPerVolume: limit } } });
     assert.equal(re.status, 200); assert.deepEqual(re.json.artifactIds, sub.json.artifactIds, '同请求幂等复用');
