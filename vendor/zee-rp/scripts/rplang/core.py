@@ -599,7 +599,7 @@ NODE_PROPS = {
     "image": {"src", "radius", "opacity", "shadow", "rotation"},
     "icon": {"icon", "color", "fill", "stroke", "radius", "strokeWidth"} | STYLE_EXTRAS,
     "sparkline": {"points", "color", "fill", "stroke", "radius", "smooth", "strokeWidth"} | STYLE_EXTRAS,
-    "dynamic-panel": {"states"},
+    "dynamic-panel": {"states", "browserPin"},
     "repeater": {"dataset", "key", "template", "rowGap", "rowHeight", "pageSize", "where"},
     "when": {"condition", "then", "else", "layout", "gap"},
 }

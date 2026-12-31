@@ -9537,6 +9537,16 @@ export async function importHtmlToRp1Spec(input, {
       const _nm = applySemanticNames(state);
       if (process.env.ZEE_DEBUG && _nm) console.error('[dbg] semantic names:', _nm);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] semantic names failed:', e && e.message); }
+    // [test] pin 注入钩子：ZEE_PIN_TEST=panelId,h,v,hm,vm —— 仅用于验证 pin 链路（rp1→plan→createPanel→导出）
+    if (process.env.ZEE_PIN_TEST) {
+      try {
+        const [pid0, h0, v0, hm0, vm0] = String(process.env.ZEE_PIN_TEST).split(',');
+        const hit = [];
+        (function w(nd) { if (!nd || typeof nd !== 'object') return; if (Array.isArray(nd)) { nd.forEach(w); return; } if (nd.type === 'dynamic-panel' && String(nd.id) === pid0) hit.push(nd); for (const c of (nd.children || [])) w(c); for (const st of (nd.states || [])) w(st && st.root); })(state.rootNode);
+        for (const nd of hit) nd.browserPin = { h: Number(h0) || 0, v: Number(v0) || 0, hm: Number(hm0) || 0, vm: Number(vm0) || 0 };
+        console.error('[dbg] pin test injected', hit.length, pid0);
+      } catch (e) { console.error('[dbg] pin test failed', e && e.message); }
+    }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }

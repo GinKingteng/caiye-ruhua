@@ -49,7 +49,7 @@ function panelTemplateName(file) {
 }
 // TEMPLATE_PANEL_NAME 现在按目标文件版本解析，见 panelTemplateName()。
 
-export function createPanel(file, { pageName, pageIndex, name, states = ['State 1'], x = 100, y = 100, width = 300, height = 200, copyTemplateStates = false }) {
+export function createPanel(file, { pageName, pageIndex, name, states = ['State 1'], x = 100, y = 100, width = 300, height = 200, copyTemplateStates = false, pin = null }) {
   const records = readRecords(file);
   const pageRec = pageIndex === undefined ? resolvePageRecord(file, pageName)
     : records.find(r => r.index === Number(pageIndex) && r.className === 'Axure:Page');
@@ -154,6 +154,21 @@ export function createPanel(file, { pageName, pageIndex, name, states = ['State 
   setProp(3221225573, { X: x, Y: y });
   setProp(3221225577, { Width: width, Height: height });
   field(widget.body, 'fit-to-content').value = false;
+  // 「固定到浏览器」：Axure 真值样本（固定到浏览器.rp）的 DynamicPanel body 字段：
+  // is-fixed(true) + horizontal/vertical-pin-alignment(int 0 左/上、1 中、2 右/下) + 两个 margin(double) + keep-pinned-in-front(true)
+  if (pin && typeof pin === 'object') {
+    const setNum = (key, tag, val) => {
+      const e = field(widget.body, key);
+      if (e) { e.tag = tag; e.value = val; }
+      else widget.body.entries.push([intern(key), { tag, value: val }]);
+    };
+    setNum('is-fixed', 0x19, true);
+    setNum('horizontal-pin-alignment', 5, Number(pin.h) || 0);
+    setNum('vertical-pin-alignment', 5, Number(pin.v) || 0);
+    setNum('horizontal-pin-margin', 6, Number(pin.hm) || 0);
+    setNum('vertical-pin-margin', 6, Number(pin.vm) || 0);
+    setNum('keep-pinned-in-front', 0x19, true);
+  }
   // A real PanelState record is required for every requested state. An empty GUID is not a state.
   const stateTemplate = synthesizedStateRecord ?? source.find(r => r.className === 'Axure:PanelState');
   const packages = [], pairs = [];

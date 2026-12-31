@@ -1910,6 +1910,8 @@ def emit_tree_to_axvg(root_node, theme_dict, include_dynamic_panel_placeholders=
                 "h": nh,
                 "states": node.get("states", []),
                 "hostBackground": active_bg[0],
+                # 「固定到浏览器」pin（rp1 dynamic-panel 节点上的 pin 属性）：轴向对齐 + 边距
+                **({"pin": node.get("browserPin")} if isinstance(node.get("browserPin"), dict) else {}),
             })
             if not include_dynamic_panel_placeholders:
                 return None

@@ -493,7 +493,7 @@ export function buildInteractiveRp(
     for (const dp of stage.dynamicPanels ?? []) {
       // Axure 面板里的状态显示名用可读的 label（页签名称），缺省回退状态 id
       const stateShown = (s) => s.label || s.name;
-      buffer = createPanel(buffer, {pageName:'Page 1',name:dp.name,states:dp.states.map(stateShown),x:dp.x,y:dp.y,width:dp.w,height:dp.h}).file;
+      buffer = createPanel(buffer, {pageName:'Page 1',name:dp.name,states:dp.states.map(stateShown),x:dp.x,y:dp.y,width:dp.w,height:dp.h, ...(dp.pin ? { pin: dp.pin } : {})}).file;
       for (const state of dp.states) {
         const source = assemble(state,`${label}/${dp.name}/${state.name}`,state.prefix ?? state.name);
         const filled = fillPanelState(source,buffer,{sourcePage:'Page 1',targetPage:'Page 1',panel:dp.name,state:stateShown(state),version:rpVersion});
