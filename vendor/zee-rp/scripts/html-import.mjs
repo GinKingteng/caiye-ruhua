@@ -1254,6 +1254,8 @@ async function probeTableData() {
               const trig = rowTrig(tr);
               if (!trig) continue;
               const before = visTexts();
+              const beforeIdVis = new Set();
+              try { for (const e0 of document.querySelectorAll('[id]')) if (visDeep(e0)) beforeIdVis.add(e0.id); } catch (e) {}
               try { trig.click(); } catch (e) { continue; }
               await settle(150);
               const after = visTexts();
@@ -1271,6 +1273,21 @@ async function probeTableData() {
                 } catch (e) {}
                 fields.push([k, v, pid, ptx, skey]);
               }
+              // 非叶子文本容器（u4 状态 pill #dStatus：<span id=dStatus><i></i>待发货</span>）：自身有 id、
+              // 子元素都没有文本（只有装饰图标/圆点），整段文本随行变化；按 id 采它的 textContent。
+              try {
+                const have = new Set(fields.map(x => x[0]));
+                for (const el2 of document.querySelectorAll('[id]')) {
+                  const id2 = el2.id;
+                  if (!id2 || /^zi_tbd_/.test(id2) || have.has(id2) || el2.closest('table') === table) continue;
+                  if (beforeIdVis.has(id2)) continue; // 点击前就可见的带 id 元素（页头按钮等）不是详情字段
+                  if (!visDeep(el2)) continue;
+                  const tx2 = norm(el2.textContent);
+                  if (!tx2 || tx2.length > 80) continue;
+                  if ([...el2.children].some(c => String(c.textContent || '').trim())) continue;
+                  fields.push([id2, tx2, '', '', '#' + id2]);
+                }
+              } catch (e) {}
               // 关闭浮层：优先点新出现的关闭/取消按钮（u4 的 ✕ 关闭），没有再用 Esc。
               // 浮层多为 opacity/transform 过渡（.18s）：关后等 240ms 再判定是否已不可见。
               const appearedEls = [...after.keys()].map(k => document.getElementById(k)).filter(Boolean);
