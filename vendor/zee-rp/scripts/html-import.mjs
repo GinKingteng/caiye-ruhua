@@ -8236,8 +8236,8 @@ function applyFormAdd(state) {
     for (const nd of walkNodes(c)) nd.hidden = true;
     return c;
   };
-  const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2), tpl3 = mkTemplate(3);
-  colNode.children.push(tpl1, tpl2, tpl3);
+  const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2), tpl3 = mkTemplate(3), tpl4 = mkTemplate(4), tpl5 = mkTemplate(5), tpl6 = mkTemplate(6);
+  colNode.children.push(tpl1, tpl2, tpl3, tpl4, tpl5, tpl6);
   const widgetRef = id => ({ widget: { ref: id } });
   // 新卡详情（u5）：cloneTree 删了 on ⇒ 新卡没有「点击打开详情」。从原卡详情 onClick 里解析详情面板的 target：
   // 状态/优先级/负责人/截止日期/子任务按 set-text 的文案前缀认；dTitle/dDesc/dCrumb 按 target 后缀认。
@@ -8331,6 +8331,7 @@ function applyFormAdd(state) {
     ];
   };
   mkDetailOn(tpl1, pickFields(tpl1), 1); mkDetailOn(tpl2, pickFields(tpl2), 2); mkDetailOn(tpl3, pickFields(tpl3), 3);
+  mkDetailOn(tpl4, pickFields(tpl4), 4); mkDetailOn(tpl5, pickFields(tpl5), 5); mkDetailOn(tpl6, pickFields(tpl6), 6);
   if (!('f_addt' in state.variables)) state.variables['f_addt'] = { type: 'number', value: 0 };
   // 同一 cases 链是 if/else-if（互斥）：第一次提交 f_addt==0 → 模板 1，第二次 f_addt==1 → 模板 2；
   // 拆成两个独立组时第一组把 f_addt 变成 1，第二组条件也跟着成立 → 一次提交加两张、计数变 6。
@@ -8338,6 +8339,9 @@ function applyFormAdd(state) {
     { when: { op: '==', left: { variable: 'f_addt' }, right: 0 }, actions: mkActs(tpl1, pickFields(tpl1)) },
     { when: { op: '==', left: { variable: 'f_addt' }, right: 1 }, actions: mkActs(tpl2, pickFields(tpl2)) },
     { when: { op: '==', left: { variable: 'f_addt' }, right: 2 }, actions: mkActs(tpl3, pickFields(tpl3)) },
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 3 }, actions: mkActs(tpl4, pickFields(tpl4)) },
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 4 }, actions: mkActs(tpl5, pickFields(tpl5)) },
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 5 }, actions: mkActs(tpl6, pickFields(tpl6)) },
   ] });
   const countNode = byId(String(colNode.id).replace(/^col-/, 'count-'));
   if (countNode && isTextKind(countNode)) {
