@@ -8228,12 +8228,62 @@ function applyFormAdd(state) {
     c.x = Number(tplCard.x) || 0;
     c.y = Math.round((Number(tplCard.y) || 0) + cardH + gap) + (k - 1) * step;
     for (const nd of walkNodes(c)) nd.hidden = true;
+    // 新卡详情用：每张新卡自己的描述与编号（卡片上看不到，点开详情时读这两个隐藏存储）
+    c.children = (c.children || []).concat([
+      { id: 'descStore__a' + k, type: 'label', name: '描述存储 ' + k, text: '', x: 0, y: 0, w: 4, h: 4 },
+      { id: 'crumbStore__a' + k, type: 'label', name: '编号存储 ' + k, text: '', x: 0, y: 0, w: 4, h: 4 },
+    ]);
+    for (const nd of walkNodes(c)) nd.hidden = true;
     return c;
   };
   const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2), tpl3 = mkTemplate(3);
   colNode.children.push(tpl1, tpl2, tpl3);
   const widgetRef = id => ({ widget: { ref: id } });
-  const showAll = (tpl) => walkNodes(tpl).filter(n => n.id).map(n => ({ type: 'show', target: n.id, duration: 0 }));
+  // 新卡详情（u5）：cloneTree 删了 on ⇒ 新卡没有「点击打开详情」。从原卡详情 onClick 里解析详情面板的 target：
+  // 状态/优先级/负责人/截止日期/子任务按 set-text 的文案前缀认；dTitle/dDesc/dCrumb 按 target 后缀认。
+  const origClick = Array.isArray(tplCard.on && tplCard.on.click) ? tplCard.on.click : ((tplCard.on && tplCard.on.click) ? [tplCard.on.click] : []);
+  // 模板卡自己可能缺「状态」这类字段（u5 待办列最后一张 T-204 就没有），从全部卡片的 onClick 里收集
+  const oSet = (() => {
+    const arr = [];
+    for (const cd of cards) {
+      const oc = Array.isArray(cd.on && cd.on.click) ? cd.on.click : ((cd.on && cd.on.click) ? [cd.on.click] : []);
+      for (const a of oc) if (a && a.type === 'set-text' && typeof a.target === 'string') arr.push(a);
+    }
+    return arr.length ? arr : origClick.filter(a => a && a.type === 'set-text' && typeof a.target === 'string');
+  })();
+  const tgtByText = (re) => { const h = oSet.find(a => re.test(String(a.text || ''))); return h ? h.target : null; };
+  const tgtBySuffix = (sfx) => { const h = oSet.find(a => a.target.endsWith(sfx)); return h ? h.target : null; };
+  const detTargets = { sub: tgtByText(/^子任务[ 　]/), due: tgtByText(/^截止日期/), owner: tgtByText(/^负责人/), pri: tgtByText(/^优先级/), status: tgtByText(/^状态/), title: tgtBySuffix('/dTitle'), desc: tgtBySuffix('/dDesc'), crumb: tgtBySuffix('/dCrumb') };
+  if (process.env.ZEE_DEBUG) { const stC = all.filter(n => n && n.id && /status|dSt/i.test(String(n.id))).slice(0,6).map(n => [n.id, String(n.name||''), String(n.text||'').slice(0,12)]); console.error('[dbg] u5 statusNodes', JSON.stringify(stC), 'byText状态', JSON.stringify(all.filter(n => n && typeof n.text === 'string' && /状态|待办|进行中/.test(n.text)).slice(0,10).map(n => [n.id, String(n.text).replace(/\n/g,'\\n').slice(0,16)])), 'tail181', JSON.stringify(all.filter(n => n && n.id && /(177|178|179|180|181)$/.test(String(n.id))).slice(0,6).map(n => [n.id, String(n.text||'').replace(/\n/g,'\\n').slice(0,14)]))); }
+  // 状态：卡片 onClick 里没有这条（u5 未改状态的卡不写）；直接从详情面板状态子树里找文本以「状态」开头的节点
+  if (!detTargets.status) {
+    try {
+      const pn = all.find(n => n && n.type === 'dynamic-panel' && String(n.id) === 'panel_detailMask');
+      const sts = pn ? walkNodes(pn).filter(n => n && typeof n.text === 'string' && /^状态/.test(n.text)) : [];
+      if (sts.length) detTargets.status = 'panel_detailMask/s1/' + sts[0].id;
+    } catch (e) {}
+  }
+  const detShow = origClick.find(a => a && a.type === 'show' && /detail/i.test(String(a.target || '')));
+  if (process.env.ZEE_DEBUG) console.error('[dbg] u5 detTargets', JSON.stringify(detTargets), 'origClickTypes', origClick.map(a => a && a.type).join(','), 'origSet', JSON.stringify(oSet.map(a => [a.target.slice(-14), String(a.text||'').replace(/\n/g,'\\n').slice(0,12)])));
+  const detScroll = origClick.find(a => a && a.type === 'scroll-to' && /detail/i.test(String(a.target || '')));
+  const mkDetailOn = (tpl, tf, k) => {
+    if (!detTargets.title || !detShow) return;
+    const tag = '__a' + k;
+    const W = widgetRef;
+    const acts = [];
+    if (detTargets.sub) acts.push({ type: 'set-text', target: detTargets.sub, text: '子任务 0/0' });
+    if (detTargets.desc) acts.push({ type: 'set-text', target: detTargets.desc, text: W('descStore' + tag) });
+    if (detTargets.due) acts.push({ type: 'set-text', target: detTargets.due, text: { fn: 'concat', args: ['截止日期\n', W(tf.due.id)] } });
+    if (detTargets.owner) acts.push({ type: 'set-text', target: detTargets.owner, text: { fn: 'concat', args: ['负责人\n', W(tf.owner.id)] } });
+    if (detTargets.pri) acts.push({ type: 'set-text', target: detTargets.pri, text: { fn: 'concat', args: ['优先级\n', W(tf.pri.id)] } });
+    if (detTargets.status) acts.push({ type: 'set-text', target: detTargets.status, text: '状态\n待办' });
+    acts.push({ type: 'set-text', target: detTargets.title, text: W(tf.title.id) });
+    if (detTargets.crumb) acts.push({ type: 'set-text', target: detTargets.crumb, text: W('crumbStore' + tag) });
+    acts.push({ type: 'show', target: detShow.target, duration: 0, showType: 'lightbox' });
+    if (detScroll) acts.push({ type: 'scroll-to', target: detScroll.target, direction: detScroll.direction || 'vertical', duration: 0 });
+    tpl.on = { click: acts };
+  };
+  const showAll = (tpl) => walkNodes(tpl).filter(n => n.id && !/Store__a/.test(String(n.id))).map(n => ({ type: 'show', target: n.id, duration: 0 })); // 存储 label（描述/编号）保持隐藏
   const absOf = (n) => { let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), g = 0; while (p && p !== state.rootNode && g++ < 60) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); } return { x, y }; };
   const isAnc = (a, b) => { let p = state.parentOf?.get(b.id), d = 0; while (p && d++ < 60) { if (p === a) return true; p = state.parentOf?.get(p.id); } return false; };
   const cardSub = walkNodes(tplCard);
@@ -8263,12 +8313,24 @@ function applyFormAdd(state) {
     { type: 'set-text', target: tf.due.id, text: { fn: 'slice', args: [widgetRef('fDue'), 5] } },
     ...(tf.typeTag ? [{ type: 'set-text', target: tf.typeTag.id, text: '产品' }] : []),
   ];
-  const mkActs = (tpl, tf) => [
-    ...showAll(tpl),
-    ...fieldActs(tf),
-    { type: 'set-variable', variable: 'f_addt', value: { op: '+', left: { variable: 'f_addt' }, right: 1 } },
-    ...belowOf(tpl).map(F => ({ type: 'move', target: F.id, mode: 'delta', x: 0, y: step, duration: 0 })),
-  ];
+  const mkActs = (tpl, tf) => {
+    const tagM = String(tf.title.id).match(/__a\d+$/);
+    const tag = tagM ? tagM[0] : null;
+    const storeActs = !tag ? [] : [
+      // 描述/编号存到本卡自己的隐藏 label（创建时取值；编号 = T-212 + 已建张数，同源页）
+      { type: 'set-text', target: 'descStore' + tag, text: widgetRef('fDesc') },
+      { type: 'set-text', target: 'crumbStore' + tag, text: { fn: 'concat', args: ['T-', { fn: 'text', args: [{ op: '+', left: 212, right: { variable: 'f_addt' } }] }, ' · 新用户增长实验 / 迭代 3'] } },
+      { cases: [{ when: { op: '==', left: widgetRef('fDesc'), right: '' }, actions: [{ type: 'set-text', target: 'descStore' + tag, text: '（暂无描述）' }] }] },
+    ];
+    return [
+      ...showAll(tpl),
+      ...fieldActs(tf),
+      ...storeActs,
+      { type: 'set-variable', variable: 'f_addt', value: { op: '+', left: { variable: 'f_addt' }, right: 1 } },
+      ...belowOf(tpl).map(F => ({ type: 'move', target: F.id, mode: 'delta', x: 0, y: step, duration: 0 })),
+    ];
+  };
+  mkDetailOn(tpl1, pickFields(tpl1), 1); mkDetailOn(tpl2, pickFields(tpl2), 2); mkDetailOn(tpl3, pickFields(tpl3), 3);
   if (!('f_addt' in state.variables)) state.variables['f_addt'] = { type: 'number', value: 0 };
   // 同一 cases 链是 if/else-if（互斥）：第一次提交 f_addt==0 → 模板 1，第二次 f_addt==1 → 模板 2；
   // 拆成两个独立组时第一组把 f_addt 变成 1，第二组条件也跟着成立 → 一次提交加两张、计数变 6。
