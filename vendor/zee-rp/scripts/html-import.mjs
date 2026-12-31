@@ -7394,6 +7394,125 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
 //    [[Item.ColumnN]] 并带中继器作用域，官方导出 STO 才能编译成 item 表达式）；
 //  · 非首行同名控件保留自己的节点但不保留交互（行模板只有一个实例，重复触发会变成找不到目标）；
 //  · 还原不了的行内行为逐条写 model.warnings（原因 + 行/列 + 控件文字）。
+// 能力 3 第一步：显隐让位/复位（垂直流重排）。
+// 转换稿里的元件都是绝对坐标：原页是正常流（显示错误提示会把后面字段推下去、展开卡片会把后面的卡片推下去），
+// 在 Axure 里显示/隐藏一个块不会自动移动下面的元件 → 提示文字压住下一行、展开的内容叠在下一张卡片上。
+// 这里对最终树做一次后处理：页面级 show/hide 动作的目标 T 若是普通块（不是动态面板/浮层），
+// 找到「在 T 下方且水平范围重叠」的最外层节点（不含 T 的祖先/子孙），在同一个 case 里追加 move 动作：
+// show → y + T.h，hide → y - T.h（相对位移 delta）。toggle 已转成条件 show/hide 的情况（u7 查看/收起）自然生效。
+function applyFlowReflow(rootNode) {
+  if (!rootNode || typeof rootNode !== 'object') return 0;
+  const rect = new Map(), parentOf = new Map(), byId = new Map(), all = [];
+  const walk = (n, ox, oy, inPanel) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, ox, oy, inPanel); return; }
+    const x = ox + (Number(n.x) || 0), y = oy + (Number(n.y) || 0);
+    const w = Number(n.w) || 0, h = Number(n.h) || 0;
+    if (n.id) byId.set(String(n.id), n);
+    rect.set(n, { x, y, w, h });
+    if (n.type || n.kind) {
+      if (!inPanel) all.push(n);
+      if (Array.isArray(n.children)) for (const c of n.children) { if (c && typeof c === 'object') parentOf.set(c, n); walk(c, x, y, inPanel); }
+      if (Array.isArray(n.states)) for (const st of n.states) { if (st && st.root) walk(st.root, 0, 0, true); }
+    } else if (Array.isArray(n.children)) {
+      for (const c of n.children) walk(c, ox, oy, inPanel);
+    }
+  };
+  walk(rootNode, 0, 0, false);
+  const mainSet = new Set(all);
+  const isAnc = (a, b) => { let p = parentOf.get(b), d = 0; while (p && d++ < 60) { if (p === a) return true; p = parentOf.get(p); } return false; };
+  let added = 0;
+  const pushMoves = (list, block, dy) => {
+    const [bx, by, bw, bh] = block;
+    const below = [];
+    for (const F of all) {
+      if (F.type === 'dynamic-panel' || Array.isArray(F.states)) continue;
+      const fr = rect.get(F);
+      if (!fr || fr.w < 2 || fr.h < 2) continue;
+      // 展开块原先隐藏不占位：后续节点可能落在它的原坐标范围内（u7 第 2/3 张卡）→ 以块顶为界，
+      // 只要水平重叠就算「在它后面」的流节点。
+      if (fr.y < by - 2) continue;
+      const ov = Math.min(fr.x + fr.w, bx + bw) - Math.max(fr.x, bx);
+      if (ov <= Math.min(fr.w, bw) * 0.25) continue;
+      below.push(F);
+    }
+    const tops = below.filter(F => !below.some(A => A !== F && isAnc(A, F)));
+    for (const F of tops) {
+      if (!F.id) continue;
+      if (list.some(a => a && a.type === 'move' && a.target === F.id && Number(a.y) === dy && a.x === 0)) continue;
+      list.push({ type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 });
+      added++;
+    }
+  };
+  const transformList = (list, caseObj) => {
+    if (!Array.isArray(list)) return;
+    const len = list.length;
+    // toggle（u7 查看/收起详情）：两条件用例按描述区分方向；多个 toggle 目标合成一个块按块高移动
+    {
+      const desc = String((caseObj && (caseObj.description || caseObj.label)) || '');
+      const dir = /收起|折叠|collapse/i.test(desc) ? 'hide' : (/展开|expand/i.test(desc) ? 'show' : '');
+      if (dir) {
+        const trs = [];
+        for (const it of list) {
+          if (it && it.type === 'toggle' && it.target) {
+            const T = byId.get(String(it.target));
+            if (T && mainSet.has(T) && T.type !== 'dynamic-panel' && !Array.isArray(T.states)) { const r = rect.get(T); if (r && r.w >= 2 && r.h >= 6) trs.push({ n: T, r }); }
+          }
+        }
+        if (trs.length) {
+          const bx = Math.min(...trs.map(t => t.r.x)), by = Math.min(...trs.map(t => t.r.y));
+          const bx2 = Math.max(...trs.map(t => t.r.x + t.r.w)), by2 = Math.max(...trs.map(t => t.r.y + t.r.h));
+          const bh = by2 - by;
+          if (bh >= 6) pushMoves(list, [bx, by, bx2 - bx, bh], dir === 'show' ? bh : -bh);
+        }
+      }
+    }
+    for (let i = 0; i < len; i++) {
+      const it = list[i];
+      if (it && Array.isArray(it.cases)) { for (const c of it.cases) transformList(c.actions, c); continue; }
+      if (!it || typeof it !== 'object' || (it.type !== 'show' && it.type !== 'hide') || !it.target) continue;
+      if (it.showType === 'lightbox') continue;
+      const T = byId.get(String(it.target));
+      if (!T || !mainSet.has(T) || T.type === 'dynamic-panel' || Array.isArray(T.states)) continue;
+      const tr = rect.get(T);
+      if (!tr || tr.h < 6 || tr.w < 6) continue;
+      const below = [];
+      for (const F of all) {
+        if (F === T || F === rootNode) continue;
+        if (F.type === 'dynamic-panel' || Array.isArray(F.states)) continue; // 浮层/面板不参与垂直流
+        if (isAnc(T, F) || isAnc(F, T)) continue;
+        const fr = rect.get(F);
+        if (!fr || fr.w < 2 || fr.h < 2) continue;
+        if (fr.y < tr.y - 2) continue;
+        const ov = Math.min(fr.x + fr.w, tr.x + tr.w) - Math.max(fr.x, tr.x);
+        if (ov <= Math.min(fr.w, tr.w) * 0.25) continue;
+        below.push(F);
+      }
+      const tops = below.filter(F => !below.some(A => A !== F && isAnc(A, F)));
+      const dy = it.type === 'show' ? tr.h : -tr.h;
+      for (const F of tops) {
+        if (!F.id) continue;
+        if (list.some(a => a && a.type === 'move' && a.target === F.id && Number(a.y) === dy && a.x === 0)) continue;
+        list.push({ type: 'move', target: F.id, mode: 'delta', x: 0, y: dy, duration: 0 });
+        added++;
+      }
+    }
+  };
+  const visit = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) visit(x); return; }
+    if (n.on && typeof n.on === 'object') for (const ev of Object.keys(n.on)) {
+      const v = n.on[ev];
+      // 两种形态：动作数组（含 {cases} 分组对象），或直接 {cases:[...]}（u7 toggleText 条件用例）
+      if (v && !Array.isArray(v) && Array.isArray(v.cases)) { for (const c of v.cases) transformList(c.actions, c); }
+      else transformList(v, null);
+    }
+    if (Array.isArray(n.children)) n.children.forEach(visit);
+  };
+  visit(rootNode);
+  return added;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -8203,6 +8322,11 @@ export async function importHtmlToRp1Spec(input, {
     state.rootNode = rootNode;
     const interactionReport = applyImportedInteractions(extracted.interactions, state,
       { panels: !!(nativeWidgets && nativeWidgets.panels), modals: !!(nativeWidgets && nativeWidgets.modals) });
+    // 能力 3：显隐让位/复位（垂直流重排）——给 show/hide 追加下方重叠节点的 move 动作
+    try {
+      const _moved = applyFlowReflow(state.rootNode);
+      if (process.env.ZEE_DEBUG && _moved) console.error('[dbg] flow reflow moves', _moved);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] flow reflow failed', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
