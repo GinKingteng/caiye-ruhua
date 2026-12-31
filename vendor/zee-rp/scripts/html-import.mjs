@@ -1182,6 +1182,25 @@ async function probeTableData() {
         const tbId = (el) => { if (el.id) return el.id; el.id = 'zi_tbd_' + (++tbSeq) + '_' + Math.random().toString(36).slice(2, 7); return el.id; };
         const readRowEls = () => [...table.querySelectorAll('tr')].filter(tr => tr.closest('table') === table && !tr.closest('thead') && !tr.closest('tfoot') && vis(tr));
         const TEXT_RE = /^(查看|详情|查看详情|编辑|处理)$/;
+        // 稳定结构路径：每行重建 innerHTML 的详情字段（u4「商品明细」里的 商品名/规格/单价×数量/小计）
+        // 每次都是新 DOM 节点、没有稳定 id；按「最近的稳定 id 祖先 > 标签.类:第n个」的结构路径分组，
+        // 同一字段在每行都能对上。
+        const stableKeyOf = (el) => {
+          const segs = [];
+          let cur = el;
+          for (let d = 0; cur && cur !== document.body && cur !== document.documentElement && d < 14; d++) {
+            const realId = cur.id && !/^zi_tbd_/.test(cur.id) ? cur.id : '';
+            if (realId) { segs.unshift('#' + realId); break; }
+            const tag = String(cur.tagName || '').toLowerCase();
+            const cls = [...(cur.classList || [])].slice(0, 2).join('.');
+            let nth = 1;
+            let sib = cur.previousElementSibling;
+            while (sib) { if (String(sib.tagName || '').toLowerCase() === tag) nth++; sib = sib.previousElementSibling; }
+            segs.unshift(tag + (cls ? '.' + cls : '') + ':' + nth);
+            cur = cur.parentElement;
+          }
+          return segs.join('>');
+        };
         // 深度可见性：祖先链上任一 opacity:0 / visibility:hidden / display:none 都算不可见
         // （浮层用 opacity:0 藏起来时，内部叶子的自身 opacity 仍是 1，只查自身会误判为可见）。
         const visDeep = (el) => {
@@ -1234,13 +1253,14 @@ async function probeTableData() {
                 if (before.get(k) === v) continue;
                 // 父级整段文本：被合并进父文字节点的字段（u4「订单号 QT261230091」「实付金额 ¥129.90」）
                 // 只有叶子 id 找不到节点，需要父级整段文本 + 父级默认文本匹配。
-                let pid = '', ptx = '';
+                let pid = '', ptx = '', skey = '';
                 try {
                   const el0 = document.getElementById(k);
+                  if (el0) skey = stableKeyOf(el0);
                   const p0 = el0 ? el0.parentElement : null;
                   if (p0 && p0 !== document.body && !p0.closest('table')) { pid = tbId(p0); ptx = norm(p0.textContent); if (ptx.length > 120) ptx = ''; }
                 } catch (e) {}
-                fields.push([k, v, pid, ptx]);
+                fields.push([k, v, pid, ptx, skey]);
               }
               // 关闭浮层：优先点新出现的关闭/取消按钮（u4 的 ✕ 关闭），没有再用 Esc。
               // 浮层多为 opacity/transform 过渡（.18s）：关后等 240ms 再判定是否已不可见。
@@ -1268,7 +1288,7 @@ async function probeTableData() {
                 } catch (e) {}
                 if (fails > 3) break; continue;
               }
-              for (const [k] of fields) if (!fieldIds.includes(k)) fieldIds.push(k);
+              for (const [k, , , , skey] of fields) { const gk = skey || k; if (!fieldIds.includes(gk)) fieldIds.push(gk); }
               detailBySig.set(sig, fields);
             }
             if (fails > 3) break;
@@ -1284,10 +1304,17 @@ async function probeTableData() {
             const outRows = rec.rows || [];
             const fields = [];
             for (const k of fieldIds) {
-              const vals = outRows.map(r => { const f = detailBySig.get(r.join('\u0001')); const hit = f && f.find(x => x[0] === k); return hit ? hit[1] : ''; });
-              const pvals = outRows.map(r => { const f = detailBySig.get(r.join('\u0001')); const hit = f && f.find(x => x[0] === k); return hit && hit[3] ? hit[3] : ''; });
+              const pick = new Map();
+              for (const r of outRows) {
+                const f = detailBySig.get(r.join('\u0001'));
+                const hit = f && f.find(x => (x[4] || x[0]) === k);
+                if (hit) pick.set(r.join('\u0001'), hit);
+              }
+              const vals = outRows.map(r => { const hit = pick.get(r.join('\u0001')); return hit ? hit[1] : ''; });
+              const pvals = outRows.map(r => { const hit = pick.get(r.join('\u0001')); return hit && hit[3] ? hit[3] : ''; });
+              const leafId = (() => { for (const hit of pick.values()) return hit[0]; return ''; })();
               const nonEmpty = vals.filter(x => x !== '').length;
-              if (nonEmpty >= Math.max(1, Math.floor(outRows.length * 0.5))) fields.push({ domId: k, values: vals, parentValues: pvals });
+              if (nonEmpty >= Math.max(1, Math.floor(outRows.length * 0.5))) fields.push({ domId: leafId, stableKey: k, values: vals, parentValues: pvals });
             }
             if (fields.length) rec.details = { fields, rows: outRows.length, captured: detailBySig.size, fails };
           }
@@ -7482,34 +7509,52 @@ function annotateNativeTableModels(models, state, harvest = null) {
               const fields = [];
               const dropped = [];
               const textKind = (n) => n && (n.type === 'label' || n.type === 'paragraph' || n.type === 'button' || n.type === 'badge');
-              for (const f of det.fields) {
-                let node = textKind(state.nodesByDomId.get(String(f.domId))) ? state.nodesByDomId.get(String(f.domId)) : null;
-                let vals = f.values || [];
-                if (!node && Array.isArray(f.parentValues) && f.parentValues.some(x => x)) {
-                  // 被合并进父文字节点的字段（「订单号 XX」「实付金额 ¥XX」）：在动态面板内按默认整段文本找节点
-                  // （提取时相邻文本会去掉/加上空格，这里忽略空白比较）
-                  const squeeze = (x) => String(x || '').replace(/\s+/g, '');
-                  const pv0 = squeeze(f.parentValues.find(x => x));
-                  if (pv0) {
-                    let cands = allNodes.filter(n => textKind(n) && String(nodeRef.get(n) || '').includes('/') && squeeze(n.text) === pv0);
-                    if (cands.length !== 1) cands = allNodes.filter(n => textKind(n) && String(nodeRef.get(n) || '').includes('/') && squeeze(n.text).includes(pv0));
-                    if (cands.length === 1) { node = cands[0]; vals = f.parentValues; }
+              const squeeze = (x) => String(x || '').replace(/\s+/g, '');
+              const usedRefs = new Set();
+              const inPanel = (n) => String(nodeRef.get(n) || '').includes('/');
+              const tryResolve = (f, weak) => {
+                let node = null, vals = f.values || [];
+                if (!weak) {
+                  node = textKind(state.nodesByDomId.get(String(f.domId))) ? state.nodesByDomId.get(String(f.domId)) : null;
+                  if (!node && Array.isArray(f.parentValues) && f.parentValues.some(x => x)) {
+                    // 被合并进父文字节点的字段（「订单号 XX」「实付金额 ¥XX」）：在动态面板内按默认整段文本找节点
+                    // （提取时相邻文本会去掉/加上空格，这里忽略空白比较）
+                    const pv0 = squeeze(f.parentValues.find(x => x));
+                    if (pv0) {
+                      let cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text) === pv0);
+                      if (cands.length !== 1) cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text).includes(pv0));
+                      if (cands.length === 1) { node = cands[0]; vals = f.parentValues; }
+                    }
+                  }
+                } else {
+                  // 每行重建 innerHTML 的详情字段（u4 商品明细：商品名/规格/单价×数量/小计）：按首行默认整段文本
+                  // 在动态面板内找文字节点（先精确、再包含）；节点默认内容就是首行值。
+                  // 要求每一行都有值：有些行没有该元素（如取消单隐藏步骤条）的字段不靠弱匹配猜节点。
+                  if (!Array.isArray(f.values) || f.values.some(x => String(x || '').trim() === '')) return false;
+                  const v0 = squeeze(f.values.find(x => x));
+                  if (v0) {
+                    let cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text) === v0);
+                    if (cands.length !== 1) cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text).includes(v0));
+                    if (cands.length === 1) node = cands[0];
                   }
                 }
-                if (!node) {
-                  if (process.env.ZEE_DEBUG) {
-                    const probeTxt = String((f.values || []).find(x => x) || '').slice(0, 12);
-                    const shots = allNodes.filter(n => String(n.text || '').includes(probeTxt)).slice(0, 4).map(n => [n.type, String(n.name || '').slice(0, 20), String(n.text || '').slice(0, 24), nodeRef.get(n), n.hidden]);
-                    console.error('[dbg] detail-miss', f.domId, 'probe=' + probeTxt, 'parent=' + String((f.parentValues || []).find(x => x) || '').slice(0, 30), JSON.stringify(shots));
-                  }
-                  dropped.push(String(f.domId) + ':no-node'); continue;
-                }
+                if (!node) return false;
+                const nref = nodeRef.get(node) || node.id;
+                if (usedRefs.has(nref)) return true; // 同一合并节点被多个叶子/父级同时命中（实付金额 span + b）→ 去重
                 // 所有行文本完全相同的字段是静态标题/说明（订单详情、收货人…），不生成逐行写文本动作
                 const distinct = new Set(vals.map(x => String(x)));
-                if (distinct.size <= 1) continue;
-                const nref = nodeRef.get(node) || node.id;
-                if (fields.some(x => x.nodeRef === nref)) continue; // 同一合并节点被多个叶子/父级同时命中（实付金额 span + b）→ 去重
+                if (distinct.size <= 1) return true;
+                usedRefs.add(nref);
                 fields.push({ domId: f.domId, nodeId: node.id, nodeRef: nref, nodeName: node.name, values: vals });
+                return true;
+              };
+              const pendingWeak = [];
+              for (const f of det.fields) { if (!tryResolve(f, false)) pendingWeak.push(f); }
+              for (const f of pendingWeak) {
+                if (!tryResolve(f, true)) {
+                  if (process.env.ZEE_DEBUG) console.error('[dbg] detail-miss', f.domId, JSON.stringify(String((f.values || []).find(x => x) || '').slice(0, 20)));
+                  dropped.push(String(f.domId) + ':no-node');
+                }
               }
               if (fields.length) {
                 const repName = /中继器/.test(String(model.name || '')) ? String(model.name) : `${model.name} 中继器`;
