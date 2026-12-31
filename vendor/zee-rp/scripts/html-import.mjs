@@ -501,6 +501,7 @@ async function probeDynamicOverlays() {
       if (el.closest('[class*="toast"],[class*="tooltip"]')) continue;
       // 单元格整行 tr[onclick] 不给行本身记交互：原生表格/中继器会把行物化成「表格行 N」模板，
       // 行级 show 绑定时找不到该元件（Expected exactly one widget 表格行 2, found 0，u5 列表页直接 500）。
+      // 行级详情由 rowTrig 采集、native-repeater-table 生成模板列形状 OnClick（jsRowClickDetail）。
       // 行内按钮（td button，如 u4 的「查看」）仍保留为候选。
       if (el.tagName === 'TR') continue;
       let label = String(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
@@ -1303,7 +1304,10 @@ async function probeTableData() {
           }
           return m;
         };
-        const rowTrig = (tr) => [...tr.querySelectorAll('button,a,[role="button"],[onclick]')].find(b => vis(b) && TEXT_RE.test(txtOf(b))) || null;
+        // 行内「查看/详情」按钮优先；没有时，若整行 tr 自身带 onclick（u5 列表行 openDetail），
+        // 把 tr 当触发器（点整行打开详情浮层）。
+        const rowTrig = (tr) => [...tr.querySelectorAll('button,a,[role="button"],[onclick]')].find(b => vis(b) && TEXT_RE.test(txtOf(b)))
+          || ((tr.hasAttribute('onclick') || /onclick/i.test(tr.getAttribute('onclick') || '')) && /open|show|detail|modal|dialog/i.test(tr.getAttribute('onclick') || '') ? tr : null);
         const anyTrigger = [...table.querySelectorAll('tbody tr, tr')].map(rowTrig).find(Boolean);
         if (anyTrigger) {
           const detailBySig = new Map();
@@ -8755,6 +8759,41 @@ function applyFixedPanels(state) {
 
 // 能力 5 语义命名：泛型名（图标/文字/区块/按钮/列表项…）继承最近具名祖先——「卡片-设置·图标」「区块-设置·文字」。
 // 放在所有按 name 查找的交互生成之后，只改可读名，不动几何/交互。
+// 面板内「关闭/取消」按钮兜底：面板被固定包装（pinPanel_*）后，探针原来绑的 hide 目标可能
+// 在重命名中丢失（u5 列表页详情），按钮没有 onClick → 打开后关不掉。这里给无 click 的
+// 关闭/取消按钮补 hide 本面板（不进入嵌套面板，避免关错层）。
+function applyPanelCloseButtons(state) {
+  if (!state || !state.rootNode) return 0;
+  let added = 0;
+  const visit = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(visit); return; }
+    if (n.type === 'dynamic-panel' && n.name && Array.isArray(n.states)) {
+      const inside = [];
+      const w2 = (x) => {
+        if (!x || typeof x !== 'object') return;
+        if (Array.isArray(x)) { x.forEach(w2); return; }
+        if (x !== n && x.type === 'dynamic-panel') return;
+        inside.push(x);
+        for (const c of (x.children || [])) w2(c);
+      };
+      for (const st of n.states) w2(st && st.root);
+      for (const b of inside) {
+        if (!b || b.type !== 'button' || (b.on && b.on.click)) continue;
+        const tx = String(b.text || b.name || '').trim();
+        if (!/^(关闭|取消|close|×|✕|✖)$/i.test(tx) && !/关闭/.test(String(b.name || ''))) continue;
+        b.on = b.on || {};
+        b.on.click = [{ type: 'hide', target: String(n.id || n.name), duration: 0 }];
+        added++;
+      }
+    }
+    for (const c of (n.children || [])) visit(c);
+    for (const st of (n.states || [])) visit(st && st.root);
+  };
+  visit(state.rootNode);
+  return added;
+}
+
 function applySemanticNames(state) {
   if (!state || !state.rootNode) return 0;
   const GENERIC = /^(区块|文字|图片|列表项|链接|按钮|图标|图形|装饰|圆点|缩略图|头像|标签)( \d+)?$/;
@@ -8977,6 +9016,9 @@ function annotateNativeTableModels(models, state, harvest = null) {
                 let node = null, vals = f.values || [];
                 if (!weak) {
                   node = textKind(state.nodesByDomId.get(String(f.domId))) ? state.nodesByDomId.get(String(f.domId)) : null;
+                  // u5 列表行详情：面板内节点（dDesc 等）不在 nodesByDomId（只登记了主树带 DOM id 的节点），
+                  // 但 rp1 里节点 id 仍是 DOM id（#dDesc）→ 直接按 id 精确找，避免 weak 文本匹配找错节点
+                  if (!node) node = allNodes.find(n => n && String(n.id) === String(f.domId) && textKind(n) && inPanel(n)) || null;
                   if (!node && Array.isArray(f.parentValues) && f.parentValues.some(x => x)) {
                     // 被合并进父文字节点的字段（「订单号 XX」「实付金额 ¥XX」）：在动态面板内按默认整段文本找节点
                     // （提取时相邻文本会去掉/加上空格，这里忽略空白比较）
@@ -8985,6 +9027,29 @@ function annotateNativeTableModels(models, state, harvest = null) {
                       let cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text) === pv0);
                       if (cands.length !== 1) cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text).includes(pv0));
                       if (cands.length === 1) { node = cands[0]; vals = f.parentValues; }
+                    }
+                    // u5 列表详情：合并节点（「状态\n已完成」）的默认文本是模板行最后一个值，
+                    // 与第一行 parentValues（「状态待办」）不相等；按标签前缀（节点文本首行）匹配，
+                    // 值重构成「标签\n逐行值」保持两行外观。
+                    if (!node && f.parentValues && f.parentValues.some(x => x)) {
+                      const pv1 = squeeze(f.parentValues.find(x => x));
+                      const lblOf = n => squeeze(String(n.text || '').split('\n')[0]);
+                      // 只认含换行的合并节点（「状态\n待办」），排除同名的单行表头文字（「状态」「优先级」）
+                      let cands = allNodes.filter(n => textKind(n) && inPanel(n) && String(n.text || '').includes('\n') && lblOf(n) && pv1.startsWith(lblOf(n)));
+                      if (cands.length !== 1) {
+                        // 单行节点（如「子任务 1/3」）：节点文本本身较长且是父文本开头
+                        cands = allNodes.filter(n => textKind(n) && inPanel(n) && squeeze(n.text).length >= 5 && pv1.startsWith(squeeze(n.text).slice(0, 6)) && pv1.length <= squeeze(n.text).length + 12);
+                      }
+                      if (cands.length === 1) {
+                        const lblRaw = String(cands[0].text || '').split('\n')[0];
+                        if (String(cands[0].text || '').includes('\n')) {
+                          node = cands[0];
+                          vals = f.values.map(v => lblRaw + '\n' + v);
+                        } else if (f.parentValues.every(x => x)) {
+                          node = cands[0];
+                          vals = f.parentValues;
+                        }
+                      }
                     }
                   }
                 } else {
@@ -9022,6 +9087,46 @@ function annotateNativeTableModels(models, state, harvest = null) {
                 const trigRe = /^(查看|详情|查看详情|编辑|处理)$/;
                 const trigCtl = (model.controls || []).find(c => c && c.row === templateRow && trigRe.test(String(c.text || '').trim()));
                 const trigNode = trigCtl ? (trigCtl.domId ? state.nodesByDomId.get(String(trigCtl.domId)) : null) : null;
+                // 整行可点（u5 列表 tr[onclick]=openDetail）：模板行没有「查看」按钮，
+                // 行节点「表格行 N」转中继器后会被删 → 不能在其 on.click 上挂 set-text-from-repeater-item。
+                // 这里只记录字段；由 native-repeater-table 在重建的模板列形状（单元格-<列名>）上生成
+                // OnClick（show 面板 + 逐字段 set-text-from-repeater-item）。
+                const rowBox = !trigNode ? allNodes.find(n => n && n.name === `表格行 ${templateRow + 1}`) : null;
+                const rowShow = rowBox && rowBox.on && (Array.isArray(rowBox.on.click) ? rowBox.on.click : [rowBox.on.click])
+                  .find(a => a && a.type === 'show' && /detail/i.test(String(a.target || '')));
+                if (!trigNode && rowBox && fields.length) {
+                  // 详情面板：取字段节点路径 'pinPanel_xxx/s1/dTitle' 的第一段（applyFixedPanels 之后已被改写）
+                  let panel = rowShow ? String(rowShow.target) : '';
+                  if (!panel) {
+                    for (const f of fields) { const ref = String(f.nodeRef || ''); const seg = ref.split('/'); if (seg.length >= 3) { panel = seg[0]; break; } }
+                  }
+                  if (panel) {
+                    // planInteractions 的动作按名字绑定：show 目标要面板的 name（id 找不到）
+                    const panelId0 = panel; // nodeRef 前缀用的是面板 id（panel 之后会被换成面板 name 给 show 用）
+                    const panelNode = allNodes.find(n => n && String(n.id) === panel);
+                    if (panelNode && panelNode.name) panel = String(panelNode.name);
+                    // 只保留带稳定 id 的字段（dCrumb/dTitle/dStatus/dPri/dOwner/dDue/dDesc/dSubCount…）；
+                    // innerHTML 重建的子任务区/操作记录区字段是临时 id（zi_tbd_*），逐行结构不同、不支持（记为限制）
+                    const sfields = fields.filter(f => f.domId && !/^zi_tbd_/.test(String(f.domId)));
+                    // 列表视图里整个浮层是隐藏子树 → 面板内节点都带 hidden；show 面板后还要把这些节点逐一点亮
+                    const showHidden = [];
+                    { const seenH = new Set();
+                      for (const n of allNodes) {
+                        const r = String(nodeRef.get(n) || '');
+                        if (!r.startsWith(panelId0 + '/')) continue;
+                        if (!n.hidden || !n.name) continue;
+                        const nm = String(n.name).trim();
+                        if (nm && !seenH.has(nm)) { seenH.add(nm); showHidden.push(nm); }
+                      }
+                    }
+                    model.jsRowClickDetail = {
+                      panel, showType: (rowShow && rowShow.showType) || 'lightbox',
+                      showHidden,
+                      fields: sfields.map((f, i) => ({ column: 'Detail' + (i + 1), values: f.values, nodeName: f.nodeName, nodeRef: f.nodeRef })),
+                    };
+                    if (process.env.ZEE_DEBUG) console.error('[dbg] rowClickDetail', model.name, 'panel=' + panel, 'fields=' + fields.length, JSON.stringify(sfields.map(f => [String(f.domId).slice(0, 24), String(f.nodeName).slice(0, 24)])));
+                  }
+                }
                 if (trigNode) {
                   trigNode.on = trigNode.on || {};
                   const list = (trigNode.on.click ||= []);
@@ -9763,6 +9868,11 @@ export async function importHtmlToRp1Spec(input, {
       const _fx = applyFixedPanels(state);
       if (process.env.ZEE_DEBUG && _fx) console.error('[dbg] fixed panels wrapped', _fx);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] fixed panels failed:', e && e.message); }
+    // 面板内关闭/取消按钮的 hide 兜底（pin 包装后缺失）
+    try {
+      const _pc = applyPanelCloseButtons(state);
+      if (process.env.ZEE_DEBUG && _pc) console.error('[dbg] panel close buttons added', _pc);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] panel close failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }

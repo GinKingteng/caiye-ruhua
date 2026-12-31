@@ -689,6 +689,9 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         for (let k = 0; k < detailColumnNames.length; k++) addColumn(detailColumnNames[k], detailShapeIds[k] ?? null);
         // 行上下文详情列（u4 订单详情逐行字段）：无绑定控件，供 set-text-from-repeater-item 读 [[Item.DetailN]]。
         for (const f of (model.jsDetailFields || [])) addColumn(String(f.column), null);
+        // 整行点击详情（u5 列表）：字段同样落成 Detail 列，点击行后按当前行填充面板。
+        const rowClickFields = (model.jsRowClickDetail && Array.isArray(model.jsRowClickDetail.fields)) ? model.jsRowClickDetail.fields : [];
+        for (const f of rowClickFields) addColumn(String(f.column), null);
         // 数值排序列的隐藏排序键：数据列是带千分位/百分号/分钟的显示文本（"48,210"、"2:14"），
         // 官方预览实测 Axure 数值排序对它们不生效；改为追加零填充的纯文本键列用文本排序，
         // 数值顺序（含时长 m:ss → 秒）正确（例：000000000048210.0000 < 000000000342810.0000）。
@@ -724,6 +727,10 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           if (Array.isArray(model.jsDetailFields)) {
             const hi = harvestIndex.get(rowIdx) ?? 0;
             for (const f of model.jsDetailFields) values.push(String((f.values || [])[hi] ?? ''));
+          }
+          if (rowClickFields.length) {
+            const hi = harvestIndex.get(rowIdx) ?? 0;
+            for (const f of rowClickFields) values.push(String((f.values || [])[hi] ?? ''));
           }
           for (const c of numericSortCols) values.push(numSortKey((matrix[rowIdx] || [])[c]));
           const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
@@ -869,6 +876,27 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             }
           }
         } catch (e) { warnings.push(`详情「立即发货」交互未生成：${e?.message || e}`); }
+        // 整行点击详情（u5 列表 tr[onclick]）：行节点转中继器后被删，模板行没有「查看」按钮 →
+        // 在重建的模板列形状（单元格-<列名>）上加 OnClick：show 详情面板 + set-text-from-repeater-item
+        // 把当前行各字段写进面板。每列都加，点行任意位置都可打开。
+        try {
+          const rowDet = model.jsRowClickDetail;
+          if (rowDet && Array.isArray(rowDet.fields) && rowDet.fields.length && rowDet.panel) {
+            const rowActs = [
+              { type: 'show', target: rowDet.panel, duration: 0, ...(rowDet.showType ? { showType: rowDet.showType } : {}) },
+              // 列表视图的浮层是隐藏子树：面板内节点带 hidden，show 面板后逐个点亮
+              ...(rowDet.showHidden || []).map(nm => ({ type: 'show', target: String(nm), duration: 0 })),
+              // 名字尾随空格（语义名截断产生如「把 12 月迭代的 」）在 .rp 里被 trim → 比较前也 trim
+              ...rowDet.fields.map(f => ({ type: 'set-text-from-repeater-item', target: String(f.nodeName || '').trim(), repeater: repName, column: f.column })),
+            ];
+            for (let c = 0; c < columnCount; c++) {
+              const trg = `单元格-${displayNames[c]}`;
+              planInteractions.push({ trigger: trg, events: [{ event: 'OnClick', cases: [{
+                description: '点击行：打开详情并填充当前行', isNewIfGroup: true, actions: rowActs,
+              }] }] });
+            }
+          }
+        } catch (e) { warnings.push(`整行点击详情未生成：${e?.message || e}`); }
         if (itemLoadCases.length) {
           planInteractions.push({ trigger: repName, events: [{ event: 'OnItemLoad', cases: itemLoadCases }] });
         }
