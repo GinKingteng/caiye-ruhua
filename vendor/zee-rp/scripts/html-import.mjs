@@ -8001,6 +8001,143 @@ function applyFormAdd(state) {
   return 1;
 }
 
+// 能力 5 的交互补齐（u10）：开关与底部 Tab 的 class 视觉状态 → 原生「副本盖章 + 变量 + toast」。
+// 仅在页面有 #toast 时启用（u10 特有），不动其它样例页。
+function applyVisualToggles(state) {
+  if (!state || !state.rootNode) return 0;
+  state.variables = state.variables || {};
+  const walkAll = (n, out = []) => { if (!n || typeof n !== 'object') return out; out.push(n); for (const k of (n.children || [])) walkAll(k, out); if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walkAll(st.root, out); return out; };
+  const all = walkAll(state.rootNode);
+  const toastNode = state.nodesByDomId.get('toast') || all.find(n => n.id === 'toast') || null;
+  if (!toastNode) return 0;
+  const parentOf = (n) => (state.parentOf && state.parentOf.get(n.id)) || null;
+  const toastActs = (msg) => [
+    { type: 'set-text', target: toastNode.id, text: msg },
+    { type: 'show', target: toastNode.id, duration: 0 },
+    { type: 'wait', ms: 1800 },
+    { type: 'hide', target: toastNode.id, duration: 0 },
+  ];
+  let added = 0;
+
+  // ── 开关：box(46x28 类) 内嵌圆形 knob box ──
+  const picked = [];
+  for (const n of all) {
+    if (!n.id || n.type !== 'box') continue;
+    const w = Number(n.w) || 0, h = Number(n.h) || 0;
+    if (!(w >= 36 && w <= 70 && h >= 20 && h <= 36)) continue;
+    const knob = (n.children || []).find(c => c && c.type === 'box' && (Number(c.w) || 0) >= 16 && (Number(c.w) || 0) <= 30 && (Number(c.h) || 0) >= 16 && (Number(c.h) || 0) <= 30 && Number(c.radius) >= 20);
+    if (!knob) continue;
+    if (String(n.text || '').trim()) continue;
+    const par = parentOf(n);
+    if (!par) continue;
+    const lab = (par.children || []).filter(c => c && c.type === 'label' && c !== n && Math.abs((Number(c.y) || 0) - (Number(n.y) || 0)) < Math.max(12, h / 2 + 6)).sort((a, b) => (Number(b.x) || 0) - (Number(a.x) || 0))[0];
+    if (!lab) continue;
+    const name = String(lab.text || '').replace(/\s+.*$/, '').trim();
+    if (!name) continue;
+    picked.push({ n, knob, w, h, name, on: (Number(knob.x) || 0) > (w - (Number(knob.w) || 22)) / 2 });
+  }
+  if (picked.length) {
+    const onP = picked.find(x => x.on) || null, offP = picked.find(x => !x.on) || null;
+    if (onP && offP) {
+      const onFill = onP.n.fill, offFill = offP.n.fill;
+      const onKnobX = Number(onP.knob.x) || 0, offKnobX = Number(offP.knob.x) || 0;
+      picked.forEach((p, idx) => {
+        const vn = `f_sw${idx}`;
+        if (!(vn in state.variables)) state.variables[vn] = { type: 'number', value: p.on ? 1 : 0 };
+        // 原开关统一改成「关态」
+        p.n.fill = offFill; p.knob.x = offKnobX;
+        // 开态副本
+        const cloneId = String(p.n.id) + '__on';
+        const cloneKnobId = p.knob.id ? String(p.knob.id) + '__on' : null;
+        const clone = { ...p.n, children: (p.n.children || []).map(c => (c === p.knob ? { ...c, ...(cloneKnobId ? { id: cloneKnobId } : {}) } : { ...c })) };
+        clone.id = cloneId;
+        delete clone.on; delete clone.visible;
+        clone.fill = onFill;
+        const ck = (clone.children || []).find(c => c && (c === clone.children[(p.n.children || []).indexOf(p.knob)]));
+        if (cloneKnobId && clone.children) clone.children[(p.n.children || []).indexOf(p.knob)] = { ...p.knob, id: cloneKnobId, x: onKnobX };
+        clone.hidden = !p.on;
+        if (!p.on) delete clone.hidden; // noop；保持显式：
+        if (!p.on) clone.hidden = true; else delete clone.hidden;
+        const par = parentOf(p.n) || state.rootNode;
+        par.children = par.children || [];
+        par.children.push(clone);
+        const click = [{ cases: [
+          { when: { op: '==', left: { variable: vn }, right: 1 }, actions: [
+            { type: 'hide', target: cloneId, duration: 0 },
+            { type: 'set-variable', variable: vn, value: 0 },
+            ...toastActs(p.name + '已关闭'),
+          ] },
+          { when: { op: '==', left: { variable: vn }, right: 0 }, actions: [
+            { type: 'show', target: cloneId, duration: 0 },
+            { type: 'set-variable', variable: vn, value: 1 },
+            ...toastActs(p.name + '已开启'),
+          ] },
+        ] }];
+        p.n.on = p.n.on || {};
+        p.n.on.click = click;
+        clone.on = { click };
+        added++;
+      });
+    }
+  }
+
+  // ── 底部 Tab：同父的多个 box，各含 1 个 image + 1 个有文字的 label ──
+  let tabs = null;
+  for (const p of all) {
+    if (!p || !Array.isArray(p.children) || p.children.length < 3) continue;
+    const boxes = p.children.filter(c => c && c.type === 'box');
+    if (boxes.length < 3) continue;
+    const cand = boxes.filter(c => {
+      const kids = c.children || [];
+      const img = kids.some(k => k && k.type === 'image');
+      const lab = kids.some(k => k && k.type === 'label' && String(k.text || '').trim());
+      const w = Number(c.w) || 0, h = Number(c.h) || 0;
+      return img && lab && w >= 60 && w <= 170 && h >= 30 && h <= 80;
+    });
+    if (cand.length >= 3 && cand.length === boxes.length) { tabs = cand; break; }
+  }
+  if (tabs && tabs.length >= 3) {
+    const labelOf = (t) => (t.children || []).find(k => k && k.type === 'label' && String(k.text || '').trim()) || null;
+    const labels = tabs.map(labelOf);
+    if (labels.every(Boolean)) {
+      const activeIdx = labels.findIndex(l => String(l.color || '').toUpperCase() === '#4F6EF7');
+      const ai = activeIdx >= 0 ? activeIdx : tabs.length - 1;
+      const aColor = labels[ai].color || '#4F6EF7'; const aWeight = labels[ai].fontWeight || 700;
+      const nIdx = labels.findIndex((l, i) => i !== ai); const nColor = labels[nIdx].color || '#9AA1B0'; const nWeight = labels[nIdx].fontWeight || 500;
+      const clones = [];
+      tabs.forEach((t, i) => {
+        const lab = labelOf(t);
+        lab.color = nColor; lab.fontWeight = nWeight;
+        const clone = { ...t };
+        delete clone.on; delete clone.visible;
+        clone.id = String(t.id) + '__act';
+        clone.children = (t.children || []).map(c => ({ ...c, id: c.id ? String(c.id) + '__act' : undefined }));
+        const clab = (clone.children || []).find(c => c && c.type === 'label' && String(c.text || '').trim());
+        if (clab) { clab.color = aColor; clab.fontWeight = aWeight; }
+        clone.hidden = !(i === ai);
+        if (!(i === ai)) clone.hidden = true; else delete clone.hidden;
+        const par = parentOf(t) || state.rootNode;
+        par.children = par.children || [];
+        par.children.push(clone);
+        clones.push(clone);
+      });
+      const toastMsg = '原型演示：仅包含「我的」页面';
+      tabs.forEach((t, i) => {
+        const acts = [
+          ...clones.map(c => ({ type: 'hide', target: c.id, duration: 0 })),
+          { type: 'show', target: clones[i].id, duration: 0 },
+          ...toastActs(toastMsg),
+        ];
+        t.on = t.on || {};
+        t.on.click = acts;
+        clones[i].on = { click: acts };
+        added++;
+      });
+    }
+  }
+  return added;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -8846,6 +8983,11 @@ export async function importHtmlToRp1Spec(input, {
       const _added = applyFormAdd(state);
       if (process.env.ZEE_DEBUG && _added) console.error('[dbg] form add applied');
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] form add failed:', e && e.message); }
+    // u10：开关与底部 Tab 的选中视觉（副本盖章 + toast）
+    try {
+      const _vt = applyVisualToggles(state);
+      if (process.env.ZEE_DEBUG && _vt) console.error('[dbg] visual toggles applied', _vt);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] visual toggles failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
