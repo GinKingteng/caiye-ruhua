@@ -7549,6 +7549,8 @@ function applyFlowReflow(rootNode) {
   };
   walk(rootNode, 0, 0, false);
   const mainSet = new Set(all);
+  const bgSplitOf = new Map();
+  const bgIds = new Set();
   const isAnc = (a, b) => { let p = parentOf.get(b), d = 0; while (p && d++ < 60) { if (p === a) return true; p = parentOf.get(p); } return false; };
   const isVis = id => ({ fn: 'isVisible', args: [String(id)] });
   const and = (a, b) => (a ? (b ? { op: '&&', left: a, right: b } : a) : b);
@@ -7605,15 +7607,126 @@ function applyFlowReflow(rootNode) {
     const dominated = (T, arr) => arr.some(A => A !== T && isAnc(A, T));
     const baseWhen = caseWhen;
     const guards = [];
+    // ── 换块让位（u6 表单 → 成功块）──────────────────────────────────────────────
+    // 同一 case 里「一块显示、另一块隐藏」（两块都是 >=100 高的块、同父、高度不同）时：
+    // 让位量不能逐块相加（+328−631），要按最外层祖先的真实高度差。祖先链自底向上算新高度
+    // （最内层共同父按块高差；再往上的祖先被其他兄弟内容撑住、并保留自身内边距），
+    // 最外层祖先之外的后续节点按它的高度差移动；祖先链发 set-size（正/反向各一套）。
+    let swapPlan = null;
+    {
+      const topsShow = showT.filter(T => !dominated(T, showT));
+      const topsHide = hideT.filter(T => !dominated(T, hideT));
+      const bigShow = topsShow.filter(T => (Number(T.h) || 0) >= 100);
+      const bigHide = topsHide.filter(T => (Number(T.h) || 0) >= 100);
+      if (bigShow.length === 1 && bigHide.length === 1) {
+        const S0 = bigShow[0], H0 = bigHide[0];
+        const P0 = parentOf.get(S0);
+        if (P0 && P0 === parentOf.get(H0) && P0 !== rootNode && (Number(S0.h) || 0) !== (Number(H0.h) || 0)) {
+          const contentBottom = (D2) => {
+            const kids = (D2.children || []).filter(c => c && typeof c === 'object' && (c.type || c.kind));
+            if (!kids.length) return Number(D2.h) || 0;
+            let m = 0;
+            for (const c of kids) m = Math.max(m, (Number(c.y) || 0) + contentBottom(c));
+            return m;
+          };
+          const chainSizes = (delta) => {
+            const out = [];
+            let pathChild = null, pathNewH = 0, A = P0, g = 0;
+            while (A && A !== rootNode && g++ < 40) {
+              const oh = Number(A.h) || 0;
+              let nh;
+              if (A === P0) nh = Math.round(oh + delta);
+              else {
+                let otherBottom = 0, maxChildBottom = 0;
+                for (const c of (A.children || [])) {
+                  if (!c || typeof c !== 'object' || !(c.type || c.kind)) continue;
+                  if (bgIds.has(c.id)) continue; // 拆出来的背景形状不算「兄弟内容」（它跟着所属 box 变）
+                  const cb = (Number(c.y) || 0) + (Number(c.h) || 0);
+                  maxChildBottom = Math.max(maxChildBottom, cb);
+                  if (c === pathChild) continue;
+                  otherBottom = Math.max(otherBottom, (Number(c.y) || 0) + contentBottom(c));
+                }
+                const pad = Math.max(0, oh - maxChildBottom);
+                const pathBottom = (Number(pathChild?.y) || 0) + pathNewH;
+                nh = Math.round(Math.max(otherBottom, pathBottom) + pad);
+              }
+              out.push({ A, oh, nh });
+              pathChild = A; pathNewH = nh; A = parentOf.get(A);
+            }
+            return out;
+          };
+          // 目标态（S0 可见、H0 隐藏）与前态（S0 隐藏、H0 可见）各自相对静态初始态的高度：
+          // 均含兄弟内容钳制。例 u6：提交方向 post 卡片 408/网格 615/区块 815，pre 为初始 711/711/911。
+          const dPost = (S0.hidden ? (Number(S0.h) || 0) : 0) - (!H0.hidden ? (Number(H0.h) || 0) : 0);
+          const dPre = (S0.hidden ? 0 : -(Number(S0.h) || 0)) + (H0.hidden ? (Number(H0.h) || 0) : 0);
+          const post = chainSizes(dPost), pre = chainSizes(dPre);
+          const boxOf = (ch) => ch.filter(e => e.A.id && mainSet.has(e.A) && e.A.type === 'box' && e.oh > 4 && e.nh > 4);
+          const pb = boxOf(post), rb = boxOf(pre);
+          const outerEntry = post.length ? post[post.length - 1] : null;
+          const outerA = outerEntry && outerEntry.A;
+          if (pb.length && rb.length && outerA && outerA.id) {
+            const or = rect.get(outerA);
+            const exclude2 = new Set(excludeSet);
+            (function addDesc(D2) { for (const c of (D2.children || [])) { if (!c || typeof c !== 'object') continue; if (c.type || c.kind) exclude2.add(c); addDesc(c); } })(outerA);
+            const below = or ? blockBelow([or.x, or.y, or.w, or.h], exclude2) : [];
+            const preOuter = pre.find(e => e.A === outerA), postOuter = post.find(e => e.A === outerA);
+            // Axure 的 Layer（Group）Set Size 会按百分比缩放子元件位置（u6 实测：标题/图标叠在一起）。
+            // 所以带外观又有子件的祖先 box 不能直接 set-size：把它的外观（fill/stroke/radius/shadow…）
+            // 搬到一个前插的同级背景叶子 box（无子件 → 编译成普通 vectorShape，set-size 只改它的尺寸），
+            // 容器本身去掉外观只留子件；set-size 改指这个背景形状。
+            const VIS_KEYS = ['fill', 'fill2', 'gradient', 'stroke', 'strokeWidth', 'radius', 'shadow', 'borderSides', 'borderDetail', 'strokeDashPattern', 'opacity', 'clip'];
+            const splitBg = (A) => {
+              if (bgSplitOf.has(A)) return bgSplitOf.get(A);
+              const kids = (A.children || []).filter(c => c && typeof c === 'object' && (c.type || c.kind));
+              if (!kids.length) return A.id; // 叶子 box：本身就会编译成普通形状
+              const par = parentOf.get(A);
+              if (!par || !Array.isArray(par.children)) return A.id;
+              const pr = rect.get(par), ar = rect.get(A);
+              if (!pr || !ar) return A.id;
+              let bgId = String(A.id) + '__bg'; let n = 2;
+              while (byId.has(bgId)) bgId = String(A.id) + '__bg' + (n++);
+              const bg = { id: bgId, type: 'box', name: (A.name ? A.name + '·背景' : '背景'), x: Math.round(ar.x - pr.x), y: Math.round(ar.y - pr.y), w: ar.w, h: ar.h };
+              for (const k of VIS_KEYS) if (A[k] !== undefined) { bg[k] = A[k]; delete A[k]; }
+              const idx = par.children.indexOf(A);
+              par.children.splice(idx, 0, bg);
+              byId.set(bgId, bg); rect.set(bg, { x: ar.x, y: ar.y, w: ar.w, h: ar.h }); parentOf.set(bg, par);
+              bgSplitOf.set(A, bgId); bgIds.add(bgId);
+              return bgId;
+            };
+            const mkActs = (sizes, dy) => {
+              const a2 = [];
+              for (const F2 of below) { if (F2.id) a2.push({ type: 'move', target: F2.id, mode: 'delta', x: 0, y: dy, duration: 0 }); }
+              // 祖先 set-size 无条件发（包括 nh===oh 的复位态）：否则反向只移动页脚、祖先框停在缩小态
+              for (const e of sizes) a2.push({ type: 'set-size', target: splitBg(e.A), height: e.nh, duration: 0 });
+              return a2;
+            };
+            swapPlan = {
+              S0, H0,
+              actsPost: mkActs(pb, (postOuter ? postOuter.nh : 0) - (preOuter ? preOuter.nh : 0)),
+              actsPre: mkActs(rb, (preOuter ? preOuter.nh : 0) - (postOuter ? postOuter.nh : 0)),
+            };
+          }
+        }
+      }
+    }
     for (const T of showT) {
       if (dominated(T, showT)) continue;
+      if (swapPlan && T === swapPlan.S0) continue;
       const mv = movesFor(T, 'show', excludeSet);
       if (mv) guards.push({ when: and(baseWhen, { fn: 'not', args: [isVis(T.id)] }), actions: mv });
     }
     for (const T of hideT) {
       if (dominated(T, hideT)) continue;
+      if (swapPlan && T === swapPlan.H0) continue;
       const mv = movesFor(T, 'hide', excludeSet);
       if (mv) guards.push({ when: and(baseWhen, isVis(T.id)), actions: mv });
+    }
+    if (swapPlan) {
+      const visH0 = isVis(swapPlan.H0.id), visS0 = isVis(swapPlan.S0.id);
+      // 方向一：S0 当前隐藏、H0 当前可见 → 执行后变成 S0 可见、H0 隐藏（post 尺寸 + 外层高度差）
+      guards.push({ when: and(baseWhen, and({ fn: 'not', args: [visS0] }, visH0)), actions: swapPlan.actsPost });
+      // 方向二：反向（再提交一份需求：显示表单、隐藏成功块）→ pre 尺寸（初始高）+ 反向位移
+      guards.push({ when: and(baseWhen, and(visS0, { fn: 'not', args: [visH0] })), actions: swapPlan.actsPre });
     }
     // toggle 条件组（u7 查看/收起详情）：按用例方向把一组 toggle 目标合成块，收起 −块高 / 展开 +块高
     {
@@ -7706,9 +7819,12 @@ function applyFlowReflow(rootNode) {
     }
     return out;
   };
+  const seenVisit = new WeakSet();
   const visit = (n) => {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) visit(x); return; }
+    if (seenVisit.has(n)) return;
+    seenVisit.add(n);
     if (n.on && typeof n.on === 'object') {
       for (const ev of Object.keys(n.on)) {
         // 只处理 click 级事件：hover 交互常与浮层折叠进面板的宿主共享/相邻，面板内副本引用
