@@ -635,7 +635,8 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             listNode.items.push({ tag: 3, value: root.id });
             hideShape(root);
             const condCol = columnNames[Number(rc.condColumnIndex)] || '';
-            if (condCol) rowControlInfos.push({ name: rc.name, text: rc.text, condColumn: condCol, condValue: String(rc.condValue || ''), nextValue: String(rc.nextValue || ''), targetCell: `单元格-${rc.targetCell}` });
+            const keyCol = Number(rc.keyColumnIndex) >= 0 ? (columnNames[Number(rc.keyColumnIndex)] || '') : '';
+            if (condCol) rowControlInfos.push({ name: rc.name, text: rc.text, condColumn: condCol, condValue: String(rc.condValue || ''), nextValue: String(rc.nextValue || ''), targetCell: `单元格-${rc.targetCell}`, keyColumn: keyCol });
             else warnings.push(`表格「${label}」的行内操作「${rc.text}」找不到条件列，未生成条件显隐`);
           } catch (error) {
             warnings.push(`表格「${label}」的行内操作「${rc.text}」转行模板失败：${error?.message || error}`);
@@ -759,14 +760,20 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
               description: `${rc.text}：条件不满足时隐藏`, isNewIfGroup: false, condition: 'else',
               actions: [{ type: 'hide', target: rc.name, duration: 0 }],
             });
+          const rcActions = [];
+          if (rc.keyColumn) {
+            // 写回中继器 DataSet：目标行 == 当前行（用唯一键列比较 TargetTargetItem 与 Item）
+            rcActions.push({
+              type: 'repeater-update-items', target: repName,
+              column: rc.keyColumn, itemColumn: rc.keyColumn, rule: `[[TargetTargetItem.${rc.keyColumn} == Item.${rc.keyColumn}]]`,
+              updates: [{ column: rc.condColumn, value: rc.nextValue }],
+            });
+          }
+          rcActions.push({ type: 'set-text', target: rc.targetCell, text: rc.nextValue }, { type: 'hide', target: rc.name, duration: 0 });
           planInteractions.push({
             trigger: rc.name,
             events: [{ event: 'OnClick', cases: [{
-              description: `${rc.text}：状态改为${rc.nextValue}`, isNewIfGroup: true,
-              actions: [
-                { type: 'set-text', target: rc.targetCell, text: rc.nextValue },
-                { type: 'hide', target: rc.name, duration: 0 },
-              ],
+              description: `${rc.text}：状态改为${rc.nextValue}`, isNewIfGroup: true, actions: rcActions,
             }] }],
           });
         }

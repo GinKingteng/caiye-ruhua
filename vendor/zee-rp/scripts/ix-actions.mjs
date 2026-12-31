@@ -1426,14 +1426,25 @@ export function addInteractions(file, target, interactions, { replaceEvent = fal
           ]))),
           actual: list(updateColumnIds.map(guidRef))
         });
-        if (!spec.predicate) obj(ruleLitId, 'Axure:Expr:StringLiteral', {
+        const updRuleLit = !spec.predicate ? obj(ruleLitId, 'Axure:Expr:StringLiteral', {
           value: str(ruleText), 'variable-identifiers': list([ref(identId)]),
           scope: dict([]), 'repeater-scope': ref(nullId), TargetRepeaterScope: ref(repData.id)
-        });
+        }) : null;
         if (!spec.predicate) obj(identId, 'Axure:Expr:TextVariableIdentifier', {
           Id: { tag: 0x11, value: ruleVid }, Name: str(`TargetTargetItem.${spec.column}`),
           Expr: ref(ruleLitId), TargetOverride: bool(true)
         });
+        if (!spec.predicate && spec.itemColumn && updRuleLit) {
+          // 规则里再引用「当前行」（触发动作所在的中继器行）：[[TargetTargetItem.<key> == Item.<key>]]
+          // 用于点击行内按钮时只更新被点的这一行（TargetOverride=false = 当前行标识符）。
+          const itemVid = repeaterColumnId(repeater, String(spec.itemColumn));
+          const itemIdentId = newGuid();
+          obj(itemIdentId, 'Axure:Expr:TextVariableIdentifier', {
+            Id: { tag: 0x11, value: itemVid }, Name: str(`Item.${spec.itemColumn}`),
+            Expr: ref(ruleLitId), TargetOverride: bool(false)
+          });
+          field(updRuleLit.body, 'variable-identifiers').items.push(ref(itemIdentId));
+        }
         // UI 的「列/值」迷你 DataSet（值字面量的 repeater-scope 指向它；每列更新占一行）
         obj(miniDsId, 'Axure:DocumentModel:DataSet', {
           'parent-data': ref(nullId), 'obj-to-repeats': dict([]),

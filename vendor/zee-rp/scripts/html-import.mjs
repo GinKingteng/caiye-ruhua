@@ -7644,11 +7644,24 @@ function annotateNativeTableModels(models, state, harvest = null) {
         if (!nextValue) continue;
         const node = ctl.domId ? state.nodesByDomId.get(String(ctl.domId)) : null;
         if (!node || !node.name) continue;
+        // 唯一键列（用于 data-update 精确定位被点击的那一行）：某列在所有数据行里值都不同且非空；
+        // 优先表头像订单号/编号/ID 的列。
+        let keyColumnIndex = -1;
+        try {
+          const keyCands = [];
+          for (let c = 0; c < columnCount; c++) {
+            const vals = dataRows.map(r => String(model.cells[r]?.[c] ? cellText(model.cells[r][c]) : '').trim());
+            if (vals.every(v => v) && new Set(vals).size === vals.length && dataRows.length > 1) {
+              keyCands.push({ c, keyLike: /订单|单号|编号|号|id|no\.?|key/i.test(String(rawNames[c] || '')) });
+            }
+          }
+          keyColumnIndex = (keyCands.find(x => x.keyLike) || keyCands[0] || { c: -1 }).c;
+        } catch (e) {}
         model.jsRowControls = model.jsRowControls || [];
         model.jsRowControls.push({
           name: node.name, text, row: ctl.row, col: ctl.col, kind: ctl.kind, x: ctl.x, y: ctl.y, w: ctl.w, h: ctl.h,
           condColumnIndex: pick.c, condColumn: rawNames[pick.c] || displayNames[pick.c], condValue: pick.V, nextValue,
-          targetCell: displayNames[pick.c] || rawNames[pick.c],
+          targetCell: displayNames[pick.c] || rawNames[pick.c], keyColumnIndex,
         });
         handledVariantSigs.add(csig);
         if (process.env.ZEE_DEBUG) console.error('[dbg] row-control wired', model.name, text, 'cond', pick.c, pick.V, '->', nextValue, 'name', node.name);
