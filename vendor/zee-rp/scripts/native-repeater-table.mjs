@@ -614,6 +614,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         // 变体行操作按钮（u4「发货」只在待发货的行出现）：模板行没有时从有它的行克隆进模板并默认隐藏，
         // 由 OnItemLoad 按条件列显隐（Item.<状态列> == 待发货 → show，否则 hide）；点击改状态列并隐藏自己。
         const rowControlInfos = [];
+        const planVariables = {};
         for (const rc of model.jsRowControls || []) {
           if (!rc.name) continue;
           try {
@@ -636,7 +637,11 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             hideShape(root);
             const condCol = columnNames[Number(rc.condColumnIndex)] || '';
             const keyCol = Number(rc.keyColumnIndex) >= 0 ? (columnNames[Number(rc.keyColumnIndex)] || '') : '';
-            if (condCol) rowControlInfos.push({ name: rc.name, text: rc.text, condColumn: condCol, condValue: String(rc.condValue || ''), nextValue: String(rc.nextValue || ''), targetCell: `单元格-${rc.targetCell}`, keyColumn: keyCol });
+            if (condCol) {
+              const varName = rowControlInfos.length ? `caiye_rowkey_${rowControlInfos.length + 1}` : 'caiye_rowkey_1';
+              if (keyCol) planVariables[varName] = { type: 'text', value: '' };
+              rowControlInfos.push({ name: rc.name, text: rc.text, condColumn: condCol, condValue: String(rc.condValue || ''), nextValue: String(rc.nextValue || ''), targetCell: `单元格-${rc.targetCell}`, keyColumn: keyCol, varName });
+            }
             else warnings.push(`表格「${label}」的行内操作「${rc.text}」找不到条件列，未生成条件显隐`);
           } catch (error) {
             warnings.push(`表格「${label}」的行内操作「${rc.text}」转行模板失败：${error?.message || error}`);
@@ -762,11 +767,21 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             });
           const rcActions = [];
           if (rc.keyColumn) {
-            // 写回中继器 DataSet：目标行 == 当前行（用唯一键列比较 TargetTargetItem 与 Item）
+            // 写回中继器 DataSet：Axure 的更新规则不能用 Item.X 直接比「当前行」（官方 STO 编译不过），
+            // 照 rp1 编译器对 caller 的处理：先把当前行键值 hoist 到全局变量，再用
+            // predicate「变量 == TargetItem.<唯一键>」匹配目标行，只更新被点的这一行。
+            rcActions.push({
+              type: 'set-variable', variable: rc.varName,
+              runtime: { kind: 'item', repeater: repName, field: rc.keyColumn, valueType: 'text' },
+            });
             rcActions.push({
               type: 'repeater-update-items', target: repName,
-              column: rc.keyColumn, itemColumn: rc.keyColumn, rule: `[[TargetTargetItem.${rc.keyColumn} == Item.${rc.keyColumn}]]`,
-              updates: [{ column: rc.condColumn, value: rc.nextValue }],
+              predicate: {
+                kind: 'binary', op: '==', valueType: 'boolean',
+                left: { kind: 'variable', name: rc.varName, valueType: 'text' },
+                right: { kind: 'item', repeater: repName, field: rc.keyColumn, valueType: 'text' },
+              },
+              updates: [{ column: rc.condColumn, runtime: { kind: 'literal', value: rc.nextValue, valueType: 'text' } }],
             });
           }
           rcActions.push({ type: 'set-text', target: rc.targetCell, text: rc.nextValue }, { type: 'hide', target: rc.name, duration: 0 });
@@ -881,6 +896,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           merges: visualMerges.length, ok: true,
           ...(warnings.length ? { warnings } : {}),
           ...(planInteractions.length ? { planInteractions } : {}),
+          ...(Object.keys(planVariables).length ? { planVariables } : {}),
         });
       } catch (error) {
         // 单张表失败不影响整页：保留原来的组，记录原因

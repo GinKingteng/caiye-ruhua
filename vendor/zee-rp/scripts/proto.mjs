@@ -578,6 +578,11 @@ export function buildInteractiveRp(
           for (const r of repeaterResult.reports) {
             if (!r.ok || !Array.isArray(r.planInteractions)) continue;
             for (const ix of r.planInteractions) deferredInteractions.push({ pageName: targetPageName, ix });
+            // 中继器行操作 hoist 当前行键值所需的全局变量（在下方创建全局变量之前合并进 plan）
+            if (r.planVariables && typeof r.planVariables === 'object') {
+              plan.variables = plan.variables || {};
+              for (const [vn, vv] of Object.entries(r.planVariables)) if (!(vn in plan.variables)) plan.variables[vn] = vv;
+            }
           }
           nativeRepeaterReports.push(...repeaterResult.reports.map(r => {
             const report = { ...r, page: targetPageName };

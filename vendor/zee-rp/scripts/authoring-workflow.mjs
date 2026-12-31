@@ -117,7 +117,8 @@ export const packageVersion = JSON.parse(readFileSync(join(ROOT, 'package.json')
 function implementation() {
   const sourceDirs = ['scripts', 'bin', 'studio', 'examples/authoring'];
   const files = ['package.json', 'references/rp-language.schema.json', ...sourceDirs.flatMap(listImplementationFiles),
-    ...nativeAuthoringProfiles.filter(item => item.state === 'official-reference-passed').map(item => item.file),
+    // 参考样本文件可能不在裁剪后的发行副本里：只哈希存在的文件（缺失的不影响导出流程）
+    ...nativeAuthoringProfiles.filter(item => item.state === 'official-reference-passed' && existsSync(join(ROOT, item.file))).map(item => item.file),
     ...['scripts/surface-capabilities.json', 'references/versioned-capabilities.md', ASSEMBLY_BRIDGE, ASSEMBLY_WORKER,
       'examples/rp-language/native-gestures.rp1', 'examples/rp-language/carousel-slider-captcha.rp1'].filter(path => existsSync(join(ROOT, path)))];
   const packsRoot = join(ROOT, 'examples/studio/reference-packs');
