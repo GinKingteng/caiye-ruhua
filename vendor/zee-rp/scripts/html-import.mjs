@@ -4025,7 +4025,7 @@ async function extractInBrowserDom() {
               ...(info.axisLabels || []).map(lb => ({
                 kind: 'label', text: lb.text,
                 absX: Math.round(lb.x + sx), absY: Math.round(lb.y + sy),
-                w: Math.max(18, Math.round(String(lb.text).length * lb.size * 0.7)),
+                w: Math.max(8, Math.round(Number(lb.tw) > 0 ? Number(lb.tw) : String(lb.text).length * lb.size * 0.7)),
                 h: Math.round(lb.size * 1.5),
                 color: '#8FA3BD', fontSize: lb.size, textAlign: lb.align,
               })),
@@ -4063,7 +4063,7 @@ async function extractInBrowserDom() {
                 ...(info.axisLabels || []).map(lb => ({
                   kind: 'label', text: lb.text,
                   absX: Math.round(lb.x + sx), absY: Math.round(lb.y + sy),
-                  w: Math.max(18, Math.round(String(lb.text).length * lb.size * 0.7)),
+                  w: Math.max(8, Math.round(Number(lb.tw) > 0 ? Number(lb.tw) : String(lb.text).length * lb.size * 0.7)),
                   h: Math.round(lb.size * 1.5),
                   color: lb.color || '#8FA3BD', fontSize: lb.size, textAlign: lb.align,
                   ...(lb.weight ? { fontWeight: lb.weight } : {}),
@@ -5657,12 +5657,13 @@ async function extractInBrowserDom() {
               if (op.op !== 'fillText' || !op.text) continue;
               const mm = /(\d+(?:\.\d+)?)px/.exec(op.font || '');
               const fsz = mm ? Number(mm[1]) : 12;
-              const tw = Math.max(8, Array.from(op.text).reduce((a, ch) => a + (ch.charCodeAt(0) > 127 ? fsz : fsz * 0.6), 0));
+              // 真实字体度量：hook 在画的时候用 ctx.measureText 量过（op.tw）；无录制时退回按字号估算
+              const tw = (Number(op.tw) > 0 ? Number(op.tw) : Math.max(8, Array.from(op.text).reduce((a, ch) => a + (ch.charCodeAt(0) > 127 ? fsz : fsz * 0.6), 0)));
               let lx = rc.left + op.x * kx;
               const bl = String(op.baseline || 'alphabetic');
               let ly = rc.top + op.y * ky - (bl === 'top' || bl === 'hanging' ? 0 : bl === 'middle' ? fsz / 2 : bl === 'bottom' || bl === 'ideographic' ? fsz : fsz * 0.8);
               if (op.align === 'center') lx -= tw / 2; else if (op.align === 'right') lx -= tw;
-              res.axisLabels.push({ text: op.text, x: lx, y: ly, align: op.align, size: fsz, color: op.fill, weight: /bold/i.test(op.font || '') ? 700 : 400, font: op.font });
+              res.axisLabels.push({ text: op.text, x: lx, y: ly, align: op.align, size: fsz, color: op.fill, weight: /bold/i.test(op.font || '') ? 700 : 400, font: op.font, tw });
             }
           }
         } catch (e) {}
@@ -9577,7 +9578,7 @@ export async function importHtmlToRp1Spec(input, {
         const wrap = (name, fn) => { const o = P[name]; if (typeof o !== 'function') return; P[name] = function () { try { fn(this, arguments); } catch (e) {} return o.apply(this, arguments); }; };
         wrap('clearRect', (ctx) => { const r = list.find(x => x.canvas === ctx.canvas); if (r) r.ops.length = 0; });
         wrap('fillRect', (ctx, a) => { getRec(ctx.canvas).ops.push({ op: 'fillRect', x: +a[0], y: +a[1], w: +a[2], h: +a[3], fill: String(ctx.fillStyle) }); });
-        wrap('fillText', (ctx, a) => { getRec(ctx.canvas).ops.push({ op: 'fillText', text: String(a[0]), x: +a[1], y: +a[2], fill: String(ctx.fillStyle), font: String(ctx.font), align: String(ctx.textAlign || 'start'), baseline: String(ctx.textBaseline || 'alphabetic') }); });
+        wrap('fillText', (ctx, a) => { let tw = 0; try { tw = ctx.measureText(String(a[0])).width; } catch (e) {} getRec(ctx.canvas).ops.push({ op: 'fillText', text: String(a[0]), x: +a[1], y: +a[2], fill: String(ctx.fillStyle), font: String(ctx.font), align: String(ctx.textAlign || 'start'), baseline: String(ctx.textBaseline || 'alphabetic'), tw }); });
       })();`;
       await page.send('Page.addScriptToEvaluateOnNewDocument', { source: hookSrc });
     } catch (e) {}
