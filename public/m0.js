@@ -2267,7 +2267,9 @@ function renderArtBar() {
   const v = curView(); if (!v) { bar.hidden = true; bar.innerHTML = ''; return; }
   const arts = nativeArts(), rts = runtimeArts();
   // 只有一个原生产物且没有运行时产物时不需要产物切换条：直接省掉整行空间
-  const need = arts.length > 1 || rts.length > 0;
+  // 只有一个原生产物时通常省掉产物切换条；但交互版（options.ix / snapshot.ix）必须在产物上显示
+  //「交互版」标签（交互版合并在同一份产物里，不单独列产物），所以也显示这一条。
+  const need = arts.length > 1 || rts.length > 0 || arts.some((a) => (a.options && a.options.ix === true) || (a.snapshot && a.snapshot.ix === true));
   bar.hidden = !need;
   if (!need) { bar.innerHTML = ''; return; }
   let h = '<span class="m0-arttag">产物</span>';

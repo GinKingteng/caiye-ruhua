@@ -137,7 +137,10 @@ export function revealPath(p) {
       // 用 PowerShell Start-Process 调 explorer，/select, 与路径拼成一个带引号的参数（路径有空格也不拆开）。
       execFileSync('powershell', [
         '-NoProfile', '-NonInteractive', '-Command',
-        'Start-Process explorer.exe -ArgumentList (\'/select,"\' + $env:CAIYE_REVEAL_PATH + \'"\')',
+        // 用 [char]34 拼出双引号（命令串里不再有内嵌的 "）：Node 在 Windows 上给 -Command 参数
+        // 加引号/转义时不会和 PowerShell 的引号解析打架（execFileSync 传参经 CreateProcess 命令行，
+        // 内嵌 \" 的解析在 Windows PowerShell 5.1 上并不可靠）。
+        'Start-Process explorer.exe -ArgumentList (\'/select,\' + [char]34 + $env:CAIYE_REVEAL_PATH + [char]34)',
       ], {
         env: { ...process.env, CAIYE_REVEAL_PATH: toLocalPath(p) },
         stdio: 'ignore', windowsHide: true, timeout: 10000,
