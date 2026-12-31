@@ -7980,8 +7980,8 @@ function applyFormAdd(state) {
     for (const nd of walkNodes(c)) nd.hidden = true;
     return c;
   };
-  const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2);
-  colNode.children.push(tpl1, tpl2);
+  const tpl1 = mkTemplate(1), tpl2 = mkTemplate(2), tpl3 = mkTemplate(3);
+  colNode.children.push(tpl1, tpl2, tpl3);
   const widgetRef = id => ({ widget: { ref: id } });
   const showAll = (tpl) => walkNodes(tpl).filter(n => n.id).map(n => ({ type: 'show', target: n.id, duration: 0 }));
   const absOf = (n) => { let x = Number(n.x) || 0, y = Number(n.y) || 0, p = state.parentOf?.get(n.id), g = 0; while (p && p !== state.rootNode && g++ < 60) { x += Number(p.x) || 0; y += Number(p.y) || 0; p = state.parentOf?.get(p.id); } return { x, y }; };
@@ -8025,6 +8025,7 @@ function applyFormAdd(state) {
   successCase.actions.push({ cases: [
     { when: { op: '==', left: { variable: 'f_addt' }, right: 0 }, actions: mkActs(tpl1, pickFields(tpl1)) },
     { when: { op: '==', left: { variable: 'f_addt' }, right: 1 }, actions: mkActs(tpl2, pickFields(tpl2)) },
+    { when: { op: '==', left: { variable: 'f_addt' }, right: 2 }, actions: mkActs(tpl3, pickFields(tpl3)) },
   ] });
   const countNode = byId(String(colNode.id).replace(/^col-/, 'count-'));
   if (countNode && isTextKind(countNode)) {
