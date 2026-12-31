@@ -49,7 +49,7 @@ export const IX_CASES = [
   { file: 'table-with-links.html', expect: { pages: 1, minActions: 8, minInteractiveWidgets: 1, minEvents: ['OnClick', 'OnBeforeItemLoad'] }, note: 'M2：含行内链接/按钮/输入/下拉的表格 → 原生中继器 + 行模板控件（open-link 带 [[Item.ColumnN]]）' },
   { file: 'repeater-row-action.html', expect: { pages: 1, minActions: 20, minInteractiveWidgets: 8, minEvents: ['OnClick', 'OnBeforeItemLoad', 'OnItemLoad'] }, note: 'M2：行按钮/展开行 OnItemLoad when/排序/筛选/分页 → repeater-sort/filter/set-repeater-page + 逐条 warning' },
   // M4b（表单交互与弹窗行为）：结构下限 + 关键事件。条件细节（when 谓词/动作目标/复位）由 tests/form-ix.test.mjs 断言。
-  { file: 'form-validation.html', expect: { pages: 1, minActions: 50, minInteractiveWidgets: 1, minEvents: ['OnClick'] }, note: '表单校验：提交按钮 click 多 Case（when 空值/长度/格式）→ show/hide 错误/成功提示 + focus + 成功分支' },
+  { file: 'form-validation.html', expect: { pages: 1, minActions: 30, minInteractiveWidgets: 1, minEvents: ['OnClick'] }, note: '表单校验：提交按钮 click 多组 Case（每字段一组独立 if/else-if、同字段规则互斥）+ 入口复位组 + 合法条件组（所有违规取反）；阈值 50→30：旧值按“每条非法 case 都 hide 其它错误”的单链结构校准，并行结构改为入口复位组一次 hide，动作 38（能力有增无减，见第五轮记录）' },
   { file: 'modal-overlay.html', expect: { pages: 1, minActions: 5, minInteractiveWidgets: 2, minDynamicPanels: 1, minPanelStates: 1, minEvents: ['OnClick', 'OnKeyUp'] }, note: '弹窗：多入口同一面板 lightbox、遮罩 click hide、页面 OnKeyUp 关闭、关闭复位' },
 ];
 
