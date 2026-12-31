@@ -7770,6 +7770,15 @@ function applyFilterPlans(plans, state) {
   const countNode = state.nodesByDomId.get('resultCount') || null;
   const emptyNode = state.nodesByDomId.get('emptyState') || null;
   const isTextTarget = (n) => n && ['label', 'paragraph', 'button', 'badge', 'input', 'textarea'].includes(n.type);
+  // 关键词搜索（u7）：#keyword 输入框文本参与每张卡的匹配（空关键词不限制）
+  const allNodes = (() => { const out = []; const w = (n) => { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } out.push(n); for (const k of (n.children || [])) w(k); if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) w(st.root); }; w(state.rootNode); return out; })();
+  const kwNode = state.nodesByDomId.get('keyword') || allNodes.find(n => n.id === 'keyword') || null;
+  const kwRef = kwNode ? kwNode.id : null;
+  const cardHay = (i) => {
+    const ts = subtreeOf(cards[i].n).filter(nd => nd && ['label', 'paragraph', 'button', 'badge'].includes(nd.type) && String(nd.text || '').trim()).map(nd => String(nd.text));
+    if (!ts.length) return '';
+    return ts.length === 1 ? ts[0] : { fn: 'concat', args: ts };
+  };
   const matchCond = (i) => {
     let cond = null;
     groups.forEach((g, gi) => {
@@ -7779,6 +7788,15 @@ function applyFilterPlans(plans, state) {
       const c = v !== null ? { op: '||', left: allCond, right: { op: '==', left: { variable: vn }, right: v } } : allCond;
       cond = cond ? { op: '&&', left: cond, right: c } : c;
     });
+    if (kwRef) {
+      const kw = { widget: { ref: kwRef } };
+      // Axure 导出的 input 把 placeholder 文本放在 value 里当水印：值等于 placeholder 文本时视同空关键词
+      const ph = String((kwNode && kwNode.placeholder) || '');
+      let emptyCond = { op: '==', left: kw, right: '' };
+      if (ph) emptyCond = { op: '||', left: emptyCond, right: { op: '==', left: kw, right: ph } };
+      const kwc = { op: '||', left: emptyCond, right: { fn: 'contains', args: [{ fn: 'lower', args: [cardHay(i)] }, { fn: 'lower', args: [kw] }] } };
+      cond = cond ? { op: '&&', left: cond, right: kwc } : kwc;
+    }
     return cond || { op: '==', left: { variable: varNames[0] }, right: 'all' };
   };
   const showList = (i) => {
@@ -7827,6 +7845,7 @@ function applyFilterPlans(plans, state) {
   const STYLE_KEYS = ['fill', 'stroke', 'strokeWidth', 'borderSides', 'borderTop', 'borderBottom', 'color', 'fontSize', 'fontWeight', 'fontFamily', 'radius', 'letterSpacing', 'lineHeight', 'align', 'valign', 'textPaddingX', 'textPaddingLeft', 'textPaddingRight', 'textPaddingTop', 'textPaddingBottom', 'gradient', 'shadow', 'opacity', 'rotation', 'width', 'height'];
   const grabStyle = (nd) => { const o = {}; for (const k of STYLE_KEYS) if (nd[k] !== undefined) o[k] = nd[k]; return o; };
   let added = 0;
+  const selByGroup = [];
   groups.forEach((g, gi) => {
     const nodesOfGroup = g.chips.map(ch => state.nodesByDomId.get(String(ch.id)) || null);
     const activeIdx = g.chips.findIndex(ch => ch.active);
@@ -7877,6 +7896,7 @@ function applyFilterPlans(plans, state) {
       node.on.click = clickActs;
       added++;
     }
+    selByGroup[gi] = selMap;
     // 副本共用对应 chip 的 click 数组（此时数组已完整；对象引用共享）
     if (selMap.some(Boolean)) {
       const parent = state.parentOf?.get(nodesOfGroup.find(Boolean).id) || state.rootNode;
@@ -7887,6 +7907,33 @@ function applyFilterPlans(plans, state) {
       }
     }
   });
+  // 搜索按钮 / 热门搜索标签 / 清除筛选条件（u7 原页行为：填入关键词或清空后重新筛选）
+  const searchBtn = allNodes.find(n => n.type === 'button' && /搜索职位/.test(String(n.text || '')));
+  if (searchBtn) { searchBtn.on = searchBtn.on || {}; searchBtn.on.click = applyActs(); added++; }
+  const hotBox = allNodes.find(n => n.type === 'box' && /热门搜索/.test(String(n.name || '')));
+  if (hotBox && kwRef) {
+    for (const nd of subtreeOf(hotBox)) {
+      if (nd.type !== 'button') continue;
+      const t = String(nd.text || '').trim();
+      if (!t || t.length > 12) continue;
+      nd.on = nd.on || {};
+      nd.on.click = [{ type: 'set-text', target: kwRef, text: t }, ...applyActs()];
+      added++;
+    }
+  }
+  const clearBtn = state.nodesByDomId.get('clearFilters') || allNodes.find(n => n.id === 'clearFilters');
+  if (clearBtn) {
+    const acts = [];
+    if (kwRef) acts.push({ type: 'set-text', target: kwRef, text: '' });
+    groups.forEach((g, gi) => acts.push({ type: 'set-variable', variable: varNames[gi], value: 'all' }));
+    for (let gi = 0; gi < groups.length; gi++) {
+      const sm = selByGroup[gi] || [];
+      for (let ci = 0; ci < sm.length; ci++) if (sm[ci]) acts.push({ type: ci === 0 ? 'show' : 'hide', target: sm[ci], duration: 0 });
+    }
+    clearBtn.on = clearBtn.on || {};
+    clearBtn.on.click = [...acts, ...applyActs()];
+    added++;
+  }
   return added;
 }
 function byIdLookup(state, id) {
