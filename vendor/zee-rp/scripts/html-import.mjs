@@ -8205,8 +8205,9 @@ function applyFormAdd(state) {
   // 关闭「新建」弹层并清空标题/描述（原页 createTask 成功后会 closeModals + reset）
   const createPanel = all.find(n => n.type === 'dynamic-panel' && /createMask/i.test(String(n.id)));
   if (createPanel) successCase.actions.push({ type: 'hide', target: createPanel.id, duration: 0 });
-  // 注意：原生 set-text 不支持 TextArea（u5 的 fDesc），只清空标题输入框
+  // 清空标题与描述（fDesc 是 TextArea；ix-actions 放开 TextArea → SetWidgetFormText，Axure 运行时按 _input 后缀赋值）
   successCase.actions.push({ type: 'set-text', target: 'fTitle', text: '' });
+  successCase.actions.push({ type: 'set-text', target: 'fDesc', text: '' });
   return 1;
 }
 
