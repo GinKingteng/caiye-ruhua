@@ -317,7 +317,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         // 无表头表格（headerRows 全 false）不再把首行当列名：首行像其他数据行一样进 DataSet，
         // 列名退回「列 1..n」，也不提升表头 Layer。旧模型没带 headerRows 时仍按首行表头兼容。
         const headerCount = headerFlags.filter(Boolean).length;
-        const matrix = model.cells.map(row => row.map(cellText));
+        let matrix = model.cells.map(row => row.map(cellText));
         for (const merge of visualMerges) {
           for (let r = merge.row; r < merge.row + merge.rowSpan; r++) {
             for (let c = merge.column; c < merge.column + merge.columnSpan; c++) {
@@ -326,7 +326,13 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           }
         }
         const headerRows = matrix.slice(0, headerCount);
-        const rowHidden = Array.isArray(model.rowHidden) ? model.rowHidden : matrix.map(() => false);
+        // 能力 2：表格数据探针采到的完整数据行（JS 分页时 DOM 初始只有第 1 页的几行）替换 DataSet 数据行；
+        // 行模板仍用模型里的首行外观，表头不动。行数列数与模型列数一致才用。
+        if (Array.isArray(model.harvestRows) && model.harvestRows.length) {
+          const cols = model.columnWidths.length;
+          matrix = [...headerRows, ...model.harvestRows.map(r => Array.from({ length: cols }, (_, c) => String(r[c] ?? '')))];
+        }
+        const rowHidden = Array.isArray(model.rowHidden) ? model.rowHidden.slice(0, matrix.length) : matrix.map(() => false);
         // 隐藏行（display:none）是「行展开」的明细行：不计为 DataSet 数据行，挂到前一个可见数据行上。
         const mainRowIndices = [];
         const detailRowsOf = new Map();
@@ -716,7 +722,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             events: [{ event: 'OnClick', cases: [{
               description: `按表头「${s.columnHeader}」排序`,
               isNewIfGroup: true,
-              actions: [{ type: 'repeater-sort', target: repName, column: columnNames[s.col], ascending: s.direction !== 'desc', toggle: true, removeAll: true, label: s.sortColumn || s.columnHeader }],
+              actions: [{ type: 'repeater-sort', target: repName, column: columnNames[s.col], ascending: s.direction !== 'desc', toggle: true, removeAll: true, label: s.sortColumn || s.columnHeader, ...(s.jsSort ? { sortType: s.numeric ? 1 : 2 } : {}) }],
             }] }],
           });
         }
@@ -737,6 +743,30 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
               isNewIfGroup: true,
               actions: [{ type: 'repeater-filter', target: repName, column: columnNames[colIdx], filter: f.value, condition: true, removeOthers: true, label: f.label || f.value }],
             }] }] });
+          }
+        }
+        // 3b) 下拉筛选（u8 来源渠道筛选）：combobox 的 OnSelectionChange 按选中项文本条件过滤；
+        //     选中「全部…」选项时 remove-filter(removeAll) 清除筛选。
+        if (model.jsFilter && model.jsFilter.name) {
+          const fj = model.jsFilter;
+          const cidx = Number(fj.colIndex);
+          if (!(cidx >= 0 && cidx < columnCount)) {
+            warnings.push(`表格「${label}」的筛选下拉指向的列不存在，未生成筛选交互`);
+          } else {
+            const cases = [];
+            for (const o of fj.options || []) {
+              const tx = String(o.text || '');
+              if (!tx) continue;
+              cases.push({
+                description: o.clear ? '筛选：全部' : `按「${fj.column}」筛选：${tx}`,
+                isNewIfGroup: true, condition: 'if',
+                when: { op: '==', left: { widget: fj.name, fn: 'GetWidgetText' }, right: { value: tx } },
+                actions: [o.clear
+                  ? { type: 'remove-filter', target: repName, removeAll: true }
+                  : { type: 'repeater-filter', target: repName, column: columnNames[cidx], filter: tx, condition: true, removeOthers: true, label: tx }],
+              });
+            }
+            if (cases.length) planInteractions.push({ trigger: fj.name, events: [{ event: 'OnSelectionChange', cases }] });
           }
         }
         // 4) 分页器：页码 → set-repeater-page(value)；上一页/下一页 → previous/next。

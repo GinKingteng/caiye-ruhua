@@ -994,6 +994,193 @@ async function probeDynamicOverlays() {
   return out;
 }
 
+// 表格数据探针（能力 2 · 中继器数据引擎第一步）：JS 驱动的排序/筛选/分页在当前采集里认不出来
+// （控件没有 data-sort / data-filter-column / data-page 标记，tbody 初始只有第 1 页行）。
+// 这里在真实页面上按控件语义操作一遍，只读数据、不改语义：
+//   · 翻页：点分页按钮把各页数据行采全（去重、按出现顺序），最后恢复初始页；
+//   · 排序：点表头，行序变了就说明是排序头 → 记下列、首次点击后的方向、数值/文本；
+//     再点初始已排序表头直到行序恢复；
+//   · 筛选：select 每个选项都切一遍，哪一列包含该选项文字就是筛选列；最后恢复原选项。
+// 返回 { tables:[{ index, colCount, rows, headerTexts, pageSize, pagers, sorts, filters }] }。
+// 页面状态全部还原；还原不了时调用方按 notes 判断（本函数不抛）。
+async function probeTableData() {
+  const out = { tables: [], notes: [] };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const raf = () => new Promise(r => requestAnimationFrame(() => r()));
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const txtOf = el => norm(el && (el.innerText || el.textContent));
+  const vis = el => {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0.5 && r.height > 0.5;
+    } catch (e) { return false; }
+  };
+  const settle = async (ms) => { await raf(); await sleep(ms); await raf(); };
+  const tables = [...document.querySelectorAll('table')].filter(vis);
+  for (let ti = 0; ti < Math.min(tables.length, 3); ti++) {
+    const table = tables[ti];
+    const rec = { index: ti, notes: [] };
+    try {
+      const scopeOf = () => {
+        const own = table.closest('[data-repeater]');
+        if (own) return own;
+        let p = table.parentElement;
+        for (let i = 0; i < 3 && p && p !== document.body; i++, p = p.parentElement) {
+          if (p.querySelectorAll('table').length === 1) return p;
+        }
+        return table.parentElement || document.body;
+      };
+      const scope = scopeOf();
+      const readRows = () => [...table.querySelectorAll('tr')]
+        .filter(tr => tr.closest('table') === table && !tr.closest('thead') && !tr.closest('tfoot') && vis(tr))
+        .map(tr => [...tr.children].map(td => txtOf(td)));
+      const sigOf = rows => rows.map(r => r.join('\u0001')).join('\u0002');
+      const initialRows = readRows();
+      rec.colCount = Math.max(0, ...initialRows.map(r => r.length));
+      rec.headerTexts = [...table.querySelectorAll('thead tr:last-child th, tr:first-child th')].map(txtOf);
+      rec.initialRows = initialRows;
+
+      // ── 1. 分页：找分页控件（pager 容器里的按钮，或表格外层里的 上一页/下一页/数字 按钮）──
+      const pagerRoots = new Set();
+      try {
+        for (const el of scope.querySelectorAll('[data-pagination],.pagination,.pager,nav,[class*="pag" i]')) {
+          if (!el.closest('table')) pagerRoots.add(el);
+        }
+      } catch (e) {}
+      if (!pagerRoots.size) pagerRoots.add(scope);
+      const findPagerCtrls = () => {
+        const seen = new Set(); const list = [];
+        const test = el => {
+          if (!el || seen.has(el) || el.closest('table') || !vis(el)) return;
+          seen.add(el);
+          if (!el.matches('button,a,[role="button"],[data-p],[data-page]')) return;
+          const t = txtOf(el);
+          const raw = String(el.getAttribute('data-p') ?? el.getAttribute('data-page') ?? '');
+          if (!t && !raw) return;
+          let kind = '';
+          const pageNumRaw = /^\d+$/.test(raw.trim()) ? raw.trim() : '';
+          if (/上一页|‹|«|prev/i.test(t) || /^(prev|previous)$/i.test(raw)) kind = 'previous';
+          else if (/下一页|›|»|next/i.test(t) || /^next$/i.test(raw)) kind = 'next';
+          else if (/^\d+$/.test(t) || pageNumRaw) kind = 'value';
+          if (!kind || t.length > 8) return;
+          let rect = null;
+          try { const rr = el.getBoundingClientRect(); rect = { x: Math.round(rr.left + (window.scrollX || 0)), y: Math.round(rr.top + (window.scrollY || 0)), w: Math.round(rr.width), h: Math.round(rr.height) }; } catch (e) {}
+          list.push({ el, text: t, raw, kind, page: kind === 'value' ? (/^\d+$/.test(t) ? t : pageNumRaw) : '', rect });
+        };
+        for (const r of pagerRoots) for (const el of r.querySelectorAll('button,a,[role="button"],[data-p],[data-page]')) test(el);
+        return list;
+      };
+      const initialCtrls = findPagerCtrls();
+      const pageNums = [...new Set(initialCtrls.filter(c => c.kind === 'value' && c.page).map(c => Number(c.page)))].filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+      rec.pagers = initialCtrls.map(c => ({ text: c.text, kind: c.kind, page: c.page, rect: c.rect || null }));
+      if (pageNums.length > 1) {
+        const active = initialCtrls.find(c => c.kind === 'value' && (c.el.classList.contains('on') || c.el.classList.contains('active') || c.el.classList.contains('current') || c.el.getAttribute('aria-current') === 'page'));
+        const firstPage = active ? Number(active.page) : pageNums[0];
+        const found = new Map();
+        for (const n of pageNums) {
+          const cur = findPagerCtrls().find(c => c.kind === 'value' && Number(c.page) === n);
+          if (!cur) continue;
+          try { cur.el.click(); } catch (e) { continue; }
+          await settle(100);
+          const rr = readRows();
+          for (const r of rr) if (r.length) found.set(r.join('\u0001'), r);
+        }
+        // 恢复初始页
+        const back = findPagerCtrls().find(c => c.kind === 'value' && Number(c.page) === firstPage);
+        if (back) { try { back.el.click(); } catch (e) {} await settle(100); }
+        rec.rows = [...found.values()];
+        rec.paged = rec.rows.length > new Set(initialRows.map(r => r.join('\u0001'))).size;
+        rec.pageSize = initialRows.length || null;
+        if (!rec.paged) rec.notes.push('pager-clicked-but-no-new-rows');
+      } else {
+        rec.rows = [...new Set(initialRows.map(r => r.join('\u0001')))].map(k => initialRows.find(r => r.join('\u0001') === k));
+      }
+
+      // ── 2. 排序表头：点一下，行序变化 → 排序头；记下首次点击后的方向 ──
+      rec.sorts = [];
+      try {
+        const initialSig = sigOf(readRows());
+        const ths = [...table.querySelectorAll('thead th')];
+        const sortedIdx = ths.findIndex(th => th.classList.contains('sorted') || /[↑↓]/.test(txtOf(th)));
+        for (let ci = 0; ci < ths.length; ci++) {
+          const th = ths[ci];
+          if (!vis(th)) continue;
+          const t = txtOf(th);
+          const clickable = th.hasAttribute('data-k') || th.hasAttribute('data-sort') || th.hasAttribute('data-sort-column')
+            || th.getAttribute('tabindex') === '0' || /[⇅↑↓]/.test(t) || getComputedStyle(th).cursor === 'pointer';
+          if (!clickable) continue;
+          const before = readRows();
+          const thRect = (() => { try { const rr = th.getBoundingClientRect(); return { x: Math.round(rr.left + (window.scrollX || 0)), y: Math.round(rr.top + (window.scrollY || 0)), w: Math.round(rr.width), h: Math.round(rr.height) }; } catch (e) { return null; } })();
+          const siOfTh = (x) => { const si = x.querySelector('.si'); return si ? txtOf(si) : ''; };
+          const beforeSorted = th.classList.contains('sorted'), beforeSi = siOfTh(th);
+          try { th.click(); } catch (e) { continue; }
+          await settle(110);
+          const after = readRows();
+          // 必须与「点击前」比：点回初始已排序的列（如 u8 的 pv）时行序回到初始页顺序，但点击确实改变了排序。
+          // 另外：某列的排序结果恰好与上一列同序时（u8 的 UV 与 PV 顺序相同）行序不变，
+          // 但表头已出现 sorted 类 / 箭头从 ⇅ 变 ↑↓ —— 同样说明它是可排序表头。
+          const marked = (!beforeSorted && th.classList.contains('sorted')) || (beforeSi !== siOfTh(th));
+          if (!after.length || (sigOf(after) === sigOf(before) && !marked)) continue;
+          const colIdx = th.cellIndex;
+          const numOf = s => { const m = String(s || '').replace(/,/g, '').match(/-?\d+(?:\.\d+)?/); return m ? Number(m[0]) : NaN; };
+          const va = after[0]?.[colIdx] ?? '', vb = after[1]?.[colIdx] ?? '';
+          const na = numOf(va), nb = numOf(vb);
+          const numeric = Number.isFinite(na) && Number.isFinite(nb);
+          const asc = numeric ? na <= nb : String(va).localeCompare(String(vb), 'zh') <= 0;
+          rec.sorts.push({ colIndex: colIdx, headerText: t, numeric, ascending: asc, wasSorted: ci === sortedIdx, rect: thRect });
+        }
+        // 恢复初始排序：点初始未排序状态对应的表头，直到行序恢复（最多 5 次）
+        if (sortedIdx >= 0) {
+          for (let k = 0; k < 5; k++) {
+            if (sigOf(readRows()) === initialSig) break;
+            try { ths[sortedIdx].click(); } catch (e) { break; }
+            await settle(110);
+          }
+        }
+        if (sigOf(readRows()) !== initialSig) rec.notes.push('sort-restore-mismatch');
+      } catch (e) { rec.notes.push('sort-error:' + ((e && e.message) || e)); }
+
+      // ── 3. 筛选：表格所在区块里的 select ──
+      rec.filters = [];
+      try {
+        const selects = [...scope.querySelectorAll('select')].filter(s => !s.closest('table'));
+        for (const sel of selects) {
+          const opts = [...sel.options].map(o => ({ text: txtOf(o) || String(o.textContent || '').trim(), value: String(o.value || '') }));
+          if (opts.length < 2) continue;
+          const origIdx = sel.selectedIndex;
+          let filterCol = -1;
+          const rowsPerOption = [];
+          for (let oi = 0; oi < opts.length; oi++) {
+            sel.selectedIndex = oi;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            await settle(90);
+            const rr = readRows();
+            rowsPerOption.push(rr.length);
+            if (oi !== origIdx && filterCol < 0 && rr.length) {
+              const cand = [];
+              for (let c = 0; c < rec.colCount; c++) {
+                if (rr.every(r => String(r[c] || '').includes(opts[oi].text))) cand.push(c);
+              }
+              if (cand.length === 1) filterCol = cand[0];
+            }
+          }
+          sel.selectedIndex = origIdx;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          await settle(80);
+          const selRect = (() => { try { const rr = sel.getBoundingClientRect(); return { x: Math.round(rr.left + (window.scrollX || 0)), y: Math.round(rr.top + (window.scrollY || 0)), w: Math.round(rr.width), h: Math.round(rr.height) }; } catch (e) { return null; } })();
+          if (filterCol >= 0) rec.filters.push({ colIndex: filterCol, options: opts, clearIndex: origIdx, rect: selRect });
+        }
+      } catch (e) { rec.notes.push('filter-error:' + ((e && e.message) || e)); }
+      rec.ok = true;
+    } catch (e) { rec.ok = false; rec.error = String((e && e.message) || e); }
+    out.tables.push(rec);
+  }
+  return out;
+}
+
 async function extractInBrowserDom() {
     // ── 文字样式采集辅助（P0-2）────────────────────────────────────
     // 字号保留小数（11.5/12.5/13.5 这类半像素字号不能被 Math.round 吃掉）。
@@ -7027,7 +7214,7 @@ function importHtmlBehaviors(behaviors, state, originalUrl) {
 //    [[Item.ColumnN]] 并带中继器作用域，官方导出 STO 才能编译成 item 表达式）；
 //  · 非首行同名控件保留自己的节点但不保留交互（行模板只有一个实例，重复触发会变成找不到目标）；
 //  · 还原不了的行内行为逐条写 model.warnings（原因 + 行/列 + 控件文字）。
-function annotateNativeTableModels(models, state) {
+function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
     if (!cell) return '';
@@ -7073,6 +7260,112 @@ function annotateNativeTableModels(models, state) {
       break;
     }
     const rowValuesOf = r => (model.cells[r] || []).map(cellText);
+    // ── 能力 2：JS 驱动表格的数据与控件（表格数据探针采到的跨页行 / 排序头 / 筛选下拉 / 分页器）──
+    {
+      const hv = harvest && Array.isArray(harvest.tables) ? harvest.tables[models.indexOf(model)] : null;
+      if (hv && hv.ok) {
+        const hdr0 = String((hv.headerTexts || [])[0] || '').replace(/[\s⇅↑↓▲▼]/g, '');
+        const mod0 = String(rawNames[0] || '').replace(/[\s⇅↑↓▲▼]/g, '');
+        const colsOk = !hv.colCount || hv.colCount === columnCount;
+        const headOk = !hdr0 || !mod0 || hdr0.slice(0, 2) === mod0.slice(0, 2);
+        if (colsOk && headOk) {
+          // 遍历整棵归一化树：nodesByDomId 只收有 DOM id 的节点，分页按钮/表头文字没有 id 时不在里面。
+          const allNodes = [];
+          const nodePos = new Map();
+          {
+            const seen = new Set();
+            const wNode = (n, ox, oy) => {
+              if (!n || typeof n !== 'object') return;
+              if (Array.isArray(n)) { for (const x of n) wNode(x, ox, oy); return; }
+              const ax = ox + (Number(n.x) || 0), ay = oy + (Number(n.y) || 0);
+              if (!seen.has(n) && (n.type || n.kind)) { seen.add(n); nodePos.set(n, { cx: ax + (Number(n.w) || 0) / 2, cy: ay + (Number(n.h) || 0) / 2 }); allNodes.push(n); }
+              if (Array.isArray(n.children)) for (const c of n.children) wNode(c, ax, ay);
+              if (Array.isArray(n.states)) for (const st of n.states) wNode(st && st.root, ax, ay);
+            };
+            wNode(state.rootNode, 0, 0);
+          }
+          const nearRect = (n, rect, tol = 48) => {
+            if (!rect) return false;
+            const pos = nodePos.get(n); if (!pos) return false;
+            const rx = rect.x + rect.w / 2, ry = rect.y + rect.h / 2;
+            return Math.abs(pos.cx - rx) <= tol && Math.abs(pos.cy - ry) <= tol;
+          };
+          const pickCtl = (cands, rect) => {
+            if (cands.length <= 1) return cands[0] || null;
+            const nr = cands.filter(n => nearRect(n, rect));
+            return nr.length === 1 ? nr[0] : null;
+          };
+          const normT = s => String(s || '').replace(/[\s⇅↑↓▲▼]/g, '').toLowerCase();
+          // 探针采到的数据行（含翻页得到的其它页行；每行列数与模型一致才用）
+          const hrows = (hv.rows || []).filter(r => Array.isArray(r) && r.length === columnCount && r.some(x => String(x || '').trim()));
+          const modelDataRows = (model.cells || []).length - headerCount;
+          if (hrows.length > 0 && hrows.length >= modelDataRows) {
+            model.harvestRows = hrows.map(r => r.map(x => String(x || '')));
+          }
+          if (hv.pageSize && !model.pageSize) model.pageSize = Math.floor(Number(hv.pageSize)) || model.pageSize;
+          // 分页器：按文案找到树里的按钮/标签节点（同名多候选 → 跳过并告警，不绑错）
+          if (Array.isArray(hv.pagers) && hv.pagers.length && !(model.paginationControls && model.paginationControls.length)) {
+            model.paginationControls = [];
+            for (const p of hv.pagers) {
+              if (!['value', 'previous', 'next'].includes(p.kind)) continue;
+              const label = String(p.text || '').trim();
+              if (!label) continue;
+              const cands = allNodes.filter(n => ['label', 'button', 'box'].includes(n.type) && (normT(n.text) === normT(label) || normT(n.name) === normT(label)));
+              const picked = pickCtl(cands, p.rect);
+              if (!picked) { warn(model, { kind: 'pager-node', message: `表格「${model.name}」的分页控件「${label}」在可编辑树里有 ${cands.length} 个同名候选，未绑定翻页交互` }); continue; }
+              model.paginationControls.push({ domId: picked.domId, name: picked.name, pageType: p.kind, page: String(p.page || '1'), label });
+            }
+          }
+          // 排序表头：点过会改变行序的表头（按表头文字定位树里的文字节点）
+          if (Array.isArray(hv.sorts) && hv.sorts.length && !(model.sortControls && model.sortControls.length)) {
+            model.sortControls = model.sortControls || [];
+            for (const srt of hv.sorts) {
+              const colIdx = Number(srt.colIndex);
+              if (!(colIdx >= 0 && colIdx < columnCount)) continue;
+              const key = normT(srt.headerText);
+              if (!key) continue;
+              // 表头文字带排序箭头（⇅/↑/↓），图表标题可能叫同样的字（「访客数 UV」）：必须带箭头才认表头节点。
+              const hasArrow = (n) => /[⇅↑↓▲▼]/.test(String(n.name || '') + String(n.text || ''));
+              let cands = allNodes.filter(n => ['label', 'button', 'box'].includes(n.type) && normT(n.name || n.text) === key && hasArrow(n));
+              if (!cands.length) cands = allNodes.filter(n => n.type === 'label' && normT(n.text) === key && hasArrow(n));
+              const picked = pickCtl(cands, srt.rect);
+              if (!picked) {
+                if (process.env.ZEE_DEBUG) console.error('[dbg] sort-node', srt.headerText, cands.length, JSON.stringify(cands.slice(0, 4).map(n => [n.type, n.name, n.text, nodePos.get(n)])));
+                warn(model, { kind: 'sort-node', message: `表格「${model.name}」的排序表头「${srt.headerText}」在可编辑树里有 ${cands.length} 个候选，未绑定排序交互` }); continue;
+              }
+              // 去重键：有 domId 用 domId，没有就用 name（无 id 节点的 domId 全是 undefined，旧判断会把后面的表头全判重跳过）
+              const pickKey = picked.domId || ('n:' + picked.name + ':' + picked.type);
+              model.sortControls = model.sortControls.filter(x => x && (x.controlKey !== pickKey));
+              model.sortControls.push({
+                controlKey: pickKey,
+                domId: picked.domId, name: picked.name, col: colIdx,
+                columnHeader: displayNames[colIdx] || rawNames[colIdx] || '',
+                sortColumn: displayNames[colIdx] || rawNames[colIdx] || '',
+                direction: srt.ascending ? 'asc' : 'desc',
+                text: srt.headerText, jsSort: true, numeric: !!srt.numeric,
+              });
+            }
+          }
+          // 筛选下拉：按选项集匹配 combobox 节点（u8 来源渠道筛选）
+          const flt = Array.isArray(hv.filters) ? hv.filters.find(f => f && f.colIndex >= 0 && Array.isArray(f.options) && f.options.length >= 2) : null;
+          if (flt) {
+            const wantOpts = flt.options.map(o => String(o.text || ''));
+            const combos = allNodes.filter(n => n.type === 'combobox' && Array.isArray(n.options) && n.options.some(o => wantOpts.includes(String(o))));
+            if (combos.length === 1) {
+              model.jsFilter = {
+                name: combos[0].name, domId: combos[0].domId,
+                column: displayNames[flt.colIndex] || rawNames[flt.colIndex] || '',
+                colIndex: flt.colIndex,
+                options: flt.options.map((o, i) => ({ text: String(o.text || ''), clear: i === flt.clearIndex || /^全部/.test(String(o.text || '')) })),
+              };
+            } else {
+              warn(model, { kind: 'filter-node', message: `表格「${model.name}」的筛选下拉在可编辑树里有 ${combos.length} 个匹配的下拉框，未生成筛选交互` });
+            }
+          }
+          if (process.env.ZEE_DEBUG) console.error('[dbg] annotate harvest', model.name, JSON.stringify({ sorts: (model.sortControls || []).map(x => [x.name, x.col, x.columnHeader]), pagers: (model.paginationControls || []).map(x => [x.name, x.label, x.pageType]), filter: model.jsFilter && [model.jsFilter.name, model.jsFilter.column], hrows: (model.harvestRows || []).length }));
+        }
+      }
+    }
     const templateUrl = (url, rowValues) => {
       let out = String(url ?? '');
       const pairs = rowValues.map((value, index) => ({ value, index }))
@@ -7141,6 +7434,7 @@ function annotateNativeTableModels(models, state) {
     // 排序/筛选/分页控件：补节点名（native-repeater-table 生成 plan 交互用）。
     for (const [listName, list] of [['sortControls', model.sortControls], ['filterControls', model.filterControls], ['paginationControls', model.paginationControls]]) {
       for (const item of list || []) {
+        if (item.name) continue; // 表格数据探针已按整棵树定位并写好节点名（表头/分页按钮常无 DOM id）
         const node = item.domId ? state.nodesByDomId.get(String(item.domId)) : null;
         if (node) item.name = node.name;
         else warn(model, { kind: `${listName}-missing-node`, message: `表格「${model.name}」的${listName === 'sortControls' ? '排序表头' : listName === 'filterControls' ? '筛选控件' : '分页控件'}「${item.text || item.label || item.columnHeader || ''}」没有对应的可编辑元件，未还原`, control: item.text || item.label || item.columnHeader || '' });
@@ -7414,6 +7708,25 @@ export async function importHtmlToRp1Spec(input, {
     }) : null;
     _mark('shot');
     if (process.env.ZEE_DEBUG) console.error('[dbg] fullpage', fullPageShot ? (fullPageShot.ok + ' ' + fullPageShot.w + 'x' + fullPageShot.h) : 'skipped', (fullPageShot && (fullPageShot.bytes || fullPageShot.error)) || '');
+    // 能力 2 第一步：JS 驱动的表格（排序/筛选/分页由脚本实现，控件没有 data-* 标记）：
+    // 在真实页面上把分页翻一遍、表头点一遍、筛选选项切一遍，采全数据行与控件语义（见 probeTableData）。
+    // 页面状态由探针自行还原；只在 11 版原生表格/中继器开着时做。
+    let tableHarvest = null;
+    if (runScript && (nativeWidgets?.tables || nativeWidgets?.repeaters) && process.env.ZEE_TABLE_HARVEST !== '0') {
+      try {
+        tableHarvest = await page.evaluate(`(${probeTableData.toString()})()`, { timeoutMs: Math.max(8000, timeoutMs) });
+        if (process.env.ZEE_DEBUG) console.error('[dbg] table harvest', JSON.stringify(tableHarvest && tableHarvest.tables ? tableHarvest.tables.map(t => ({ ok: t.ok, rows: (t.rows || []).length, pageSize: t.pageSize, pagers: (t.pagers || []).length, sorts: t.sorts, filters: t.filters && t.filters.map(f => ({ colIndex: f.colIndex, clearIndex: f.clearIndex, options: (f.options || []).map(o => o.text) })), notes: t.notes })) : tableHarvest));
+        const dirty = !!(tableHarvest && (tableHarvest.tables || []).some(t => (t.notes || []).includes('sort-restore-mismatch')));
+        if (dirty) {
+          // 排序没还原：重载页面回到干净的初始态，避免浮层探针与后续采集读到错状态。
+          await page.navigate(localHtmlPath ? pathToFileURL(localHtmlPath).href : String(extracted.url || ''), timeoutMs).catch(() => {});
+          await page.waitForFunction('document.readyState === "complete"', { timeoutMs: 8000 }).catch(() => {});
+          await sleep(500);
+        }
+      } catch (e) {
+        if (process.env.ZEE_DEBUG) console.error('[dbg] table harvest failed:', (e && e.message) || e);
+      }
+    }
     // R11：动态浮层探测（右键菜单 / 点击后才懒渲染的弹窗）。
     // 第一次采集已把「初始可见」的页面存好（整页基准截图也在上面截完），这里用真实点击/右键
     // 事件把浮层打开、等 Chart.js 等内容渲染稳定，再采一次包含浮层内容的树；浮层由探测记录的
@@ -7568,7 +7881,7 @@ export async function importHtmlToRp1Spec(input, {
     const interactionReport = applyImportedInteractions(extracted.interactions, state,
       { panels: !!(nativeWidgets && nativeWidgets.panels), modals: !!(nativeWidgets && nativeWidgets.modals) });
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
-      try { annotateNativeTableModels(extracted.nativeTables, state); }
+      try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
     }
     rootNode.fill = rootNode.fill || extracted.bodyFill || '#FFFFFF';
