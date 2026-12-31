@@ -1129,8 +1129,17 @@ async function probeTableData() {
           const va = after[0]?.[colIdx] ?? '', vb = after[1]?.[colIdx] ?? '';
           const na = numOf(va), nb = numOf(vb);
           const numeric = Number.isFinite(na) && Number.isFinite(nb);
-          const asc = numeric ? na <= nb : String(va).localeCompare(String(vb), 'zh') <= 0;
-          rec.sorts.push({ colIndex: colIdx, headerText: t, numeric, ascending: asc, wasSorted: ci === sortedIdx, rect: thRect });
+          let ascOut = numeric ? na <= nb : String(va).localeCompare(String(vb), 'zh') <= 0;
+          if (ci === sortedIdx) {
+            // 初始已按这一列排序（如 u8 的浏览量 PV 初始 desc）：源页首次点它是反向切换（desc→asc），
+            // 前面的循环点击已改变了排序状态，所以首次点击方向要按「初始行序的方向取反」来记。
+            const i0 = initialRows[0]?.[colIdx] ?? '', i1 = initialRows[1]?.[colIdx] ?? '';
+            const n0 = numOf(i0), n1 = numOf(i1);
+            const num0 = Number.isFinite(n0) && Number.isFinite(n1);
+            const initAsc = num0 ? n0 <= n1 : String(i0).localeCompare(String(i1), 'zh') <= 0;
+            ascOut = !initAsc;
+          }
+          rec.sorts.push({ colIndex: colIdx, headerText: t, numeric, ascending: ascOut, wasSorted: ci === sortedIdx, rect: thRect });
         }
         // 恢复初始排序：点初始未排序状态对应的表头，直到行序恢复（最多 5 次）
         if (sortedIdx >= 0) {
@@ -7467,6 +7476,9 @@ function annotateNativeTableModels(models, state, harvest = null) {
               const cands = allNodes.filter(n => ['label', 'button', 'box'].includes(n.type) && (normT(n.text) === normT(label) || normT(n.name) === normT(label)));
               const picked = pickCtl(cands, p.rect);
               if (!picked) { warn(model, { kind: 'pager-node', message: `表格「${model.name}」的分页控件「${label}」在可编辑树里有 ${cands.length} 个同名候选，未绑定翻页交互` }); continue; }
+              // 初始页的「上一页」在原页是 disabled 按钮：固化 disabled 后 Axure 永远不会响应点击；
+              // 分页由中继器当前页驱动，这里清掉 disabled 让翻页按钮始终可点（官方预览实测发现）。
+              if (picked.disabled) delete picked.disabled;
               model.paginationControls.push({ domId: picked.domId, name: picked.name, pageType: p.kind, page: String(p.page || '1'), label });
             }
           }

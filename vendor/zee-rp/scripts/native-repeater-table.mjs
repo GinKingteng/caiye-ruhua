@@ -689,6 +689,30 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         for (let k = 0; k < detailColumnNames.length; k++) addColumn(detailColumnNames[k], detailShapeIds[k] ?? null);
         // 行上下文详情列（u4 订单详情逐行字段）：无绑定控件，供 set-text-from-repeater-item 读 [[Item.DetailN]]。
         for (const f of (model.jsDetailFields || [])) addColumn(String(f.column), null);
+        // 数值排序列的隐藏排序键：数据列是带千分位/百分号/分钟的显示文本（"48,210"、"2:14"），
+        // 官方预览实测 Axure 数值排序对它们不生效；改为追加零填充的纯文本键列用文本排序，
+        // 数值顺序（含时长 m:ss → 秒）正确（例：000000000048210.0000 < 000000000342810.0000）。
+        const numericSortCols = [];
+        for (const s of model.sortControls || []) {
+          if (!s || !s.jsSort || !s.numeric) continue;
+          const c = Number(s.col);
+          if (c >= 0 && c < columnCount && !numericSortCols.includes(c)) numericSortCols.push(c);
+        }
+        const sortKeyName = c => 'SortKey' + (c + 1);
+        for (const c of numericSortCols) addColumn(sortKeyName(c), null);
+        const numSortKey = (text) => {
+          const s0 = String(text == null ? '' : text).replace(/,/g, '').trim();
+          let num = NaN;
+          const dur = s0.match(/^(\d+):(\d{2})$/);
+          if (dur) num = Number(dur[1]) * 60 + Number(dur[2]);
+          else { const mm = s0.match(/-?\d+(?:\.\d+)?/); if (mm) num = Number(mm[0]); }
+          if (!Number.isFinite(num)) return '~' + s0;
+          const neg = num < 0, abs = Math.abs(num), ip = Math.floor(abs);
+          let fp = Math.round((abs - ip) * 10000);
+          let ipStr = String(ip);
+          if (fp >= 10000) { ipStr = String(ip + 1); fp = 0; }
+          return (neg ? '0' : '1') + ipStr.padStart(14, '0') + '.' + String(fp).padStart(4, '0');
+        };
         const harvestIndex = new Map(dataRowIndices.map((ri, i) => [ri, i]));
         for (const rowIdx of dataRowIndices) {
           const values = [...(matrix[rowIdx] || [])].slice(0, columnCount);
@@ -701,6 +725,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             const hi = harvestIndex.get(rowIdx) ?? 0;
             for (const f of model.jsDetailFields) values.push(String((f.values || [])[hi] ?? ''));
           }
+          for (const c of numericSortCols) values.push(numSortKey((matrix[rowIdx] || [])[c]));
           const rowObject = addObject(graph, strings, 'Axure:DocumentModel:DataSet:Row', { tag: 1, entries: [[str(strings, 'elements'), list([])]] });
           const elements = field(rowObject.body, 'elements');
           for (let c = 0; c < columnsInfo.length; c++) {
@@ -799,12 +824,18 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         for (const s of model.sortControls || []) {
           if (!s.name) continue;
           if (!(s.col >= 0 && s.col < columnCount)) { warnings.push(`表格「${label}」的排序表头「${s.columnHeader}」列越界，未还原`); continue; }
+          const useKey = !!(s.jsSort && s.numeric && numericSortCols.includes(Number(s.col)));
+          const sortCol = useKey ? sortKeyName(Number(s.col)) : columnNames[s.col];
           planInteractions.push({
             trigger: s.name,
             events: [{ event: 'OnClick', cases: [{
               description: `按表头「${s.columnHeader}」排序`,
               isNewIfGroup: true,
-              actions: [{ type: 'repeater-sort', target: repName, column: columnNames[s.col], ascending: s.direction !== 'desc', toggle: true, removeAll: true, label: s.sortColumn || s.columnHeader, ...(s.jsSort ? { sortType: s.numeric ? 1 : 2 } : {}) }],
+              actions: [
+                { type: 'repeater-sort', target: repName, column: sortCol, ascending: s.direction !== 'desc', toggle: true, removeAll: true, label: s.sortColumn || s.columnHeader, ...(s.jsSort ? { sortType: useKey ? 2 : (s.numeric ? 1 : 2) } : {}) },
+                // 源页排序后 state.page=1（回到第 1 页）：Axure 的排序不会自动回到第 1 页（官方预览实测）
+                { type: 'set-repeater-page', target: repName, pageType: 'value', page: '1' },
+              ],
             }] }],
           });
         }
@@ -817,13 +848,13 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           if (f.removeAll) {
             planInteractions.push({ trigger: f.name, events: [{ event: 'OnClick', cases: [{
               description: `筛选「${f.label || '全部'}」：清除筛选`, isNewIfGroup: true,
-              actions: [{ type: 'remove-filter', target: repName, removeAll: true }],
+              actions: [{ type: 'remove-filter', target: repName, removeAll: true }, { type: 'set-repeater-page', target: repName, pageType: 'value', page: '1' }],
             }] }] });
           } else {
             planInteractions.push({ trigger: f.name, events: [{ event: 'OnClick', cases: [{
               description: `按「${f.columnHeader}」筛选：${f.value}`,
               isNewIfGroup: true,
-              actions: [{ type: 'repeater-filter', target: repName, column: columnNames[colIdx], filter: f.value, condition: true, removeOthers: true, label: f.label || f.value }],
+              actions: [{ type: 'repeater-filter', target: repName, column: columnNames[colIdx], filter: f.value, condition: true, removeOthers: true, label: f.label || f.value }, { type: 'set-repeater-page', target: repName, pageType: 'value', page: '1' }],
             }] }] });
           }
         }
@@ -845,7 +876,8 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
                 when: { op: '==', left: { widget: fj.name, fn: 'GetWidgetText' }, right: { value: tx } },
                 actions: [o.clear
                   ? { type: 'remove-filter', target: repName, removeAll: true }
-                  : { type: 'repeater-filter', target: repName, column: columnNames[cidx], filter: tx, condition: true, removeOthers: true, label: tx }],
+                  : { type: 'repeater-filter', target: repName, column: columnNames[cidx], filter: tx, condition: true, removeOthers: true, label: tx },
+                  { type: 'set-repeater-page', target: repName, pageType: 'value', page: '1' }],
               });
             }
             if (cases.length) planInteractions.push({ trigger: fj.name, events: [{ event: 'OnSelectionChange', cases }] });
