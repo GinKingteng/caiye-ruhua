@@ -8987,6 +8987,9 @@ function annotateNativeTableModels(models, state, harvest = null) {
               const hasArrow = (n) => /[⇅↑↓▲▼]/.test(String(n.name || '') + String(n.text || ''));
               let cands = allNodes.filter(n => ['label', 'button', 'box'].includes(n.type) && normT(n.name || n.text) === key && hasArrow(n));
               if (!cands.length) cands = allNodes.filter(n => n.type === 'label' && normT(n.text) === key && hasArrow(n));
+              // 探针已实测「点这个表头会改变行序」：表头不一定带箭头符号（u8 有 ⇅，别的表格没有）——
+              // 带箭头找不到时退回纯文字匹配，仍由 pickCtl 按表头位置（rect）选最近的节点。
+              if (!cands.length) cands = allNodes.filter(n => ['label', 'button', 'box'].includes(n.type) && normT(n.name || n.text) === key);
               const picked = pickCtl(cands, srt.rect);
               if (!picked) {
                 if (process.env.ZEE_DEBUG) console.error('[dbg] sort-node', srt.headerText, cands.length, JSON.stringify(cands.slice(0, 4).map(n => [n.type, n.name, n.text, nodePos.get(n)])));
