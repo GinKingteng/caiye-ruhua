@@ -9666,7 +9666,9 @@ export async function importHtmlToRp1Spec(input, {
           // 排序没还原：重载页面回到干净的初始态，避免浮层探针与后续采集读到错状态。
           await page.navigate(localHtmlPath ? pathToFileURL(localHtmlPath).href : String(extracted.url || ''), timeoutMs).catch(() => {});
           await page.waitForFunction('document.readyState === "complete"', { timeoutMs: 8000 }).catch(() => {});
-          await sleep(500);
+          // 这里的作用域（importHtmlToRp1Spec）没有 sleep 辅助函数：写 await sleep(500) 会抛
+          // "sleep is not defined"，被外层 catch 吞掉 → 整份 tableHarvest（排序/分页/逐行详情）丢失（b2 盲测）
+          await new Promise(r => setTimeout(r, 500));
         }
       } catch (e) {
         if (process.env.ZEE_DEBUG) console.error('[dbg] table harvest failed:', (e && e.message) || e);
