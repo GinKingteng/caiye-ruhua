@@ -42,8 +42,13 @@ const CHECK_JS = `(async () => {
     log('M0 默认按页面还原', !!q('#m0Methods .m0-method.on[data-method="local"]'));
     const dzBox = q('#m0Dz'); const dzRect = dzBox ? dzBox.getBoundingClientRect() : null;
     log('M0 大拖入文件框', !!(dzBox && dzRect && dzRect.height >= 220 && dzRect.width >= 700), dzRect ? Math.round(dzRect.width) + 'x' + Math.round(dzRect.height) : '');
-    const note = q('.m0-pickcard #m0ModeNote');
-    log('M0 模式说明在文件框底部', !!(note && vis(note) && (note.textContent || '').trim().length > 0), note ? (note.textContent || '').trim().slice(0, 40) : '');
+    // 空态不再堆解释性长文：模式说明只在点开「方式怎么选？」后出现
+    log('M0 空态不堆模式说明文字', !vis(q('.m0-pickcard #m0ModeNote')));
+    const helpBtn = q('#m0ModeHelpBtn'); if (helpBtn) { helpBtn.click(); await sleep(220); }
+    const helpMask = q('#m0ModeHelpMask');
+    const helpOpen = !!(helpMask && !helpMask.hidden && helpMask.getBoundingClientRect().width > 0 && getComputedStyle(helpMask).visibility !== 'hidden');
+    log('M0 方式说明在「方式怎么选？」弹层', !!(helpOpen && /按页面还原/.test(helpMask.innerText || '') && /按操作还原/.test(helpMask.innerText || '') && /AI 增强/.test(helpMask.innerText || '')), helpOpen ? (helpMask.innerText || '').replace(/\s+/g, ' ').slice(0, 40) : 'not-open');
+    const helpX = q('#m0ModeHelpX'); if (helpX && helpMask && !helpMask.hidden) { helpX.click(); await sleep(160); }
     log('M0 旧五标签已收拢', !vis(q('#newTabs')));
     const go = document.getElementById('m0Go'); log('M0 开始按钮可见', vis(go));
     const goRow = q('#m0GoRow'); log('M0 按钮行可见', vis(goRow));

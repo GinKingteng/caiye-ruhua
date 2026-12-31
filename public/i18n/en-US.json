@@ -2101,7 +2101,10 @@
     "design 必须是对象": "design must be an object",
     "文件名不能包含路径分隔符（/、\\）、..、盘符或控制字符": "The file name cannot contain path separators (/ or \\), \"..\", drive letters, or control characters.",
     "文件名不能包含路径分隔符": "The file name cannot contain path separators",
-    "文件名包含非法字符（\\ / : * ? \" < > |）或 Windows 保留名": "The file name contains illegal characters (\\ / : * ? \" < > |) or a Windows reserved name."
+    "文件名包含非法字符（\\ / : * ? \" < > |）或 Windows 保留名": "The file name contains illegal characters (\\ / : * ? \" < > |) or a Windows reserved name.",
+    "最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录": "Up to 500 files · ≤ 8 MB each · ≤ 40 MB total · up to 12 folder levels",
+    "在右侧勾选要保留的画面，再点「生成 Axure 原型」。": "Pick the views to keep on the right, then click “Generate Axure prototype”.",
+    "右边显示 AI 增强进度与结果；可随时切换 Axure 版本重转。": "The right side shows AI enhancement progress and results; you can switch the Axure version and regenerate anytime."
   },
   "patterns": [
     {

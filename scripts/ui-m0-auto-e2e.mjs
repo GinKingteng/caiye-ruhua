@@ -31,9 +31,9 @@ try {
   await page.evaluate(`document.getElementById('m0ModeHelpX').click()`); await sleep(200);
   // 默认即「按页面还原」（内置自动识别多页）
   await page.evaluate(`document.querySelector('#m0Methods .m0-method[data-method="local"]').click()`); await sleep(250);
-  r = await ev(`JSON.stringify({go:document.getElementById('m0Go').textContent,opt:document.getElementById('m0Opts').innerText,note:document.getElementById('m0ModeNote').textContent})`);
+  r = await ev(`JSON.stringify({go:document.getElementById('m0Go').textContent,opt:document.getElementById('m0Opts').innerText})`);
   console.log('FORM', JSON.stringify(r));
-  ck('按页面还原有 Axure 版本选择和正确文案', /Axure 版本/.test(r.opt) && /Axure 9/.test(r.opt) && r.go.includes('按页面还原') && r.note.includes('按页面还原'));
+  ck('按页面还原有 Axure 版本选择和正确文案', /Axure 版本/.test(r.opt) && /Axure 9/.test(r.opt) && r.go.includes('按页面还原'));
   save('/tmp/m0-auto-e2e-form.png', await page.screenshot({ format: 'png' }));
   // 选文件即扫描：左原网页，右生成占位
   await page.evaluate(`(()=>{const html=${JSON.stringify(html)};const inp=document.getElementById('m0FileIn');const dt=new DataTransfer();dt.items.add(new File([html],'auto-e2e.html',{type:'text/html'}));inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));})()`);

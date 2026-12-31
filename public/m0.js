@@ -441,7 +441,6 @@ function buildFileDom() {
   <div class="m0-page">
     <div class="m0-page-hd">
       <h1>HTML 转原型</h1>
-      <p>把本地 HTML 还原成可编辑的 Axure 原型，文件只在本机处理。</p>
     </div>
     <div class="m0-methods" id="m0Methods" role="tablist" aria-label="选择还原方式">
       <button type="button" class="m0-method on" data-method="local" role="tab" aria-selected="true">按页面还原</button>
@@ -453,17 +452,15 @@ function buildFileDom() {
       <div class="m0-dz" id="m0Dz" tabindex="0" role="button" aria-label="拖入 HTML 文件、文件夹或点击选择文件">
         <span class="m0-dz-icon" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 8h18"/><path d="M12 15.5V11m0 0l-2.2 2.2M12 11l2.2 2.2"/></svg></span>
         <b class="m0-dz-t1">把网页或文件夹拖进来</b>
-        <span class="m0-dz-t2">自动拆成可编辑的文字、图片和按钮，生成 Axure 能直接打开的原型；整个文件夹会把 CSS、JS、图片等资源一起带上</span>
         <span class="m0-dz-btn">选择文件…</span>
         <small>.html / .htm 文件，单个文件不超过 8 MB</small>
         <input type="file" id="m0FileIn" accept=".html,.htm,text/html" hidden>
       </div>
       <div id="m0FolderRow">
         <button type="button" class="m0-btn sm ghost" id="m0FolderBtn">选择文件夹…</button>
-        <span class="m0-folder-hint">整包上传网页和它引用的资源：最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录</span>
+        <span class="m0-folder-hint">最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录</span>
         <input type="file" id="m0FolderIn" webkitdirectory directory multiple hidden>
       </div>
-      <div class="m0-dz-note" id="m0ModeNote"></div>
     </div>
     <div id="m0FileChip" class="m0-filechip" hidden></div>
     <div id="m0FolderEntry" hidden></div>
@@ -883,17 +880,10 @@ function renderFilePage() {
   if (S.opt.method === 'snapshot' && w && !w.hidden && sv) sv.hidden = false;
   renderMethods(); renderFileChip(); renderOpts(); renderGo(); renderRunPanel();
 }
-function modeNoteText() {
-  const m = S.opt.method;
-  if (m === 'snapshot') return '按操作还原：自动扫描点按后的画面，由你挑选要保留的；可生成多页跳转、平铺一页或两者。';
-  if (m === 'ai') return 'AI 增强：先本机出基线，AI 只对适合的页面做受控改写，通过门禁才采用。需先配置模型。';
-  return '按页面还原：整张网页按页面还原，页签、菜单、导航切换画面各自成页，长页自动拆页。';
-}
 function renderMethods() {
   const wrap = E('m0Methods'); if (!wrap) return;
   const cur = S.opt.method === 'auto' ? 'local' : S.opt.method;
   $$('.m0-method', wrap).forEach((c) => { const on = c.dataset.method === cur; c.classList.toggle('on', on); c.setAttribute('aria-selected', on ? 'true' : 'false'); });
-  const note = E('m0ModeNote'); if (note) note.textContent = modeNoteText();
 }
 function setMethod(m, silent) {
   if (m === 'auto') m = 'local';
@@ -988,11 +978,11 @@ function renderRunHint() {
     else t = L(`已选好文件夹「${nm}」（${meta}）：确认入口页后点「开始按页面还原」。文件只上传到本机任务目录，不会改动原文件夹。`, `Folder “${nm}” (${meta}) is selected: confirm the entry page and click “Start Page restore”. Files are uploaded only to the local task folder; the original folder is not modified.`);
   }
   else if (m === 'ai' && !configuredModels().length) t = '还没有配置模型：先到「设置 → 模型」添加并启用一个模型，再选 HTML 文件开始 AI 增强。';
-  else if (m === 'ai') t = S.file ? '右边显示的是 AI 增强进度与结果；可随时切换 Axure 版本重转，AI 候选不通过门禁会自动回退基线。' : '先选一个 HTML 文件；选好后自动进入左右对照：左边看原网页，右边看 AI 增强过程与结果。';
-  else if (!S.file) t = (m === 'snapshot' ? '先选一个 HTML 文件；选好后会自动读取，并在右边让你挑选要保留的画面。' : '先选一个 HTML 文件，选好就会自动开始按页面还原。');
-  else if (m === 'snapshot') t = '右边已列出能保留的画面：按类别挑代表就行，选好后点「生成 Axure 原型」。';
-  else if (m === 'auto') t = '选好文件就会自动扫描主要画面并生成多页原型，全程在本机处理；完成后右边直接显示 Axure 结果。';
-  else t = '选好文件就会自动开始按页面还原，网页不会离开本机。';
+  else if (m === 'ai') t = S.file ? '右边显示 AI 增强进度与结果；可随时切换 Axure 版本重转。' : '';
+  else if (!S.file) t = '';
+  else if (m === 'snapshot') t = '在右侧勾选要保留的画面，再点「生成 Axure 原型」。';
+  else if (m === 'auto') t = '';
+  else t = '';
   hint.textContent = t;
 }
 function renderRunPanel() {
