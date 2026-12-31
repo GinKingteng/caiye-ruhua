@@ -721,11 +721,73 @@ async function probeDynamicOverlays() {
       const isConfirmLabel = (c) => confirmRe.test(String(c.textContent || '').trim() || String(c.getAttribute('aria-label') || ''));
       const safeClosers = closerList.filter(c => !isConfirmLabel(c));
       const confirmClosers = closerList.filter(c => isConfirmLabel(c));
+      // 关闭类按钮（取消/遮罩/确认）都可能带页面副作用（u10：取消→toast「已取消」，确认退出→昵称/uid/标签/toast）。
+      // 点前拍可见文本快照与内联 style；点后把变化记到这条 probe-hide（setTexts/hideDomIds/showTexts），
+      // 再把页面还原回初始态（二次采集采到初始页面，toast 以隐藏带文案的元件入稿）。
+      const snapCloseBefore = () => {
+        const beforeT = __snapVisibleTexts();
+        // toast/snackbar 不算页面文本变化：从 before 快照里排除提示容器，点击后可见的提示才会落进 appearedT
+        try {
+          for (const k of Object.keys(beforeT)) {
+            const el2 = document.getElementById(k);
+            if (el2 && /toast|snackbar|notification/i.test(String(el2.id || '') + ' ' + String(el2.className || '') + ' ' + String((el2.parentElement && el2.parentElement.className) || ''))) delete beforeT[k];
+          }
+        } catch (e) {}
+        const styleSnap = new Map();
+        try { for (const el2 of document.querySelectorAll('[id]')) styleSnap.set(el2.id, el2.getAttribute('style')); } catch (e) {}
+        return { beforeT, styleSnap };
+      };
+      const applyCloseEffects = async (c, rec, beforeT, styleSnap) => {
+        // 关闭后 toast 等提示可能是 0.2s opacity 过渡：等一小段再拍「点后」快照，否则过渡起点 <0.05 被当成不可见
+        await tick(160);
+        const nowTok = tokOf();
+        if (!(String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001'))) return false;
+        const afterT = __snapVisibleTexts();
+        const diffs = __diffTexts(beforeT, afterT);
+        const inOpened = (id) => { const el2 = document.getElementById(id); return !!(el2 && opened.some(r => r.contains(el2))); };
+        if (diffs.length) rec.setTexts = diffs.slice(0, 20);
+        const gone = Object.keys(beforeT).filter(k => !(k in afterT) && !inOpened(k));
+        if (gone.length) {
+          const els2 = gone.map(k => [k, document.getElementById(k)]).filter(x => x[1]);
+          const topGone = els2.filter(([k, el2]) => !els2.some(([k2, el3]) => k2 !== k && el3.contains(el2)));
+          rec.hideDomIds = topGone.map(([k]) => k).slice(0, 12);
+        }
+        const appearedT = Object.keys(afterT).filter(k => !(k in beforeT));
+        if (appearedT.length) {
+          rec.showTexts = [];
+          for (const k of appearedT.slice(0, 6)) {
+            const el2 = document.getElementById(k); if (!el2) continue;
+            rec.showTexts.push({ domId: k, text: String(afterT[k] || '') });
+            try {
+              el2.classList.remove('show', 'visible', 'active', 'open');
+              el2.setAttribute('data-zi-toast-restore', '1');
+              el2.setAttribute('data-zi-toast-text', String(afterT[k] || ''));
+              el2.textContent = '';
+            } catch (e) {}
+          }
+        }
+        // 还原点击造成的页面侧副作用，保持初始页签名
+        for (const d2 of diffs) {
+          const el2 = document.getElementById(d2.domId);
+          if (el2) { try { el2.textContent = d2.from; } catch (e) {} }
+        }
+        for (const k of (rec.hideDomIds || [])) {
+          const el2 = document.getElementById(k);
+          if (!el2) continue;
+          try {
+            const orig = styleSnap.get(k);
+            if (orig == null) el2.removeAttribute('style'); else el2.setAttribute('style', orig);
+          } catch (e) {}
+        }
+        out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
+        return true;
+      };
       for (const c of safeClosers) {
         if (out.dirty) break;
         if (!(await reopen())) break;
+        const snap = snapCloseBefore();
         const ok = await clickCloses(c);
-        if (ok) recordHide(c);
+        if (ok) { const rec = recordHide(c); await applyCloseEffects(c, rec, snap.beforeT, snap.styleSnap); }
         else {
           out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
           // 点击没有关掉浮层（可能是误点的普通按钮）。只有把浮层收起后，文本签名才该和初始页面比；
@@ -737,8 +799,9 @@ async function probeDynamicOverlays() {
       for (const m of maskList) {
         if (out.dirty) break;
         if (!(await reopen())) break;
+        const snap = snapCloseBefore();
         const ok = await clickCloses(m);
-        if (ok) recordHide(m);
+        if (ok) { const rec = recordHide(m); await applyCloseEffects(m, rec, snap.beforeT, snap.styleSnap); }
         else {
           out.notes.push('mask-no-hide:' + (m.id || clsOf(m).slice(0, 16)));
           if (!hidden()) await dismissEscape();
@@ -748,66 +811,10 @@ async function probeDynamicOverlays() {
       for (const c of confirmClosers) {
         if (out.dirty) break;
         if (!(await reopen())) break;
-        // 确认按钮可能带页面副作用（u10 确认退出：昵称→未登录、uid 文案→提示语、会员标签隐藏、toast 提示）。
-        // 点前拍可见文本快照与内联 style，点后把变化记进这条 probe-hide（setTexts/hideDomIds/showTexts），
-        // 再把页面还原回初始态：二次采集才能采到初始页面，同时让 toast 以隐藏带文案的元件入稿。
-        const beforeT = __snapVisibleTexts();
-        // 轻提示（toast/snackbar）不算页面文本变化：安全关闭（如「取消」）可能刚弹过「已取消」。
-        // 从 before 快照里排除提示容器，确认后可见的提示才会落进 appearedT → 生成 set-text+show+wait+hide。
-        try {
-          for (const k of Object.keys(beforeT)) {
-            const el2 = document.getElementById(k);
-            if (el2 && /toast|snackbar|notification/i.test(String(el2.id || '') + ' ' + String(el2.className || '') + ' ' + String((el2.parentElement && el2.parentElement.className) || ''))) delete beforeT[k];
-          }
-        } catch (e) {}
-        const styleSnap = new Map();
-        try { for (const el2 of document.querySelectorAll('[id]')) styleSnap.set(el2.id, el2.getAttribute('style')); } catch (e) {}
+        const snap = snapCloseBefore();
         const ok = await clickCloses(c);
-        if (ok) {
-          const rec = recordHide(c);
-          const nowTok = tokOf();
-          if (String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001')) {
-            const afterT = __snapVisibleTexts();
-            const diffs = __diffTexts(beforeT, afterT);
-            const inOpened = (id) => { const el2 = document.getElementById(id); return !!(el2 && opened.some(r => r.contains(el2))); };
-            if (diffs.length) rec.setTexts = diffs.slice(0, 20);
-            const gone = Object.keys(beforeT).filter(k => !(k in afterT) && !inOpened(k));
-            if (gone.length) {
-              const els2 = gone.map(k => [k, document.getElementById(k)]).filter(x => x[1]);
-              const topGone = els2.filter(([k, el2]) => !els2.some(([k2, el3]) => k2 !== k && el3.contains(el2)));
-              rec.hideDomIds = topGone.map(([k]) => k).slice(0, 12);
-            }
-            const appearedT = Object.keys(afterT).filter(k => !(k in beforeT));
-            if (appearedT.length) {
-              rec.showTexts = [];
-              for (const k of appearedT.slice(0, 6)) {
-                const el2 = document.getElementById(k); if (!el2) continue;
-                rec.showTexts.push({ domId: k, text: String(afterT[k] || '') });
-                try {
-                  el2.classList.remove('show', 'visible', 'active', 'open');
-                  el2.setAttribute('data-zi-toast-restore', '1');
-                  el2.setAttribute('data-zi-toast-text', String(afterT[k] || ''));
-                  el2.textContent = '';
-                } catch (e) {}
-              }
-            }
-            // 还原确认造成的页面侧副作用，保持初始页签名
-            for (const d2 of diffs) {
-              const el2 = document.getElementById(d2.domId);
-              if (el2) { try { el2.textContent = d2.from; } catch (e) {} }
-            }
-            for (const k of (rec.hideDomIds || [])) {
-              const el2 = document.getElementById(k);
-              if (!el2) continue;
-              try {
-                const orig = styleSnap.get(k);
-                if (orig == null) el2.removeAttribute('style'); else el2.setAttribute('style', orig);
-              } catch (e) {}
-            }
-            out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
-            // 页面已还原：不标 sideEffect，让调用方做二次采集（带 id 的节点与隐藏 toast 入稿）
-          }
-        } else {
+        if (ok) { const rec = recordHide(c); await applyCloseEffects(c, rec, snap.beforeT, snap.styleSnap); }
+        else {
           out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
           if (!hidden()) await dismissEscape();
           if (hidden() && drifted('closer ' + tid)) break;
