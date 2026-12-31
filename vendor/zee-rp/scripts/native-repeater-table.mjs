@@ -611,6 +611,36 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             warnings.push(`表格「${label}」第 ${ctl.row + 1} 行第 ${ctl.col + 1} 列的行内控件「${ctl.text || ctl.tag}」转行模板失败：${error?.message || error}`);
           }
         }
+        // 变体行操作按钮（u4「发货」只在待发货的行出现）：模板行没有时从有它的行克隆进模板并默认隐藏，
+        // 由 OnItemLoad 按条件列显隐（Item.<状态列> == 待发货 → show，否则 hide）；点击改状态列并隐藏自己。
+        const rowControlInfos = [];
+        for (const rc of model.jsRowControls || []) {
+          if (!rc.name) continue;
+          try {
+            if (!sourceGroup) throw new Error('表格组不存在');
+            let src = null;
+            const refs = collectRefs(graph, sourceGroup.id);
+            for (const id of refs) {
+              const o = graph.objects.get(id);
+              if (!o || !o.className.startsWith('Axure:DiagramObject:') || nameOf(o) !== rc.name) continue;
+              if (!o.className.endsWith(':Layer')) { src = o; break; }
+              src ??= o;
+            }
+            if (!src) { warnings.push(`表格「${label}」的行内操作「${rc.text}」在表格组里找不到元件，未纳入行模板`); continue; }
+            const clone = cloneInto({ version: 11, srcGraph: graph, srcStrings: strings, dstGraph: graph, dstStrings: strings, closure: closureOf(graph, src.id), rootOldId: src.id });
+            created.push(...clone.created);
+            const root = graph.objects.get(clone.rootNewId);
+            setGeometry(root, rc.x ?? 0, rc.y ?? 0, rc.w ?? 30, rc.h ?? 24);
+            setClosureParent(clone.created, baseId);
+            listNode.items.push({ tag: 3, value: root.id });
+            hideShape(root);
+            const condCol = columnNames[Number(rc.condColumnIndex)] || '';
+            if (condCol) rowControlInfos.push({ name: rc.name, text: rc.text, condColumn: condCol, condValue: String(rc.condValue || ''), nextValue: String(rc.nextValue || ''), targetCell: `单元格-${rc.targetCell}` });
+            else warnings.push(`表格「${label}」的行内操作「${rc.text}」找不到条件列，未生成条件显隐`);
+          } catch (error) {
+            warnings.push(`表格「${label}」的行内操作「${rc.text}」转行模板失败：${error?.message || error}`);
+          }
+        }
         graph.roots.splice(graph.roots.length - 1, 0, ...created);
         // 行模板已建好：页面级的原原生控件（每行一个）从页面上移除，避免残留重影。
         for (const id of originalNativeIds) { try { removeDeep(graph, id); } catch { /* 已随组删除 */ } }
@@ -691,6 +721,7 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
         // ── 行交互的合成交互（在页面 .rp 绑定阶段由 proto.mjs 追加进 deferredInteractions）──
         // 1) 行展开：首行展开按钮 click → toggle 行明细；中继器 OnItemLoad + when(Item.Expanded=='1')
         //    show 明细，else hide 明细（初始状态由 OnItemLoad 条件统一控制）。
+        const itemLoadCases = [];
         if (detailCountMax > 0) {
           const templateExpands = (model.controls || []).filter(c => c.row === templateMainRow && c.expand);
           for (const ctl of templateExpands) {
@@ -705,20 +736,42 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
           }
           if (!templateExpands.some(c => c.name)) warnings.push(`表格「${label}」检测到隐藏明细行，但首行没有可用的展开按钮；明细默认隐藏，仅由 OnItemLoad 的 Item.Expanded 条件控制`);
           if (!templateDetailRowIndices.length) warnings.push(`表格「${label}」首行没有隐藏明细行；行明细高度按默认值处理`);
+          itemLoadCases.push(
+            {
+              description: '按 Item.Expanded 显示行明细', isNewIfGroup: true, condition: 'if',
+              when: { op: '==', left: { runtime: { kind: 'item', repeater: repName, field: expandedColumn, valueType: 'text' } }, right: { value: '1' } },
+              actions: detailNames.map(n => ({ type: 'show', target: n, duration: 0 })),
+            },
+            {
+              description: '未展开时隐藏行明细', isNewIfGroup: false, condition: 'else',
+              actions: detailNames.map(n => ({ type: 'hide', target: n, duration: 0 })),
+            });
+        }
+        // 变体行操作按钮（u4「发货」）：OnItemLoad 按条件列显示/隐藏；点击改状态列 + 隐藏自己。
+        for (const rc of rowControlInfos) {
+          itemLoadCases.push(
+            {
+              description: `${rc.text}：按「${rc.condColumn}」显示`, isNewIfGroup: true, condition: 'if',
+              when: { op: '==', left: { runtime: { kind: 'item', repeater: repName, field: rc.condColumn, valueType: 'text' } }, right: { value: rc.condValue } },
+              actions: [{ type: 'show', target: rc.name, duration: 0 }],
+            },
+            {
+              description: `${rc.text}：条件不满足时隐藏`, isNewIfGroup: false, condition: 'else',
+              actions: [{ type: 'hide', target: rc.name, duration: 0 }],
+            });
           planInteractions.push({
-            trigger: repName,
-            events: [{ event: 'OnItemLoad', cases: [
-              {
-                description: '按 Item.Expanded 显示行明细', isNewIfGroup: true, condition: 'if',
-                when: { op: '==', left: { runtime: { kind: 'item', repeater: repName, field: expandedColumn, valueType: 'text' } }, right: { value: '1' } },
-                actions: detailNames.map(n => ({ type: 'show', target: n, duration: 0 })),
-              },
-              {
-                description: '未展开时隐藏行明细', isNewIfGroup: false, condition: 'else',
-                actions: detailNames.map(n => ({ type: 'hide', target: n, duration: 0 })),
-              },
-            ] }],
+            trigger: rc.name,
+            events: [{ event: 'OnClick', cases: [{
+              description: `${rc.text}：状态改为${rc.nextValue}`, isNewIfGroup: true,
+              actions: [
+                { type: 'set-text', target: rc.targetCell, text: rc.nextValue },
+                { type: 'hide', target: rc.name, duration: 0 },
+              ],
+            }] }],
           });
+        }
+        if (itemLoadCases.length) {
+          planInteractions.push({ trigger: repName, events: [{ event: 'OnItemLoad', cases: itemLoadCases }] });
         }
         // 2) 表头点击排序：repeater-sort（removeAll 清旧排序，toggle 支持再次点击反向）。
         for (const s of model.sortControls || []) {

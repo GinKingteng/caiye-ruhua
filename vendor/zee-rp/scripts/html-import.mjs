@@ -7612,6 +7612,48 @@ function annotateNativeTableModels(models, state, harvest = null) {
     const sig = ctl => `${ctl.col}|${ctl.kind}|${ctl.text || ''}|${ctl.tag}`;
     const templateControls = (model.controls || []).filter(c => c.row === templateRow);
     const templateSigs = new Set(templateControls.map(sig));
+    // ── 能力 2：只在部分行出现的操作按钮（u4「发货」）——模板行也要有、按数据条件显隐、点击改状态 ──
+    const ROW_ACTION_RE = /^(发货|确认收货|确认|取消|删除|驳回|通过|完成|关闭|停用|启用|上架|下架|重发|退款|审核)$/;
+    const handledVariantSigs = new Set();
+    try {
+      const dataRows = [];
+      for (let r = headerCount; r < model.cells.length; r++) if (!headerFlags[r] && !rowHidden[r]) dataRows.push(r);
+      const seenVariant = new Set();
+      for (const ctl of model.controls || []) {
+        if (ctl.row === templateRow || headerFlags[ctl.row] || rowHidden[ctl.row]) continue;
+        const text = String(ctl.text || '').trim();
+        const csig = sig(ctl);
+        if (templateSigs.has(csig) || seenVariant.has(csig) || !ROW_ACTION_RE.test(text)) continue;
+        seenVariant.add(csig);
+        const withRows = (model.controls || []).filter(c => sig(c) === csig && !headerFlags[c.row] && !rowHidden[c.row]).map(c => c.row);
+        const withoutRows = dataRows.filter(r => !withRows.includes(r));
+        if (!withRows.length || !withoutRows.length) continue;
+        const candCols = [];
+        for (let c = 0; c < columnCount; c++) {
+          const wv = withRows.map(r => String(model.cells[r]?.[c] ? cellText(model.cells[r][c]) : '').trim());
+          if (!wv.length || new Set(wv).size !== 1) continue;
+          const V = wv[0]; if (!V) continue;
+          const ov = withoutRows.map(r => String(model.cells[r]?.[c] ? cellText(model.cells[r][c]) : '').trim());
+          if (ov.every(x => x === V)) continue;
+          candCols.push({ c, V, statusLike: /状态|status/i.test(String(rawNames[c] || '')) });
+        }
+        const pick = candCols.find(x => x.statusLike) || candCols[0];
+        if (!pick) continue;
+        const colVals = dataRows.map(r => String(model.cells[r]?.[pick.c] ? cellText(model.cells[r][pick.c]) : '').trim());
+        const nextValue = colVals.find(v => v && v !== pick.V && v.startsWith('已') && v.includes(text)) || colVals.find(v => v && v !== pick.V && v.startsWith('已')) || '';
+        if (!nextValue) continue;
+        const node = ctl.domId ? state.nodesByDomId.get(String(ctl.domId)) : null;
+        if (!node || !node.name) continue;
+        model.jsRowControls = model.jsRowControls || [];
+        model.jsRowControls.push({
+          name: node.name, text, row: ctl.row, col: ctl.col, kind: ctl.kind, x: ctl.x, y: ctl.y, w: ctl.w, h: ctl.h,
+          condColumnIndex: pick.c, condColumn: rawNames[pick.c] || displayNames[pick.c], condValue: pick.V, nextValue,
+          targetCell: displayNames[pick.c] || rawNames[pick.c],
+        });
+        handledVariantSigs.add(csig);
+        if (process.env.ZEE_DEBUG) console.error('[dbg] row-control wired', model.name, text, 'cond', pick.c, pick.V, '->', nextValue, 'name', node.name);
+      }
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] row-control scan failed', e && e.message); }
     const duplicateNodes = [];
     for (const ctl of model.controls || []) {
       if (headerFlags[ctl.row]) continue;
@@ -7626,7 +7668,7 @@ function annotateNativeTableModels(models, state, harvest = null) {
       }
       ctl.name = node.name;
       if (ctl.row !== templateRow) {
-        if (!templateSigs.has(sig(ctl))) warn(model, { kind: 'row-control-variant', message: `表格「${model.name}」第 ${ctl.row + 1} 行的控件「${ctl.text || ctl.tag}」在首行没有对应控件，未纳入行模板`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
+        if (!templateSigs.has(sig(ctl)) && !handledVariantSigs.has(sig(ctl))) warn(model, { kind: 'row-control-variant', message: `表格「${model.name}」第 ${ctl.row + 1} 行的控件「${ctl.text || ctl.tag}」在首行没有对应控件，未纳入行模板`, row: ctl.row, col: ctl.col, control: ctl.text || ctl.tag });
         else if (node.on) duplicateNodes.push(node);
         continue;
       }
