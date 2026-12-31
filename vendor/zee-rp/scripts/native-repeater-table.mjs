@@ -817,6 +817,58 @@ export function applyRepeaterTableModels(buffer, models, { rpVersion = 11 } = {}
             }] }],
           });
         }
+        // u4 详情面板「立即发货」：按钮在弹窗里（不在中继器行上下文），不能直接读 Item.<列>；
+        // 详情打开时「查看」已把该行订单号写进详情里的订单号元件 → 拿它（去掉「订单号 」前缀）
+        // 当判据：slice(订单号元件文本, 前缀长) == TargetItem.<唯一键>，只改当前打开的这一行；
+        // 再把订单号拼进 toast「订单 <号> 已发货」、关详情。
+        try {
+          const ship = model.jsDetailShip;
+          const orderRc = rowControlInfos.find(r => r.keyColumn && /发货/.test(r.text || '')) || rowControlInfos.find(r => r.keyColumn && /已/.test(r.nextValue || ''));
+          if (ship && ship.trigger && ship.orderNode && ship.toastNode && orderRc) {
+            const orderRef = Number(ship.orderSlice) > 0
+              ? { kind: 'call', fn: 'slice', valueType: 'text', args: [
+                  { kind: 'widget', name: ship.orderNode, valueType: 'text' },
+                  { kind: 'literal', value: Number(ship.orderSlice), valueType: 'number' }] }
+              : { kind: 'widget', name: ship.orderNode, valueType: 'text' };
+            const toastText = { kind: 'call', fn: 'concat', valueType: 'text', args: [
+              { kind: 'literal', value: '订单 ', valueType: 'text' }, orderRef,
+              { kind: 'literal', value: ' 已发货', valueType: 'text' }] };
+            const acts = [
+              {
+                type: 'repeater-update-items', target: repName,
+                // 键列单元格可能是「订单号+支付方式」，用 contains 匹配订单号片段（只命中唯一订单）
+                predicate: {
+                  kind: 'call', fn: 'contains', valueType: 'boolean',
+                  args: [
+                    { kind: 'item', repeater: repName, field: orderRc.keyColumn, valueType: 'text' },
+                    orderRef,
+                  ],
+                },
+                updates: [{ column: orderRc.condColumn, runtime: { kind: 'literal', value: orderRc.nextValue || '已发货', valueType: 'text' } }],
+              },
+              { type: 'set-text', target: ship.toastNode, runtime: toastText },
+              { type: 'show', target: ship.toastNode, duration: 0 },
+            ];
+            // 源页：点立即发货 → 关详情 + toast（2200ms 后消失）。先关详情再等 toast 消失。
+            if (ship.panelNode) acts.push({ type: 'hide', target: ship.panelNode, duration: 0 });
+            acts.push({ type: 'wait', ms: 1800 }, { type: 'hide', target: ship.toastNode, duration: 0 });
+            if (ship.runnerNode) {
+              // 面板状态记录里的按钮与页面级中继器不在同一记录：跨记录无法解析 DataSet。
+              // → 执行器（页面级隐藏元件）在页面上下文执行改数据；面板按钮只 raise-event 触发它。
+              planInteractions.push({ trigger: ship.runnerNode, events: [{ event: 'OnClick', cases: [{
+                description: `详情：立即发货（${orderRc.condValue} → ${orderRc.nextValue}）`, isNewIfGroup: true, actions: acts,
+              }] }] });
+              planInteractions.push({ trigger: ship.trigger, events: [{ event: 'OnClick', cases: [{
+                description: '立即发货：触发页面级发货执行器', isNewIfGroup: true,
+                actions: [{ type: 'raise-event', target: ship.runnerNode, firePage: true, event: 'OnClick' }],
+              }] }] });
+            } else {
+              planInteractions.push({ trigger: ship.trigger, events: [{ event: 'OnClick', cases: [{
+                description: `详情：立即发货（${orderRc.condValue} → ${orderRc.nextValue}）`, isNewIfGroup: true, actions: acts,
+              }] }] });
+            }
+          }
+        } catch (e) { warnings.push(`详情「立即发货」交互未生成：${e?.message || e}`); }
         if (itemLoadCases.length) {
           planInteractions.push({ trigger: repName, events: [{ event: 'OnItemLoad', cases: itemLoadCases }] });
         }

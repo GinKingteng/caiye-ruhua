@@ -8679,7 +8679,51 @@ function annotateNativeTableModels(models, state, harvest = null) {
                       list.push({ type: 'set-text-from-repeater-item', target: fields[fi].nodeRef, repeater: repName, column: col });
                     }
                   }
-                  model.jsDetailFields = fields.map((f, i) => ({ column: 'Detail' + (i + 1), values: f.values }));
+                  model.jsDetailFields = fields.map((f, i) => ({ column: 'Detail' + (i + 1), values: f.values, nodeName: f.nodeName }));
+                  // u4 详情「立即发货」：面板按钮不在行上下文 → 记录详情里的订单号元件与 toast 名称，
+                  // 由 native-repeater-table 用「订单号元件文本 == TargetItem.<唯一键>」定位当前行改状态列。
+                  try {
+                    const rowsD = [];
+                    for (let r = headerCount; r < model.cells.length; r++) if (!headerFlags[r] && !rowHidden[r]) rowsD.push(r);
+                    const kc = [];
+                    for (let c = 0; c < columnCount; c++) {
+                      const vs = rowsD.map(r => String(model.cells[r]?.[c] ? cellText(model.cells[r][c]) : '').trim());
+                      if (vs.every(v => v) && new Set(vs).size === vs.length && rowsD.length > 1) kc.push({ c, keyLike: /订单|单号|编号|号|id|no\.?|key/i.test(String(rawNames[c] || '')) });
+                    }
+                    const keyC = (kc.find(x => x.keyLike) || kc[0] || { c: -1 }).c;
+                    const keyVals = keyC >= 0 ? rowsD.map(r => String(model.cells[r]?.[keyC] ? cellText(model.cells[r][keyC]) : '').trim()) : [];
+                    // 键列单元格常是「订单号+支付方式」多段文本、详情字段是「订单号 前缀+编号」：
+                    // 用最长公共子串找详情里对应的订单号字段（取跨行最稳的那个），并记住前缀长度。
+                    const lcsOf = (a, b) => { let best = 0, at = 0; for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) { let l = 0; while (i + l < a.length && j + l < b.length && a[i + l] === b[j + l]) l++; if (l > best) { best = l; at = i; } } return { best, at }; };
+                    let ofIdx = -1, ofScore = 0;
+                    if (keyVals.length) fields.forEach((f, i) => {
+                      if (!Array.isArray(f.values) || !f.values.length) return;
+                      let score = 0;
+                      for (const kv of keyVals.slice(0, 5)) {
+                        let m = 0;
+                        for (const fv of f.values.slice(0, 5)) m = Math.max(m, lcsOf(String(fv), String(kv)).best);
+                        score += m;
+                      }
+                      if (score > ofScore) { ofScore = score; ofIdx = i; }
+                    });
+                    if (ofScore < 4 * Math.min(5, keyVals.length)) ofIdx = -1;
+                    const prefixLen = ofIdx >= 0 && keyVals[0] ? lcsOf(String(fields[ofIdx].values[0]), String(keyVals[0])).at : 0;
+                    const shipNode = allNodes.find(n => n && n.id === 'dShipBtn');
+                    const panelNode = allNodes.find(n => n && n.id === 'panel_detail');
+                    const toastNode = (state.nodesByDomId && state.nodesByDomId.get('toast')) || allNodes.find(n => n && n.id === 'toast') || null;
+                    if (shipNode && shipNode.name && ofIdx >= 0 && toastNode && toastNode.name) {
+                      // 页面级隐藏执行器：面板状态记录里的按钮不能直接引用页面级中继器 DataSet
+                      //（跨记录 repeater 表达式不可用）→ 面板按钮 raise-event 触发本执行器，执行器在页面上下文改数据。
+                      state.rootNode.children = state.rootNode.children || [];
+                      let runner = state.rootNode.children.find(n => n && n.id === '__shipRunner');
+                      if (!runner) {
+                        runner = { id: '__shipRunner', type: 'label', name: '发货执行器', text: '', x: 0, y: 0, w: 10, h: 10, hidden: true };
+                        state.rootNode.children.push(runner);
+                      }
+                      model.jsDetailShip = { trigger: shipNode.name, orderNode: fields[ofIdx].nodeName, orderSlice: prefixLen, toastNode: toastNode.name, panelNode: panelNode ? panelNode.name : '', runnerNode: runner.name || '' };
+                    }
+                    if (process.env.ZEE_DEBUG) console.error('[dbg] detail ship', JSON.stringify(model.jsDetailShip || null), 'ofIdx', ofIdx);
+                  } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] detail ship failed:', e && e.message); }
                   // u4 详情视觉状态（pill 底色/步骤高亮/取消说明/立即发货显隐）：挂在「查看」按钮 click 末尾
                   try {
                     if (applyDetailVisualStates(state, trigNode, fields, nodeRef, repName)) {
