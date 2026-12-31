@@ -99,7 +99,7 @@ async function probeFilterGroups() {
   const idOf = el => { try { if (!el.id) el.id = '__zf' + (++idc); } catch (e) { return ''; } return el.id; };
   const vis = el => { if (!el || !el.isConnected) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return false; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
   const txt = el => String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-  const ALL_RE = /^(全部|不限|所有|all)$/i;
+  const ALL_RE = /^(全部|不限|所有|all)/i; // 「全部优先级」这类带后缀的也算（b3 盲测）
   const parentGroups = new Map();
   for (const el of document.querySelectorAll('article,li,div,section')) {
     if (!vis(el)) continue;
@@ -122,6 +122,17 @@ async function probeFilterGroups() {
   cardGroups.sort((a, b) => b.items.length - a.items.length);
   if (!cardGroups.length) { out.notes.push('no-card-group'); return out; }
   const cardEls = cardGroups[0].items;
+  // 卡片可能被 JS 重建（innerHTML='' 再插）：记录标签/类名，snap 时重新查当前可见的同组卡片；
+  // 结果按「文本」映射回初始卡片索引（初始卡片才是转换稿里的节点）。
+  const cardCls0 = String(cardEls[0].className || '').trim().split(/\s+/)[0];
+  const cardTag0 = String(cardEls[0].tagName || '').toLowerCase();
+  const cardTexts0 = cardEls.map(txt);
+  const snapCards = () => {
+    let cur = [];
+    try { if (cardCls0) cur = [...document.querySelectorAll(cardTag0 + '.' + cardCls0)].filter(vis); } catch (e) {}
+    if (!cur.length) cur = cardEls.filter(vis);
+    return cur;
+  };
   const parentMap = new Map();
   for (const el of document.querySelectorAll('button,a,[role="button"],[onclick]')) {
     if (!vis(el)) continue;
@@ -130,27 +141,35 @@ async function probeFilterGroups() {
     if (!parentMap.has(p)) parentMap.set(p, []);
     parentMap.get(p).push(el);
   }
-  const snap = () => cardEls.map(e => vis(e));
+  const snap = () => snapCards().map(e => txt(e));
   for (const [p, els] of parentMap.entries()) {
     if (els.length < 2 || els.length > 12) continue;
     if (p === cardEls[0].parentElement) continue;
     if (!els.some(e => ALL_RE.test(txt(e)))) continue;
-    const before = snap();
+    const before = snap().join('\u0001');
     const initIdx = els.findIndex(e => /(^|\s)(active|selected|on|cur)(\s|$)/.test(String(e.className || '')));
     const rows = [];
     for (const chip of els) {
       try { chip.click(); } catch (err) {}
-      rows.push(snap().map(v => v ? 1 : 0));
+      await new Promise(r => setTimeout(r, 60));
+      rows.push(snap());
     }
     try { els[initIdx >= 0 ? initIdx : 0].click(); } catch (err) {}
-    const after = snap();
-    if (after.map(v => v ? 1 : 0).join('') !== before.map(v => v ? 1 : 0).join('')) continue;
-    const variants = new Set(rows.map(r => r.join('')));
+    await new Promise(r => setTimeout(r, 60));
+    const after = snap().join('\u0001');
+    if (after !== before) continue;
+    const variants = new Set(rows.map(r => r.join('\u0001')));
     if (variants.size < 2) continue;
-    out.groups.push({ chips: els.map((e, i) => ({ id: idOf(e), text: txt(e), active: i === (initIdx >= 0 ? initIdx : 0), visible: rows[i].map((v, j) => v ? j : -1).filter(j => j >= 0) })) });
+    out.groups.push({ chips: els.map((e, i) => {
+      const shown = new Set(rows[i]);
+      return { id: idOf(e), text: txt(e), active: i === (initIdx >= 0 ? initIdx : 0),
+        visible: cardTexts0.map((t, j) => (shown.has(t) ? j : -1)).filter(j => j >= 0) };
+    }) });
   }
   if (!out.groups.length) { out.notes.push('no-filter-group'); return out; }
-  out.cards = cardEls.map(idOf);
+  // 卡片被 JS 重建时初始 cardEls 已销毁：取「回到初始后当前 DOM」的同类卡片并打 id，
+  // 这与紧随其后的 rich3 重采是同一批节点（applyFilterPlans 用 id 才能对上树节点）。
+  out.cards = snapCards().map(idOf);
   out.ok = true;
   return out;
 }
@@ -7905,7 +7924,7 @@ function applyFlowReflow(rootNode) {
 // 同时累加 f_cnt 更新「共 N 个职位」计数与空状态。
 function applyFilterPlans(plans, state) {
   if (!plans || !plans.ok || !Array.isArray(plans.groups) || !Array.isArray(plans.cards)) return 0;
-  const ALL_RE = /^(全部|不限|所有|all)$/i;
+  const ALL_RE = /^(全部|不限|所有|all)/i;
   const groups = plans.groups.filter(g => Array.isArray(g.chips) && g.chips.length > 1 && g.chips.some(c => ALL_RE.test(String(c.text || ''))));
   const nodes = plans.cards.map(id => state.nodesByDomId.get(String(id))).filter(Boolean);
   if (!groups.length || nodes.length < 3) return 0;

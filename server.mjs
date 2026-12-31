@@ -6486,6 +6486,10 @@ function mergePages(pages, navs = {}) {
       // 否则第 2 页起由弹窗/右键菜单/标签页生成的显隐动作会指向不存在的节点（E_REFERENCE）。
       body = body.replace(/(^|[\s"'])target=[@#]?html_([A-Za-z0-9_]+)/g,
         (m0, pre, id) => `${pre}target=p${idx + 1}_html_${id}`);
+      // 动作也可能是 JSON 写法（{"type":"show","target":"html_label_5"}，筛选生成的 show/hide/条件动作）：
+      // 上面的 target= 文本形态替换不到它，单独补一次
+      body = body.replace(/"target"\s*:\s*"html_([A-Za-z0-9_]+)"/g,
+        (m0, id) => `"target":"p${idx + 1}_html_${id}"`);
     }
     out += body.trimEnd() + '\n';
   });
