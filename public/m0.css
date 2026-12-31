@@ -873,3 +873,13 @@ body.m0-shotzoom-open{overflow:hidden}
 #taskList .m0-task .sub .tm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:0 1 auto}
 #taskList .m0-task .sub .tt-time{flex:none}
 #taskList .m0-vpad{width:100%;pointer-events:none}
+
+/* 交互还原提示：默认折叠，摘要一行；点开看明细，展开状态在自动刷新时保留 */
+.m0-warnbox{margin:0;border-bottom:1px solid var(--line);background:var(--card);font-size:var(--fs-11-5);color:var(--muted);flex:none}
+.m0-warnbox > summary{cursor:pointer;padding:6px var(--sp-14);list-style:none;user-select:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m0-warnbox > summary::-webkit-details-marker{display:none}
+.m0-warnbox > summary::before{content:'▸';display:inline-block;margin-right:var(--sp-6);transition:transform .15s}
+.m0-warnbox[open] > summary::before{transform:rotate(90deg)}
+.m0-warnbox[open] > summary{color:var(--ink2)}
+.m0-warnlist{margin:0;padding:0 var(--sp-14) var(--sp-10) 28px;max-height:180px;overflow:auto;line-height:1.55}
+.m0-warnlist li{margin:3px 0}

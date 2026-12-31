@@ -545,6 +545,7 @@ function buildResultDom() {
         <div class="m0-rhd" id="m0RhdSingle">
           <span class="m0-dot b" aria-hidden="true"></span><b id="m0RhdTitle">Axure 原型</b><span class="nm" id="m0RhdName"></span><span class="m0-sp"></span><div class="m0-zoom m0-rzoom" role="group" aria-label="结果图缩放"><button type="button" id="m0RZoomOut" title="缩小结果图" aria-label="缩小结果图">−</button><button type="button" id="m0RZoomVal" title="恢复适应面板宽度">100%</button><button type="button" id="m0RZoomIn" title="放大结果图" aria-label="放大结果图">+</button></div><span class="m0-axsw" id="m0AxSw" role="group" aria-label="切换 Axure 版本重新生成" hidden></span><span class="m0-rhd-hint" id="m0RhdHint"></span>
         </div>
+        <details class="m0-warnbox" id="m0WarnBox" hidden><summary id="m0WarnSum"></summary><ul class="m0-warnlist" id="m0WarnList"></ul></details>
         <div class="m0-pagebar" id="m0PageBar"></div>
         <div class="m0-single" id="m0Single"><div class="m0-shot" id="m0ShotSingle"></div></div>
         <div class="m0-ab" id="m0Ab" hidden>
@@ -1959,10 +1960,34 @@ function renderShots() {
   const rhSingle = E('m0RhdSingle'); if (rhSingle) rhSingle.hidden = !!v.ab;
   const swTask = curTask(); const swA = curArtifact();
   const swBusy = !!(S.rever && swTask && S.rever.taskId === swTask.id);
-  const hintEl = E('m0RhdHint'); if (hintEl) {
+  const hintEl = E('m0RhdHint');
+  // 交互还原提示的展开状态在自动刷新时保留：内容未变不重建列表（details.open 不动）
+  const _ixSum = (!v.ab && swA && swA.status === 'done') ? swA.interactionSummary : null;
+  const _warnBox = E('m0WarnBox');
+  if (_warnBox) {
+    const _ws = (!v.ab && swA && swA.status === 'done' && Array.isArray(swA.warnings)) ? swA.warnings.filter(w => w && String(w).trim()) : [];
+    if (_ws.length) {
+      _warnBox.hidden = false;
+      const _sum = E('m0WarnSum');
+      const _d = _ixSum && typeof _ixSum === 'object' ? _ixSum : {};
+      const _head = L('交互还原提示：检测 ' + (Number(_d.detected) || 0) + ' · 转换 ' + (Number(_d.converted) || 0) + ' · 未转换 ' + (Number(_d.dropped) || 0) + ' · ' + _ws.length + ' 条说明',
+        'Conversion notes: detected ' + (Number(_d.detected) || 0) + ' · converted ' + (Number(_d.converted) || 0) + ' · not converted ' + (Number(_d.dropped) || 0) + ' · ' + _ws.length + ' notes');
+      if (_sum) _sum.textContent = _head;
+      const _key = _ws.join('\n');
+      if (_warnBox.dataset.k !== _key) {
+        _warnBox.dataset.k = _key;
+        const _ul = E('m0WarnList');
+        if (_ul) { _ul.innerHTML = ''; for (const w of _ws) { const li = document.createElement('li'); li.textContent = String(w); _ul.appendChild(li); } }
+      }
+      if (hintEl) hintEl.title = _ws.join('\n');
+    } else {
+      _warnBox.hidden = true; _warnBox.open = false; _warnBox.dataset.k = '';
+    }
+  }
+  if (hintEl) {
     let h = (!v.ab && swA) ? (swBusy ? '正在用 Axure ' + S.rever.to + ' 重新生成…' : (swA.status && swA.status !== 'done' ? artStatusText(swA) : (swA.rpVersionUsed ? (swA.bytes ? fmtBytes(swA.bytes) : '') : ''))) : '';
     // 交互摘要（interactionSummary）：产物完成时结果页头部最少展示一行，交互丢失/被丢弃从此可见
-    const ix = (!v.ab && swA && swA.status === 'done') ? swA.interactionSummary : null;
+    const ix = _ixSum;
     if (ix && typeof ix === 'object') {
       const warnN = Number(ix.warningsCount || (Array.isArray(ix.warnings) ? ix.warnings.length : 0)) || 0;
       const ixTxt = L(' · 交互 ' + (Number(ix.actions) || 0) + ' 个动作 / ' + (Number(ix.interactiveWidgets) || 0) + ' 个交互元件' + (warnN ? ' · ' + warnN + ' 条交互告警' : ''),

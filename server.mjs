@@ -4460,9 +4460,14 @@ async function buildOfflineLiveBundle(html, sourcePath, outRoot, title) {
   };
   const saveUrl = async (raw) => {
     const u = String(raw || '').trim();
-    if (!u || /^(data:|blob:|#|javascript:|mailto:|tel:)/i.test(u)) return null;
+    if (!u || /^(data:|blob:|#|javascript:|mailto:|tel:|%23)/i.test(u)) return null;
     let abs;
     try { abs = new URL(u, pathToFileURL(sourcePath).href).href; } catch { return null; }
+    // 同页片段（#g、%23g 解出来的 ...page.html#g）不是外部资源：不获取也不记缺失。
+    try {
+      const au = new URL(abs), su = new URL(pathToFileURL(sourcePath).href);
+      if (au.hash && au.origin === su.origin && au.pathname === su.pathname) return null;
+    } catch {}
     if (cache.has(abs)) return cache.get(abs);
     try {
       const buf = await fetchBuf(abs);
@@ -4471,6 +4476,7 @@ async function buildOfflineLiveBundle(html, sourcePath, outRoot, title) {
       if (ext === '.css') {
         let css = buf.toString('utf8');
         css = await replaceAsync(css, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (m0, q, ru) => {
+          if (/^(data:|#|%23)/i.test(ru)) return m0;
           const r = await saveUrl(new URL(ru, abs).href);
           return r ? `url("${r}")` : m0;
         });
@@ -4481,7 +4487,7 @@ async function buildOfflineLiveBundle(html, sourcePath, outRoot, title) {
       const rel = saveBuffer(buf, ext);
       cache.set(abs, rel);
       return rel;
-    } catch { missing.push(u); return null; }
+    } catch { if (/^(https?|file):/i.test(abs)) missing.push(u); return null; }
   };
   let outHtml = String(html);
   outHtml = await replaceAsync(outHtml, /(<script\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, async (m0, pre, q, u) => {
@@ -4497,10 +4503,15 @@ async function buildOfflineLiveBundle(html, sourcePath, outRoot, title) {
   outHtml = await replaceAsync(outHtml, /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, async (m0, pre, q, u) => {
     const r = await saveUrl(u); return r ? pre + q + r + q : m0;
   });
-  outHtml = await replaceAsync(outHtml, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (m0, q, u) => {
-    if (/^(data:|#)/i.test(u)) return m0;
+  // url(...) 只在 CSS 上下文里处理：<style> 块和 style="" 属性。
+  // 不能扫整份 HTML —— 内联 <script> 里的 URL.createObjectURL(blob) 会被当成 url(blob) 误报缺失，
+  // data:image/svg+xml,...fill='url(%23g)' 里的 svg 内部片段引用也会被误当外部资源（u9/u10 误报）。
+  const replaceCssUrls = async (css) => replaceAsync(css, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (m0, q, u) => {
+    if (/^(data:|blob:|#|%23)/i.test(u)) return m0;
     const r = await saveUrl(u); return r ? `url("${r}")` : m0;
   });
+  outHtml = await replaceAsync(outHtml, /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi, async (m0, a, body, c) => a + (await replaceCssUrls(body)) + c);
+  outHtml = await replaceAsync(outHtml, /(\bstyle\s*=\s*)(["'])([\s\S]*?)\2/gi, async (m0, pre, q, css) => pre + q + (await replaceCssUrls(css)) + q);
   const indexPath = join(dir, 'index.html');
   writeFileSync(indexPath, outHtml, 'utf8');
   return { dir, indexPath, url: pathToFileURL(indexPath).href, assets: saved.length, missing, bytes: Buffer.byteLength(outHtml) };
@@ -6288,6 +6299,13 @@ async function detectViews(htmlPath, baseOpts, sharedBrowser = null) {
         if (pagerAttr >= 1 && (numeric >= 1 || navWord >= 1)) return 'pagination';
         if (numeric >= 2 && navWord >= 1) return 'pagination';
         if (filterAttr >= Math.max(2, Math.ceil(clicky.length * 0.6))) return 'filter';
+        // 状态切换组（aria-pressed 按钮组 / 共用同一状态 data-* 的按钮组，如 u2 的月付/年付）不是页面级视图：
+        // 它切的是同一页里的状态（价格/文案/面板），应留在单页里由探针采集文本/显隐变化。
+        try {
+          if (clicky.every(k => k.hasAttribute('aria-pressed'))) return 'toggle';
+          const stateAttr = /^data-(billing|period|plan|cycle|pricing|mode|option|toggle|switch|theme)(-|$)/i;
+          if (clicky.every(k => Array.from(k.attributes || []).some(a => stateAttr.test(a.name)))) return 'toggle';
+        } catch (e) {}
         return '';
       };
       for (const el of document.querySelectorAll('*')) {

@@ -2104,7 +2104,8 @@
     "文件名包含非法字符（\\ / : * ? \" < > |）或 Windows 保留名": "The file name contains illegal characters (\\ / : * ? \" < > |) or a Windows reserved name.",
     "最多 500 个文件 · 单个 ≤ 8 MB · 共 ≤ 40 MB · 最多 12 层目录": "Up to 500 files · ≤ 8 MB each · ≤ 40 MB total · up to 12 folder levels",
     "在右侧勾选要保留的画面，再点「生成 Axure 原型」。": "Pick the views to keep on the right, then click “Generate Axure prototype”.",
-    "右边显示 AI 增强进度与结果；可随时切换 Axure 版本重转。": "The right side shows AI enhancement progress and results; you can switch the Axure version and regenerate anytime."
+    "右边显示 AI 增强进度与结果；可随时切换 Axure 版本重转。": "The right side shows AI enhancement progress and results; you can switch the Axure version and regenerate anytime.",
+    "简单页面约 15–30 秒，复杂页面可能 1–2 分钟": "Simple pages take about 15–30 s; complex pages may take 1–2 minutes"
   },
   "patterns": [
     {

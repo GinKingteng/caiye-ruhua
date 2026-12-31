@@ -98,6 +98,39 @@ async function probeDynamicOverlays() {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const raf = () => new Promise(r => requestAnimationFrame(() => r()));
   const tick = async (ms) => { await raf(); await raf(); await sleep(ms); await raf(); };
+  const raf2 = () => new Promise(r => requestAnimationFrame(() => r()));
+  // 等价提速：等「条件成立」而不是死等固定毫秒（命中即返回；超时仍等满原等待）。
+  const waitFor = async (cond, maxMs, stepMs = 24) => {
+    if (window.__ZI_PROBE_LEGACY_WAIT__) { await tick(maxMs); try { return !!cond(); } catch (e) { return false; } }
+    const t0 = Date.now();
+    try { if (cond()) { await raf2(); return true; } } catch (e) {}
+    while (Date.now() - t0 < maxMs) {
+      await sleep(stepMs);
+      try { if (cond()) { await raf2(); return true; } } catch (e) {}
+    }
+    try { return !!cond(); } catch (e) { return false; }
+  };
+  // 等「点击引起的 DOM 变动」静默：观察器必须在点击前挂上（同步 DOM 改动也要计入）。
+  // 一次都没有变动 → 仍等满 maxMs（保底：延时定时器才出浮层的页面不受影响）；
+  // 有变动 → 最后一次变动后 70ms 无新变动即继续（不再死等 380~520ms）。
+  const observeStart = () => {
+    const st = { last: -1, mutations: 0, mo: null };
+    try {
+      st.mo = new MutationObserver((recs) => { st.mutations += recs.length; st.last = Date.now(); });
+      st.mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    } catch (e) {}
+    return st;
+  };
+  const observeEnd = async (st, maxMs) => {
+    if (window.__ZI_PROBE_LEGACY_WAIT__) { try { if (st.mo) st.mo.disconnect(); } catch (e) {} await tick(maxMs); return; }
+    const t0 = Date.now();
+    while (Date.now() - t0 < maxMs) {
+      await sleep(24);
+      if (st.mutations > 0 && st.last >= 0 && Date.now() - st.last >= 70) break;
+    }
+    try { if (st.mo) st.mo.disconnect(); } catch (e) {}
+    if (st.mutations > 0) await raf2();
+  };
   const vis = el => {
     if (!el || el.nodeType !== 1 || !el.isConnected) return false;
     const tag = el.tagName;
@@ -171,6 +204,36 @@ async function probeDynamicOverlays() {
     } catch (e) {}
     return map;
   };
+  // 页面级可见文本快照（叶子文本元素）与差异：用于 aria-pressed 状态切换组（u2 月付/年付改价格/说明）
+  const __ancMap = {};
+  const __snapVisibleTexts = () => {
+    const map = {};
+    try {
+      const q = [document.body];
+      while (q.length) {
+        const cur = q.pop();
+        if (!cur || cur.nodeType !== 1) continue;
+        const tg = cur.tagName;
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SVG|PATH)$/.test(tg)) continue;
+        for (const ch of cur.children) q.push(ch);
+        if (cur.children && cur.children.length) continue;
+        if (!vis(cur)) continue;
+        let own = '';
+        for (const n of cur.childNodes) if (n.nodeType === 3) { const tx = String(n.nodeValue || '').trim(); if (tx) own += (own ? ' ' : '') + tx; }
+        if (!own) continue;
+        const id2 = ensureId(cur);
+        map[id2] = String(cur.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+        // 行内 span（如 u2 的价格数字）会被合并进父段落的文字元件；父元素也补 id，Node 侧可先试父容器节点
+        try { const par = cur.parentElement; if (par && par !== document.body && par !== document.documentElement) __ancMap[id2] = ensureId(par); } catch (e) {}
+      }
+    } catch (e) {}
+    return map;
+  };
+  const __diffTexts = (a, b) => {
+    const d = [];
+    for (const k of Object.keys(b)) if (Object.prototype.hasOwnProperty.call(a, k) && a[k] !== b[k]) d.push({ domId: k, text: b[k], from: a[k], ...(__ancMap[k] ? { parentId: __ancMap[k] } : {}) });
+    return d;
+  };
   // 新出现的、最外层的可见容器（过滤 toast/tooltip 与过小的碎片）
   const appearedTop = (before) => {
     const appeared = [];
@@ -223,7 +286,7 @@ async function probeDynamicOverlays() {
     if (closer) {
       const cid = ensureId(closer);
       try { closer.click(); } catch (e) {}
-      await tick(260);
+      await waitFor(() => !vis(el), 260);
       if (!vis(el) && record) record.push({ kind: 'probe-hide', event: 'click', triggerId: cid, targetIds: [el.id], hideTargetIds: [], initiallyHidden: false });
     }
     if (vis(el)) await dismissEscape();
@@ -246,6 +309,43 @@ async function probeDynamicOverlays() {
       if (!roleHint && !/modal|dialog|overlay|drawer|popup|lightbox/.test(name)) return false;
       return !!(el.querySelector && el.querySelector('button,input,select,textarea,canvas,table'));
     });
+    // ── 3b. aria-pressed 状态切换组（如 u2 月付/年付）：点击只改页面内文本/状态，不拆页、不弹层 ──
+    if (!out.dirty) {
+      try {
+        const groups = new Map();
+        for (const b of Array.from(document.querySelectorAll('button,[role="button"],[aria-pressed]'))) {
+          if (!vis(b) || !b.hasAttribute('aria-pressed')) continue;
+          const par = b.parentElement; if (!par) continue;
+          if (!groups.has(par)) groups.set(par, []);
+          groups.get(par).push(b);
+        }
+        for (const [, btns] of groups) {
+          if (out.dirty) break;
+          if (btns.length < 2 || btns.length > 8) continue;
+          const base = btns.find(b => b.getAttribute('aria-pressed') === 'true') || null;
+          const clickW = async (b) => { const st = observeStart(); try { b.click(); } catch (e) {} await observeEnd(st, 380); };
+          const b0 = __snapVisibleTexts();
+          for (const b of btns) {
+            if (!base || b === base) continue;
+            await clickW(b);
+            const after = __snapVisibleTexts();
+            const diffs = __diffTexts(b0, after);
+            if (diffs.length) out.interactions.push({ kind: 'probe-statetext', event: 'click', triggerId: ensureId(b), setTexts: diffs.slice(0, 40), initiallyHidden: false });
+            await clickW(base);
+          }
+          if (base) {
+            const other = btns.find(b => b !== base);
+            await clickW(other);
+            const b1 = __snapVisibleTexts();
+            await clickW(base);
+            const b2 = __snapVisibleTexts();
+            const diffs = __diffTexts(b1, b2);
+            if (diffs.length) out.interactions.push({ kind: 'probe-statetext', event: 'click', triggerId: ensureId(base), setTexts: diffs.slice(0, 40), initiallyHidden: false });
+          }
+        }
+      } catch (e) { out.notes.push('pressed-toggle-error:' + String((e && e.message) || e)); }
+    }
+
     if (!hasHiddenOverlay) { out.notes.push('no-hidden-overlay-candidate'); return out; }
     out.ran = true;
     // 探针会真的点按钮、派发右键：如果页面因此切了视图、换了内容（导航跳转、筛选、提交…），
@@ -316,8 +416,9 @@ async function probeDynamicOverlays() {
       const r = target.getBoundingClientRect();
       const cx = (target === document.body) ? Math.round(window.innerWidth / 2) : Math.max(1, Math.min(window.innerWidth - 2, r.left + r.width / 2));
       const cy = (target === document.body) ? Math.round(window.innerHeight / 2) : Math.max(1, Math.min(window.innerHeight - 2, r.top + r.height / 2));
+      const _stc = observeStart();
       target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 2, buttons: 2 }));
-      await tick(260);
+      await observeEnd(_stc, 260);
       return { cx, cy };
     };
 
@@ -460,9 +561,18 @@ async function probeDynamicOverlays() {
       const __txt0 = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const before = visSet();
       const beforeTok0 = tokOf();
-      try { el.click(); } catch (e) { continue; }
-      // 弹窗内容可能在 rAF 里初始化图表/数据，多等一会儿让 canvas 渲染稳定
-      await tick(520);
+      const _st520 = observeStart();
+      const _tClick = Date.now();
+      try { el.click(); } catch (e) { try { if (_st520.mo) _st520.mo.disconnect(); } catch (e2) {} continue; }
+      // 弹窗内容可能在 rAF 里初始化图表/数据：DOM 静默后再多等一帧（observeEnd 已含 70ms 静默窗）
+      await observeEnd(_st520, 520);
+      // CSS 过渡（如 u4 订单详情 .detail 的 scale(.97)→scale(1)）不触发 DOM 变动，但会改变量测尺寸；
+      // 等 document.getAnimations() 的动画跑完（仍受原 520ms 等待预算约束），再留一小段布局稳定窗。
+      try {
+        const left = 520 - (Date.now() - _tClick);
+        if (left > 0) await waitFor(() => { try { const as = document.getAnimations ? document.getAnimations() : []; return !as || as.every(a => a.playState !== 'running'); } catch (e) { return true; } }, left);
+      } catch (e) {}
+      await tick(90);
       const __txt1 = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const ov = overlayOn(before);
       const opened = ov.roots;
@@ -486,8 +596,9 @@ async function probeDynamicOverlays() {
         // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
         // 否则才按 drifted 判切页（原行为）。不这样做的话，候选阶段点一下折叠按钮就会把页面判成切页、丢掉整次探针。
         const afterVis = visSet();
+        const _st420 = observeStart();
         try { el.click(); } catch (e) {}
-        await tick(420);
+        await observeEnd(_st420, 420);
         if (tokOf().join('\u0001') === beforeTok0.join('\u0001')) {
           const changed = [];
           for (const e of before) if (!afterVis.has(e)) changed.push(e);
@@ -517,8 +628,9 @@ async function probeDynamicOverlays() {
       const hiddenRoots = () => opened.every(r => !vis(r));
       // 再点一次同一触发器：若浮层全部收回去 → 这是 toggle 型（u7 查看详情/收起详情），
       // 不是「找内部关闭控件」型；否则原代码会去浮层内部找 closer（找不到「立即申请」以外的按钮）→ dirty 丢掉整次探针。
+      const _st440 = observeStart();
       try { el.click(); } catch (e) {}
-      await tick(440);
+      await observeEnd(_st440, 440);
       if (hiddenRoots() && !opened.some(isViewContainer)) {
         const tIds = opened.map(ensureId);
         const key = tid + '|' + tIds.join(',');
@@ -552,7 +664,7 @@ async function probeDynamicOverlays() {
           const b0 = visSet();
           const bTok = tokOf(), bHref = String(location.href);
           try { b.click(); } catch (e) { continue; }
-          await tick(520);
+          await waitFor(() => appearedTop(b0).length > 0, 520);
           const more = appearedTop(b0);
           if (!more.length) { out.notes.push('nested-click-no-overlay:' + bid); continue; }
           const ids2 = more.map(ensureId);
@@ -576,15 +688,18 @@ async function probeDynamicOverlays() {
       // 每个入口都「重新打开 → 关闭」一次验证：只有真的能把浮层关掉的控件才记成 probe-hide。
       const hidden = () => opened.every(r => !vis(r));
       const reopen = async () => {
-        if (hidden()) { try { el.click(); } catch (e) {} await tick(340); }
+        if (hidden()) { try { el.click(); } catch (e) {} await waitFor(() => opened.every(r => vis(r)), 340); }
         return opened.every(r => vis(r));
       };
-      const clickCloses = async (c) => { try { c.click(); } catch (e) {} await tick(260); return hidden(); };
+      const clickCloses = async (c) => { try { c.click(); } catch (e) {} await waitFor(hidden, 260); return hidden(); };
       const aref = () => targetIds.slice().sort().join(',');
       const recordHide = (trg) => {
         const trgId = ensureId(trg);
-        if (out.interactions.some(ix => ix.kind === 'probe-hide' && ix.triggerId === trgId && (ix.targetIds || []).slice().sort().join(',') === aref())) return;
-        out.interactions.push({ kind: 'probe-hide', event: 'click', triggerId: trgId, targetIds: targetIds.slice(), hideTargetIds: [], initiallyHidden: false });
+        const existed = out.interactions.find(ix => ix.kind === 'probe-hide' && ix.triggerId === trgId && (ix.targetIds || []).slice().sort().join(',') === aref());
+        if (existed) return existed;
+        const rec = { kind: 'probe-hide', event: 'click', triggerId: trgId, targetIds: targetIds.slice(), hideTargetIds: [], initiallyHidden: false };
+        out.interactions.push(rec);
+        return rec;
       };
       const cacheKey = aref();
       const cached = closeCache.get(cacheKey);
@@ -633,14 +748,64 @@ async function probeDynamicOverlays() {
       for (const c of confirmClosers) {
         if (out.dirty) break;
         if (!(await reopen())) break;
+        // 确认按钮可能带页面副作用（u10 确认退出：昵称→未登录、uid 文案→提示语、会员标签隐藏、toast 提示）。
+        // 点前拍可见文本快照与内联 style，点后把变化记进这条 probe-hide（setTexts/hideDomIds/showTexts），
+        // 再把页面还原回初始态：二次采集才能采到初始页面，同时让 toast 以隐藏带文案的元件入稿。
+        const beforeT = __snapVisibleTexts();
+        // 轻提示（toast/snackbar）不算页面文本变化：安全关闭（如「取消」）可能刚弹过「已取消」。
+        // 从 before 快照里排除提示容器，确认后可见的提示才会落进 appearedT → 生成 set-text+show+wait+hide。
+        try {
+          for (const k of Object.keys(beforeT)) {
+            const el2 = document.getElementById(k);
+            if (el2 && /toast|snackbar|notification/i.test(String(el2.id || '') + ' ' + String(el2.className || '') + ' ' + String((el2.parentElement && el2.parentElement.className) || ''))) delete beforeT[k];
+          }
+        } catch (e) {}
+        const styleSnap = new Map();
+        try { for (const el2 of document.querySelectorAll('[id]')) styleSnap.set(el2.id, el2.getAttribute('style')); } catch (e) {}
         const ok = await clickCloses(c);
         if (ok) {
-          recordHide(c);
+          const rec = recordHide(c);
           const nowTok = tokOf();
           if (String(location.href) === initialHref && nowTok.join('\u0001') !== initialTok.join('\u0001')) {
-            initialTok = nowTok;
-            out.sideEffect = true;
+            const afterT = __snapVisibleTexts();
+            const diffs = __diffTexts(beforeT, afterT);
+            const inOpened = (id) => { const el2 = document.getElementById(id); return !!(el2 && opened.some(r => r.contains(el2))); };
+            if (diffs.length) rec.setTexts = diffs.slice(0, 20);
+            const gone = Object.keys(beforeT).filter(k => !(k in afterT) && !inOpened(k));
+            if (gone.length) {
+              const els2 = gone.map(k => [k, document.getElementById(k)]).filter(x => x[1]);
+              const topGone = els2.filter(([k, el2]) => !els2.some(([k2, el3]) => k2 !== k && el3.contains(el2)));
+              rec.hideDomIds = topGone.map(([k]) => k).slice(0, 12);
+            }
+            const appearedT = Object.keys(afterT).filter(k => !(k in beforeT));
+            if (appearedT.length) {
+              rec.showTexts = [];
+              for (const k of appearedT.slice(0, 6)) {
+                const el2 = document.getElementById(k); if (!el2) continue;
+                rec.showTexts.push({ domId: k, text: String(afterT[k] || '') });
+                try {
+                  el2.classList.remove('show', 'visible', 'active', 'open');
+                  el2.setAttribute('data-zi-toast-restore', '1');
+                  el2.setAttribute('data-zi-toast-text', String(afterT[k] || ''));
+                  el2.textContent = '';
+                } catch (e) {}
+              }
+            }
+            // 还原确认造成的页面侧副作用，保持初始页签名
+            for (const d2 of diffs) {
+              const el2 = document.getElementById(d2.domId);
+              if (el2) { try { el2.textContent = d2.from; } catch (e) {} }
+            }
+            for (const k of (rec.hideDomIds || [])) {
+              const el2 = document.getElementById(k);
+              if (!el2) continue;
+              try {
+                const orig = styleSnap.get(k);
+                if (orig == null) el2.removeAttribute('style'); else el2.setAttribute('style', orig);
+              } catch (e) {}
+            }
             out.notes.push('side-effect-closer:' + (c.id || clsOf(c).slice(0, 16)));
+            // 页面已还原：不标 sideEffect，让调用方做二次采集（带 id 的节点与隐藏 toast 入稿）
           }
         } else {
           out.notes.push('closer-no-hide:' + (c.id || clsOf(c).slice(0, 16)));
@@ -699,19 +864,19 @@ async function probeDynamicOverlays() {
         const tid = ensureId(tel); const targetId = ensureId(target);
         const beforeVis = vis(target);
         try { tel.click(); } catch (e) { continue; }
-        await tick(260);
+        await waitFor(() => vis(target) !== beforeVis, 260);
         const afterVis = vis(target);
         if (afterVis === beforeVis) { out.notes.push('toggle-no-change:' + tid); continue; }
         // 候选阶段已经把它当 toggle 记过（u7 查看详情）：不重复记录（重复的 toggle 会把显示/隐藏抵掉），只恢复状态
         if (out.interactions.some(ix => ix.kind === 'probe-toggle' && ix.triggerId === tid && (ix.targetIds || []).includes(targetId))) {
           try { tel.click(); } catch (e) {}
-          await tick(200);
+          await waitFor(() => vis(target) === beforeVis, 200);
           continue;
         }
         out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: [targetId], hideTargetIds: [], initiallyHidden: !beforeVis });
         // 再点一次恢复初始状态，避免把页面留在展开/收起态影响后续探测和二次采集
         try { tel.click(); } catch (e) {}
-        await tick(200);
+        await waitFor(() => vis(target) === beforeVis, 200);
         if (vis(target) !== beforeVis) { out.notes.push('toggle-restore-failed:' + tid); }
       }
     }
@@ -750,8 +915,9 @@ async function probeDynamicOverlays() {
           const btn = btns[mi];
           const bid = ensureId(btn);
           const b4 = visSet();
+          const _stm = observeStart();
           try { btn.click(); } catch (e) { continue; }
-          await tick(520);
+          await observeEnd(_stm, 520);
           const more = appearedTop(b4);
           const menuStill = vis(menu);
           if (more.length) {
@@ -771,7 +937,7 @@ async function probeDynamicOverlays() {
         // 收起菜单：点一下 body（document 级 click 监听会隐藏）
         if (vis(menu)) {
           try { document.body.click(); } catch (e) {}
-          await tick(220);
+          await waitFor(() => !vis(menu), 220);
         }
         if (vis(menu)) await dismissEscape();
         if (vis(menu)) { out.dirty = true; out.notes.push('menu-dismiss-failed'); }
@@ -794,9 +960,17 @@ async function probeDynamicOverlays() {
         preparedKeys.add(pKey);
         const tel = document.getElementById(primary.triggerId);
         if (!tel || !vis(tel)) { out.notes.push('prepare-skip:' + primary.triggerId); continue; }
+        const _tPrep = Date.now();
         try { tel.click(); } catch (e) {}
-        await tick(600);
         const t0 = primary.targetIds[0] ? document.getElementById(primary.targetIds[0]) : null;
+        await waitFor(() => t0 && vis(t0), 600);
+        // 浮层可见 ≠ 稳了：CSS 过渡（u4 订单详情 scale(.97)→1，180ms）还在改量测尺寸；
+        // 等动画跑完再采集（仍受原 600ms 等待预算约束），否则二次采集量到的是过渡中的尺寸。
+        try {
+          const left = 600 - (Date.now() - _tPrep);
+          if (left > 0) await waitFor(() => { try { const as = document.getAnimations ? document.getAnimations() : []; return !as || as.every(a => a.playState !== 'running'); } catch (e) { return true; } }, left);
+        } catch (e) {}
+        await tick(70);
         if (t0 && vis(t0)) { out.preparedSteps.push({ type: 'click', id: primary.triggerId }); out.prepared = true; }
         else out.notes.push('prepare-missed:' + primary.triggerId);
       }
@@ -2977,9 +3151,41 @@ async function extractInBrowserDom() {
               }
             }
           } catch (e) {}
+          // 静态文案为空（JS 运行时才写入，u3 模式）：真实点一次提交读出错误文案并保留在隐藏占位里，
+          // 随后还原类/输入值/样式（占位仍是初始隐藏），这样它能作为初始隐藏元件入稿，校验 show 才有文字可显示。
+          if (fields.some(f => f.errorDomId && !String(f.errorText || '').trim())) {
+            try {
+              const targets2 = fields.filter(f => f.errorDomId && !String(f.errorText || '').trim())
+                .map(f => ({ f, el: document.getElementById(f.errorDomId) })).filter(x => x.el);
+              if (targets2.length) {
+                const allEls = [form, ...form.querySelectorAll('*')];
+                const clsSnap = new Map(allEls.map(e2 => [e2, e2.getAttribute('class')]));
+                const valSnap = new Map([...controls].map(e2 => [e2, (e2.type === 'checkbox' || e2.type === 'radio') ? e2.checked : e2.value]));
+                const stSnap = targets2.map(({ el }) => ({ el, style: el.getAttribute('style'), hidden: el.hasAttribute('hidden'), cls: el.getAttribute('class'), text: el.textContent }));
+                let fired = false;
+                try { if (submits && submits[0] && typeof submits[0].click === 'function') { submits[0].click(); fired = true; } } catch (e) {}
+                if (!fired) { try { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); } catch (e) {} }
+                await new Promise(r => setTimeout(r, 150));
+                for (const { f } of targets2) {
+                  const e2 = document.getElementById(f.errorDomId);
+                  if (e2) f.errorText = String(e2.innerText || e2.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+                }
+                for (const e2 of allEls) { try { const c = clsSnap.get(e2); if (c == null) e2.removeAttribute('class'); else e2.setAttribute('class', c); } catch (e) {} }
+                for (const [e2, v] of valSnap) { try { if (e2.type === 'checkbox' || e2.type === 'radio') e2.checked = v; else e2.value = v; } catch (e) {} }
+                for (const it of stSnap) {
+                  try {
+                    const ent = targets2.find(x => x.el === it.el);
+                    if (it.style == null) it.el.removeAttribute('style'); else it.el.setAttribute('style', it.style);
+                    if (it.hidden) it.el.setAttribute('hidden', ''); else it.el.removeAttribute('hidden');
+                    if (it.cls == null) it.el.removeAttribute('class'); else it.el.setAttribute('class', it.cls);
+                    it.el.textContent = (ent && String(ent.f.errorText || '').trim()) ? ent.f.errorText : (it.text || '');
+                  } catch (e) {}
+                }
+              }
+            } catch (e) {}
+          }
           const targetIds = [];
-          // 错误提示文案为空（脚本运行时写入）的占位 span 没有尺寸、不会入稿；不要把它放进目标列表，
-          // 否则 applyImportedInteractions 的「目标元件缺失」判断会把整个表单交互丢弃。
+          // 错误提示文案仍为空（例如运行时才创建或没有可发现的占位）的字段不进目标列表，避免整个表单交互被丢弃。
           for (const f of fields) if (f.errorDomId && String(f.errorText || '').trim()) targetIds.push(f.errorDomId);
           let successDomId = null;
           if (okEl) { successDomId = ixId(okEl); targetIds.push(successDomId); }
@@ -4405,11 +4611,16 @@ async function extractInBrowserDom() {
         // 不凭空造空元件；这类动态内容不在本包保证范围。
         const probeText = String(el.textContent || '').replace(/\s+/g, ' ').trim();
         const hasPayload = probeText.length > 0
+          || !!(el.hasAttribute && el.hasAttribute('data-zi-toast-restore'))
           || !!el.querySelector('input:not([type="hidden"]),select,textarea,button,img,svg,canvas,[role="button"],[role="dialog"]');
         if (!hasPayload) return null;
         if (hiddenIncludedEls.has(el)) return null;
         if (hiddenIncludedEls.size >= MAX_HIDDEN_BLOCKS) return null;
         hiddenIncludedEls.add(el);
+        // 探针记录过的轻提示（u10 toast）：二次采集时把它的文案注回文本节点，生成文本类元件；
+        // 空盒子上 set-text 会被 rp1 校验拒绝（E_TARGET_TYPE: set-text requires label/paragraph/button/badge/input/textarea）。
+        const _toastTx = el.getAttribute && el.getAttribute('data-zi-toast-text');
+        if (_toastTx && !String(el.textContent || '').trim()) { try { el.textContent = _toastTx; } catch (e) {} }
         const restore = hiddenReveal(el);
         let node = null;
         hiddenCollectDepth++;
@@ -5814,6 +6025,48 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       state.parentOf?.set(n.id, root);
     } catch (e) {}
   };
+  // 文本变化 → set-text 的（目标节点，新文本）：优先按 domId；行内 span 被合并进段落时，
+  // 按旧文案在 scope 内找到包含它的最小文字元件，把旧文案整段替换成新文案。
+  const pickTextTarget = (st, scopeRoots) => {
+    const text = String(st.text == null ? '' : st.text);
+    const from = st.from != null ? String(st.from) : '';
+    const n0 = nodeOf(st.domId) || (st.parentId ? nodeOf(st.parentId) : null);
+    if (n0) {
+      const tx0 = String(n0.text == null ? '' : n0.text);
+      // 目标元件文本含旧文案 → 旧→新替换；已是新文案（默认态）→ 写它自己的文本；否则直接写新文案
+      if (from && tx0.includes(from) && tx0 !== from) return { n: n0, text: tx0.split(from).join(text) };
+      if (tx0.includes(text)) return { n: n0, text: tx0 };
+      return { n: n0, text: tx0 && from && tx0.length > from.length ? tx0.split(from).join(text) : text };
+    }
+    if (!from) return null;
+    const roots = scopeRoots && scopeRoots.length ? scopeRoots : [state.rootNode];
+    const cands = [];
+    for (const root of roots) for (const t of subtreeOf([root])) {
+      if (!t || (t.type !== 'label' && t.type !== 'paragraph' && t.type !== 'button')) continue;
+      const tx = String(t.text == null ? '' : t.text);
+      if (tx.includes(from)) cands.push(t);
+    }
+    if (cands.length) {
+      cands.sort((a, b) => String(a.text).length - String(b.text).length);
+      const nn = cands[0];
+      return { n: nn, text: String(nn.text == null ? '' : nn.text).split(from).join(text) };
+    }
+    // 过渡后的文案恰好就是原生稿的默认文本（如 u2 年付→月付回到默认月付态）：from 是另一状态的文本、
+    // 找不到；改按新文案匹配默认节点，set-text 写它自己的默认文本，用于从另一状态切回来。
+    if (text) {
+      const cands2 = [];
+      for (const root of roots) for (const t of subtreeOf([root])) {
+        if (!t || (t.type !== 'label' && t.type !== 'paragraph' && t.type !== 'button')) continue;
+        const tx = String(t.text == null ? '' : t.text);
+        if (tx.includes(text)) cands2.push(t);
+      }
+      if (cands2.length) {
+        cands2.sort((a, b) => String(a.text).length - String(b.text).length);
+        return { n: cands2[0], text: String(cands2[0].text == null ? '' : cands2[0].text) };
+      }
+    }
+    return null;
+  };
   // 预先算出「初始隐藏」的整棵子树（右键动作分发时要把这些浮层内部的元件排除掉）
   const initialHiddenIds = new Set();
   for (const ix of interactions) {
@@ -6003,7 +6256,9 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       }
       if (!inputish) continue;
       if (f.minLength > 0) pushViolation(f, { op: '<', left: { fn: 'length', args: [textRef(f)] }, right: f.minLength }, `${label}长度不足 ${f.minLength} 位：显示错误提示`);
-      if (f.maxLength > 0) pushViolation(f, { op: '>', left: { fn: 'length', args: [textRef(f)] }, right: f.maxLength }, `${label}超过 ${f.maxLength} 位：显示错误提示`);
+      // 多行备注的 HTML maxlength 由浏览器自己限制（源页对它没有 JS 校验也没有提示位），不生成只会 focus 的“超长”空用例/告警
+      const maxAttrOnlyNoHint = f.type === 'textarea' && !f.errorDomId && !f.required;
+      if (f.maxLength > 0 && !maxAttrOnlyNoHint) pushViolation(f, { op: '>', left: { fn: 'length', args: [textRef(f)] }, right: f.maxLength }, `${label}超过 ${f.maxLength} 位：显示错误提示`);
       if (f.type === 'email') {
         const valid = astAnd({ fn: 'contains', args: [textRef(f), '@'] }, { fn: 'contains', args: [textRef(f), '.'] });
         pushViolation(f, { fn: 'not', args: [valid] }, `${label}格式不正确：显示错误提示`);
@@ -6296,7 +6551,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     const trigger = nodeOf(ix.triggerId);
     const targets = (ix.targetIds || []).map(nodeOf);
     const others = (ix.otherTargetIds || []).map(nodeOf);
-    const missingTarget = !targets.length || targets.some(t => !t);
+    const missingTarget = ix.kind !== 'probe-statetext' && (!targets.length || targets.some(t => !t));
     if (!trigger || missingTarget) {
       report.dropped++;
       report.items.push({
@@ -6338,6 +6593,34 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       const totalCases = cases.reduce((n, g) => n + g.cases.length, 0);
       report.items.push({ kind: 'form', trigger: trigger.id, status: 'converted', cases: totalCases,
         conditionalCases: cases.reduce((n, g) => n + g.cases.filter(c => c.when).length, 0), event: 'click' });
+      // 成功块里的「重新填写一份 / 再提交一份需求」：点击后显示表单、隐藏成功块并清空字段
+      // （源页 u3/u6 都有这个按钮，之前 0 交互，演示时无法再填一次）。
+      const resetSuccessNode = ix.successDomId ? nodeOf(ix.successDomId) : null;
+      const resetFormNode = ix.formDomId ? nodeOf(ix.formDomId) : null;
+      const resetVisActs = (nd, type) => (nd ? subtreeOf([nd]).map(x => ({ type, target: x.id, duration: 0 })) : []);
+      if (resetSuccessNode) {
+        const resetBtnRe = /重新填写|再提交一份|再提交|再填|重填|重新填写一份|again|reset/i;
+        for (const b of subtreeOf([resetSuccessNode])) {
+          if (!b || b === resetSuccessNode) continue;
+          const label = String(b.text != null ? b.text : (b.name || ''));
+          if (!resetBtnRe.test(label)) continue;
+          if (b.on && b.on.click && (!Array.isArray(b.on.click) || b.on.click.length)) continue;
+          const acts = [];
+          if (resetFormNode) acts.push(...resetVisActs(resetFormNode, 'show'));
+          acts.push(...resetVisActs(resetSuccessNode, 'hide'));
+          for (const f of ix.fields || []) {
+            const n = nodeOf(f.domId);
+            if (!n) continue;
+            if (n.type === 'input' && !n.multiline) acts.push({ type: 'set-text', target: n.id, text: '' });
+            else if (n.type === 'checkbox' || n.type === 'radio') acts.push({ type: 'set-check', target: n.id, checked: false });
+            else if (n.type === 'combobox') acts.push({ type: 'set-option', target: n.id, value: String(f.defaultOption || f.defaultText || '') });
+          }
+          if (!acts.length) continue;
+          if (!b.on) b.on = {};
+          b.on.click = acts;
+          report.items.push({ kind: 'form-reset', trigger: b.id, status: 'converted', event: 'click' });
+        }
+      }
       report.converted++;
       continue;
     }
@@ -6446,41 +6729,70 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
           seenHost.add(n.id); hosts.push(n);
         }
       }
+      // 文本变化（探针记录的点击前后可见文本 diff）：u4/u5 同理，先 set-text 再显隐。
+      // 行内 span 被合并进段落时没有独立节点：按旧文案在作用域内找到包含它的最小文字元件整段替换；
+      // 同一目标被多条差异命中时按顺序在文本上替换。
+      if (Array.isArray(ix.setTexts)) {
+        const tscope = ix.kind === 'probe-hide' ? null : targets;
+        const mods = new Map();
+        for (const st of ix.setTexts) {
+          const r = pickTextTarget(st, tscope);
+          if (!r) continue;
+          const prev = mods.get(r.n.id);
+          if (prev) { const fr = String(st.from == null ? '' : st.from); if (fr) prev.text = prev.text.split(fr).join(String(st.text == null ? '' : st.text)); continue; }
+          mods.set(r.n.id, { node: r.n, text: r.text });
+        }
+        for (const { node: n, text } of mods.values()) {
+          const list = trigger.on && trigger.on[ev];
+          if (Array.isArray(list) && list.some(a => a && a.type === 'set-text' && a.target === n.id)) continue;
+          push(trigger, ev, { type: 'set-text', target: n.id, text });
+        }
+      }
       if (ix.kind === 'probe-hide') {
         const mh = maskHostOf(trigger);
-        for (const host of (mh ? [mh] : hosts)) for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
-      } else {
-        // 同一浮层被不同入口打开时内容按数据重填（u4 每行订单 / u5 每张卡片）：先 set-text 再 show。
-        if (Array.isArray(ix.setTexts)) {
-          for (const st of ix.setTexts) {
-            let n = nodeOf(st.domId);
-            let text = String(st.text == null ? '' : st.text);
-            // 行内 <span> 常被合并进所在段落（没有独立节点）：按旧文案在本浮层子树里找到包含它的段落，
-            // 用「旧文案 → 新文案」整段替换后 set-text（u4 弹窗的订单号/姓名/金额等字段）。
-            if (!n && st.from) {
-              const cands = [];
-              for (const root of targets) for (const t of subtreeOf([root])) {
-                if (!t || (t.type !== 'label' && t.type !== 'paragraph' && t.type !== 'button')) continue;
-                const tx = String(t.text == null ? '' : t.text);
-                if (tx.includes(st.from)) cands.push(t);
-              }
-              if (cands.length) {
-                cands.sort((a, b) => String(a.text).length - String(b.text).length);
-                n = cands[0];
-                text = String(n.text).split(st.from).join(text);
-              }
+        for (const host of (mh ? [mh] : hosts)) {
+          for (const id of ix.targetIds || []) eachTarget(id, tid => addHide(host, tid));
+          // 确认类关闭同时隐藏的页面可见元素（u10 确认退出后会员标签 display:none）：逐元素 hide
+          for (const id of ix.hideDomIds || []) eachTarget(id, tid => addHide(host, tid));
+          // 点击后新出现的提示条（u10 toast）：写文案 → 显示 → 停留 1800ms → 隐藏（对应源页 setTimeout 1800）
+          for (const st of (ix.showTexts || [])) {
+            const n = nodeOf(st.domId); if (!n) continue;
+            // 提示容器可能被采成 box + 子 label（u10 的 toast 就是 box「区块 40」+ 文本子块）：
+            // set-text 只能作用在文本类元件上，找容器内第一个文本子元件写文案；show/hide 作用在整个容器。
+            const isTextKind = (t) => t && (t.type === 'label' || t.type === 'paragraph' || t.type === 'button' || t.type === 'badge');
+            const tn = isTextKind(n) ? n : (subtreeOf([n]).find(isTextKind) || null);
+            if (tn && !hasAction(host, 'set-text', tn.id)) push(host, ev, { type: 'set-text', target: tn.id, text: String(st.text == null ? '' : st.text) });
+            for (const t of subtreeOf([n])) {
+              if (!hasAction(host, 'show', t.id)) push(host, ev, { type: 'show', target: t.id, duration: 0 });
             }
-            if (!n) continue;
-            const list = trigger.on && trigger.on[ev];
-            if (Array.isArray(list) && list.some(a => a && a.type === 'set-text' && a.target === n.id)) continue;
-            push(trigger, ev, { type: 'set-text', target: n.id, text });
+            const list = host.on && host.on[ev];
+            if (!(Array.isArray(list) && list.some(a => a && a.type === 'wait'))) push(host, ev, { type: 'wait', ms: 1800 });
+            for (const t of subtreeOf([n])) addHide(host, t.id);
           }
         }
+      } else {
         for (const host of hosts) {
           for (const id of ix.targetIds || []) eachTarget(id, tid => addShow(host, tid));
           for (const id of ix.hideTargetIds || []) {
             eachTarget(id, tid => addHide(host, tid));
           }
+        }
+      }
+    } else if (ix.kind === 'probe-statetext') {
+      const ev = ix.event || 'click';
+      if (Array.isArray(ix.setTexts)) {
+        const mods = new Map();
+        for (const st of ix.setTexts) {
+          const r = pickTextTarget(st, null);
+          if (!r) continue;
+          const prev = mods.get(r.n.id);
+          if (prev) { const fr = String(st.from == null ? '' : st.from); if (fr) prev.text = prev.text.split(fr).join(String(st.text == null ? '' : st.text)); continue; }
+          mods.set(r.n.id, { node: r.n, text: r.text });
+        }
+        for (const { node: n, text } of mods.values()) {
+          const list = trigger.on && trigger.on[ev];
+          if (Array.isArray(list) && list.some(a => a && a.type === 'set-text' && a.target === n.id)) continue;
+          push(trigger, ev, { type: 'set-text', target: n.id, text });
         }
       }
     } else if (ix.kind === 'probe-toggle') {
@@ -7086,6 +7398,7 @@ export async function importHtmlToRp1Spec(input, {
     if (nativeWidgets?.modals) await page.evaluate('window.__ZI_MODALS__ = true').catch(() => {});
     // 表单校验 / 弹窗复位（M4b，仅 11 且开关打开）：关着时采集结果与改动前逐字段一致（9 产物不变）
     if (nativeWidgets?.forms) await page.evaluate('window.__ZI_FORMS__ = true').catch(() => {});
+    if (process.env.ZEE_PROBE_LEGACY_WAIT) await page.evaluate('window.__ZI_PROBE_LEGACY_WAIT__ = true').catch(() => {});
     let extracted = await page.evaluate(`(${extractInBrowserDom.toString()})()`, { timeoutMs });
     _mark('extract');
     if (process.env.ZEE_DEBUG) console.error('[dbg] canvasTotal=', extracted?.canvasTotal, 'canvasSeen=', extracted?.canvasSeen, 'nodeCount=', extracted?.root ? 'has-root' : 'no-root');
@@ -7114,7 +7427,9 @@ export async function importHtmlToRp1Spec(input, {
           if (pr.meta) for (const ix of pr.interactions) ix.meta = pr.meta;
           overlayProbe = pr;
           if (process.env.ZEE_DEBUG) console.error('[dbg] overlay probe', JSON.stringify({ n: pr.interactions.length, prepared: pr.prepared, dirty: pr.dirty, notes: pr.notes }));
-          if (pr.prepared && !pr.sideEffect) {
+          if (!pr.sideEffect && !pr.dirty) {
+            // 探针在原页上补过 id 的按钮/文本（如 u2 状态切换组）需要一次二次采集才能落进可编辑树；
+            // 页面状态已被探针复原（!dirty）或已准备（prepared）都可以安全重采。
             // 探针点击/聚焦后可能残留 activeElement（如 tabindex=0 的 ? 图标带 :focus .tipbox{display:block}），
             // 直接二次采集会把原本隐藏的 tooltip 文本并进图标。采集前主动失焦。
             await page.evaluate('(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return 1; })()', { timeoutMs: 4000 }).catch(() => {});
