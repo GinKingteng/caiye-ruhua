@@ -6091,14 +6091,33 @@ function normalizeImportedTree(node, parentAbsX, parentAbsY, state) {
     const TAG_CN = { NAV:'导航', ASIDE:'侧边栏', HEADER:'页头', FOOTER:'页脚', MAIN:'主内容', SECTION:'区块', ARTICLE:'文章', FORM:'表单', TABLE:'表格', THEAD:'表头', TBODY:'表体', TR:'表格行', TD:'单元格', TH:'表头格', UL:'列表', OL:'列表', LI:'列表项', DL:'描述列表', FIGURE:'图片区', FIGCAPTION:'图注', DIALOG:'弹窗', LABEL:'标签', BUTTON:'按钮', A:'链接', INPUT:'输入框', SELECT:'下拉框', TEXTAREA:'多行文本', IMG:'图片', SVG:'图标', CANVAS:'图形', VIDEO:'视频', DETAILS:'折叠面板', SUMMARY:'折叠标题', P:'文字', SPAN:'文字', H1:'标题', H2:'标题', H3:'标题' };
     const KIND_CN = { label:'文字', image:'图片', vector:'图形', divider:'分割线', table:'表格', row:'表格行', cell:'单元格', checkbox:'复选框', radio:'单选框', button:'按钮', input:'输入框', textarea:'多行文本', combobox:'下拉框', listbox:'列表框' };
     const trimName = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 10);
+    // 语义命名（能力 5）：从子树文本补语义——区块-设置、标签-高优先级、图标-关闭、圆点、头像、缩略图
+    const subTxt = (n) => {
+      if (!n || typeof n !== 'object') return '';
+      if (typeof n.text === 'string' && n.text.trim()) return n.text;
+      for (const k of (n.children || [])) { const t = subTxt(k); if (t) return t; }
+      return '';
+    };
+    const firstTxt = trimName(subTxt(cur));
     let nm = '';
-    if (cur.kind === 'label') nm = trimName(cur.text);
-    else if (cur.kind === 'button') nm = trimName(cur.text) || '按钮';
-    else if (cur.kind === 'image') { const a = String(cur.alt || ''); nm = (a && a !== 'CANVAS_HIT' && a !== 'emoji-icon' && !a.startsWith('http')) ? trimName(a) : '图片'; }
+    if (cur.kind === 'label') nm = trimName(cur.text) || (firstTxt ? '装饰-' + firstTxt : '文字');
+    else if (cur.kind === 'button') nm = trimName(cur.text) || (cur.alt ? trimName(cur.alt) : (firstTxt ? '按钮-' + firstTxt : '按钮'));
+    else if (cur.kind === 'image') { const a = String(cur.alt || ''); nm = (a && a !== 'CANVAS_HIT' && a !== 'emoji-icon' && !a.startsWith('http')) ? trimName(a) : ((Number(cur.w) || 0) <= 40 && (Number(cur.h) || 0) <= 40 ? '图标' : '图片'); }
     else if (cur.kind === 'box' || cur.kind === 'vector') {
       const t = (cur.tag || '').toUpperCase();
-      if (cur.kind === 'vector') nm = t === 'SVG' ? '图标' : '图形';
-      else nm = TAG_CN[t] || '区块';
+      const w0 = Number(cur.w) || 0, h0 = Number(cur.h) || 0, r0 = Number(cur.radius) || 0;
+      const hasImg = (cur.children || []).some(k => k && k.kind === 'image');
+      if (cur.kind === 'vector') nm = (t === 'SVG' ? '图标' : '图形') + (firstTxt ? '-' + firstTxt : '');
+      else if (w0 <= 12 && h0 <= 12 && r0 >= 4) nm = '圆点';
+      else if (w0 <= 48 && h0 <= 48 && r0 >= 12 && hasImg) nm = '缩略图';
+      else if (w0 <= 48 && h0 <= 48 && r0 >= 10 && firstTxt) nm = '头像';
+      else if (h0 <= 30 && r0 >= 6 && firstTxt) nm = '标签-' + firstTxt;
+      else {
+        const base = TAG_CN[t] || '区块';
+        if (base === '区块') nm = firstTxt ? ('区块-' + firstTxt) : '区块';
+        else if ((base === '文章' || base === '表单' || base === '列表项') && firstTxt) nm = base + '-' + firstTxt;
+        else nm = base;
+      }
     } else nm = KIND_CN[cur.kind] || '区块';
     if (!nm) nm = '区块';
     state.nameCount = state.nameCount || new Map();
@@ -8327,6 +8346,39 @@ function applySuccessText(state) {
   return 1;
 }
 
+// 能力 5 语义命名：泛型名（图标/文字/区块/按钮/列表项…）继承最近具名祖先——「卡片-设置·图标」「区块-设置·文字」。
+// 放在所有按 name 查找的交互生成之后，只改可读名，不动几何/交互。
+function applySemanticNames(state) {
+  if (!state || !state.rootNode) return 0;
+  const GENERIC = /^(区块|文字|图片|列表项|链接|按钮|图标|图形|装饰|圆点|缩略图|头像|标签)( \d+)?$/;
+  let changed = 0;
+  const used = new Set();
+  const walk = (n, anc) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, anc); return; }
+    const nm = String(n.name || '');
+    let curAnc = anc;
+    if (nm) {
+      if (GENERIC.test(nm)) {
+        if (anc) {
+          const base = anc + '·' + nm.replace(/ \d+$/, '');
+          let cand = base, i = 2;
+          while (used.has(cand)) cand = base + '·' + i++;
+          n.name = cand; used.add(cand); changed++;
+        } else used.add(nm);
+      } else {
+        // 原名字由 nameCount 保证唯一；登记占位，避免后来继承的名字与它撞名
+        if (used.has(nm)) { let i = 2; while (used.has(nm + ' ' + i)) i++; n.name = nm + ' ' + i; }
+        used.add(n.name); curAnc = n.name;
+      }
+    }
+    for (const k of (n.children || [])) walk(k, curAnc);
+    if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walk(st.root, curAnc);
+  };
+  walk(state.rootNode, '');
+  return changed;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -9188,6 +9240,11 @@ export async function importHtmlToRp1Spec(input, {
       const _st = applySuccessText(state);
       if (process.env.ZEE_DEBUG && _st) console.error('[dbg] success text applied');
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] success text failed:', e && e.message); }
+    // 能力 5：语义命名后处理（泛型名继承最近具名祖先）
+    try {
+      const _nm = applySemanticNames(state);
+      if (process.env.ZEE_DEBUG && _nm) console.error('[dbg] semantic names:', _nm);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] semantic names failed:', e && e.message); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
