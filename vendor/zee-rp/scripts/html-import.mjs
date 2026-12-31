@@ -1332,6 +1332,9 @@ async function probeTableData() {
           const detailBySig = new Map();
           const fieldIds = [];
           let fails = 0;
+          // 点击前初始隐藏的容器 id（b2「详情」面板 #detail）：详情字段属于哪个隐藏容器，供绑定阶段补节点/补 show
+          const hiddenIds0 = new Set();
+          try { for (const e0 of document.querySelectorAll('[id]')) { const c0 = getComputedStyle(e0); if (c0.display === 'none' || c0.visibility === 'hidden') hiddenIds0.add(e0.id); } } catch (e) {}
           const pageList = pageNums.length ? pageNums : [null];
           for (const pn of pageList) {
             if (pn !== null) {
@@ -1363,7 +1366,16 @@ async function probeTableData() {
                   const p0 = el0 ? el0.parentElement : null;
                   if (p0 && p0 !== document.body && !p0.closest('table')) { pid = tbId(p0); ptx = norm(p0.textContent); if (ptx.length > 120) ptx = ''; }
                 } catch (e) {}
-                fields.push([k, v, pid, ptx, skey]);
+                let hid = '', frect = null;
+                try {
+                  const e1 = document.getElementById(k);
+                  if (e1) {
+                    const r1 = e1.getBoundingClientRect();
+                    if (r1.width > 0 && r1.height > 0) frect = { x: Math.round(r1.left + (window.scrollX || 0)), y: Math.round(r1.top + (window.scrollY || 0)), w: Math.round(r1.width), h: Math.round(r1.height) };
+                    for (let p = e1, d = 0; p && d < 14; p = p.parentElement, d++) { if (p.id && hiddenIds0.has(p.id)) { hid = p.id; break; } }
+                  }
+                } catch (e) {}
+                fields.push([k, v, pid, ptx, skey, hid, frect]);
               }
               // 非叶子文本容器（u4 状态 pill #dStatus：<span id=dStatus><i></i>待发货</span>）：自身有 id、
               // 子元素都没有文本（只有装饰图标/圆点），整段文本随行变化；按 id 采它的 textContent。
@@ -1431,8 +1443,9 @@ async function probeTableData() {
               const vals = outRows.map(r => { const hit = pick.get(r.join('\u0001')); return hit ? hit[1] : ''; });
               const pvals = outRows.map(r => { const hit = pick.get(r.join('\u0001')); return hit && hit[3] ? hit[3] : ''; });
               const leafId = (() => { for (const hit of pick.values()) return hit[0]; return ''; })();
+              const firstHit = (() => { for (const hit of pick.values()) return hit; return null; })();
               const nonEmpty = vals.filter(x => x !== '').length;
-              if (nonEmpty >= Math.max(1, Math.floor(outRows.length * 0.5))) fields.push({ domId: leafId, stableKey: k, values: vals, parentValues: pvals });
+              if (nonEmpty >= Math.max(1, Math.floor(outRows.length * 0.5))) fields.push({ domId: leafId, stableKey: k, values: vals, parentValues: pvals, panelDomId: firstHit ? String(firstHit[5] || '') : '', rect: firstHit ? firstHit[6] || null : null });
             }
             if (fields.length) rec.details = { fields, rows: outRows.length, captured: detailBySig.size, fails };
           }
@@ -3650,9 +3663,96 @@ async function extractInBrowserDom() {
             });
           }
         }
+      // (c3) 没有 <form> 元素的表单式容器（b1 盲测：.field×N + button[type=button]「提交报名」+ addEventListener 校验）：
+      // 认不出 form 时按行为兜底——提交类按钮 → 容器内控件 → 空提交读错误文案（必填）→ 填常见合法值提交看成功块。
+      try {
+        if (!document.querySelector('form')) {
+          const SUBMIT_RE = /^(提交|保存|确定|发送|报名|登录|注册|下一步|完成|申请|预约|购买|下单|确认)/;
+          const btns = [...document.querySelectorAll('button,input[type="button"],[role="button"]')].filter(b => ixVisible(b) && SUBMIT_RE.test(String(b.textContent || b.value || '').replace(/\s+/g, ' ').trim()));
+          for (const btn of btns) {
+            let box = btn.parentElement, controls = [];
+            for (let d = 0; box && box !== document.body && d < 6; d++, box = box.parentElement) {
+              controls = [...box.querySelectorAll('input,textarea,select')].filter(el => {
+                const t = el.tagName === 'INPUT' ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
+                return !['hidden', 'submit', 'button', 'reset', 'image', 'file'].includes(t) && !el.disabled;
+              });
+              if (controls.length >= 1) break;
+            }
+            if (!controls.length || !box || box === document.body) continue;
+            const fields = [];
+            for (const el of controls) {
+              const tag = String(el.tagName || '').toLowerCase();
+              const ttype = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : tag;
+              const kind = tag === 'select' ? 'combobox' : (ttype === 'checkbox' ? 'checkbox' : ttype === 'radio' ? 'radio' : 'input');
+              const f = { domId: ixId(el), kind, type: ttype, label: zfLabel(box, el), required: !!el.required };
+              if (tag === 'select') { const so = el.options && el.options[el.selectedIndex]; f.defaultOption = so ? String(so.textContent || '').trim().slice(0, 60) : ''; f.defaultOptionValue = so ? String(so.value == null ? '' : so.value) : ''; }
+              const errEl = zfErrorEl(box, el);
+              if (errEl) { f.errorDomId = ixId(errEl); f.errorText = zfText(errEl).slice(0, 100); }
+              fields.push(f);
+            }
+            const errSnap = fields.map(f => ({ f, el: f.errorDomId ? document.getElementById(f.errorDomId) : null }));
+            const valSnap = controls.map(el => ({ el, v: (el.type === 'checkbox' || el.type === 'radio') ? el.checked : el.value }));
+            const styleSnap = [...box.querySelectorAll('*')].map(e => ({ e, c: e.getAttribute('class'), s: e.getAttribute('style') }));
+            // 行为 1：空提交 → 错误文案出现（推断 required + 文案）
+            try { btn.click(); } catch (e) {}
+            await new Promise(r => setTimeout(r, 150));
+            for (const { f, el } of errSnap) {
+              if (!el) continue;
+              const tx = zfText(el);
+              if (!String(f.errorText || '').trim() && tx) { f.errorText = tx.slice(0, 100); if (!f.required) { f.required = true; f.requiredInferred = true; } }
+            }
+            // 把错误文案写回占位（初始为空的 .err div 否则在提取时被当空元素跳过，目标找不到 → form 交互整条丢弃）；
+            // 与已有 form 探测同一做法：占位保留文案、class/style 由采集阶段的 initiallyHidden 打回隐藏
+            for (const { f, el } of errSnap) { try { if (el && String(f.errorText || '').trim()) el.textContent = f.errorText; } catch (e) {} }
+            // 行为 2：填常见合法值再提交 → 成功块（由隐藏变可见的元素）
+            for (const el of controls) {
+              const tag = String(el.tagName || '').toLowerCase();
+              const hint = String((el.id || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.type || '')).toLowerCase();
+              try {
+                if (tag === 'select') { const oi = [...el.options].findIndex(o => String(o.value || '') !== ''); if (oi >= 0) el.selectedIndex = oi; }
+                else if (el.type === 'checkbox' || el.type === 'radio') el.checked = true;
+                else if (el.type === 'date') { const d = new Date(); el.value = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+                else if (el.type === 'tel' || /手机|电话|phone|tel/.test(hint)) el.value = '13800138000';
+                else if (el.type === 'email' || /邮箱|mail/.test(hint)) el.value = 'test@example.com';
+                else el.value = '测试';
+              } catch (e) {}
+            }
+            const visBefore = [...box.querySelectorAll('*')].map(e => ({ e, v: ixVisible(e) }));
+            try { btn.click(); } catch (e) {}
+            await new Promise(r => setTimeout(r, 150));
+            let okEl = null;
+            for (const { e, v } of visBefore) {
+              if (v || !ixVisible(e)) continue;
+              if (!String(e.textContent || '').trim()) continue;
+              if (okEl === null || (e.textContent || '').length < (okEl.textContent || '').length) okEl = e;
+            }
+            // 还原：输入值 / class / style
+            for (const { el, v } of valSnap) { try { if (el.type === 'checkbox' || el.type === 'radio') el.checked = v; else el.value = v; } catch (e) {} }
+            for (const { e, c, s } of styleSnap) { try { if (c == null) e.removeAttribute('class'); else e.setAttribute('class', c); if (s == null) e.removeAttribute('style'); else e.setAttribute('style', s); } catch (e) {} }
+            for (const { f, el } of errSnap) { try { if (el) el.textContent = String(f.errorText || ''); } catch (e) {} }
+            const targetIds = [];
+            for (const f of fields) if (f.errorDomId && String(f.errorText || '').trim()) targetIds.push(f.errorDomId);
+            let successDomId = null;
+            if (okEl) { successDomId = ixId(okEl); targetIds.push(successDomId); }
+            // 同容器里的「清空/重置/重填」按钮（b1 #clear）：清空字段值 + 隐藏错误/成功
+            const clearBtns = [...box.querySelectorAll('button,input[type="button"],[role="button"]')].filter(b2 => b2 !== btn && ixVisible(b2) && /^(清空|重置|重填|重新)/.test(String(b2.textContent || b2.value || '').replace(/\s+/g, ' ').trim()));
+            const resetBtnIds = clearBtns.map(b2 => ixId(b2));
+            if (targetIds.length) {
+              ixInteractions.push({ kind: 'form', event: 'click', triggerId: ixId(btn), targetIds: targetIds.slice(), successDomId,
+                submitDomId: ixId(btn), formDomId: box.id ? ixId(box) : null, successInsideForm: !!(okEl && box.contains(okEl)),
+                fields: fields.map(f => ({ ...f })), resetBtnIds, initiallyHidden: true });
+            }
+            break;
+          }
+        }
+      } catch (e) {
+        ixSkipped.push({ kind: 'form', reason: `伪表单识别失败: ${String((e && e.message) || e)}` });
+      }
+
       } catch (e) {
         ixSkipped.push({ kind: 'form', reason: `表单校验识别失败: ${String((e && e.message) || e)}` });
       }
+
 
       // (c3b) 弹窗关闭复位与弹窗内遮罩（M4b，仅 11 + nativeWidgets.forms）：给 modal / modal-close
       // 交互补上控件初始态与遮罩关闭动作。复位动作在 Node 侧按控件类型生成（set-text / set-check /
@@ -7144,6 +7244,25 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
       for (const g of cases) merged.push({ cases: g.cases.map(c => ({ ...c, actions: [...prior, ...c.actions] })) });
       if (!trigger.on) trigger.on = {};
       trigger.on.click = merged;
+      // 清空/重置/重填按钮（无 form 的伪表单探测记录 resetBtnIds）：清空字段值 + 隐藏错误提示与成功块
+      try {
+        for (const rid of ix.resetBtnIds || []) {
+          const rn = nodeOf(rid); if (!rn) continue;
+          const racts = [];
+          for (const f of (ix.fields || [])) {
+            const fn = nodeOf(f.domId); if (!fn) continue;
+            if (fn.type === 'input') racts.push({ type: 'set-text', target: fn.id, text: '' });
+            else if (fn.type === 'combobox') racts.push({ type: 'set-option', target: fn.id, value: String(f.defaultOption || '') });
+            else if (fn.type === 'checkbox' || fn.type === 'radio') racts.push({ type: 'set-check', target: fn.id, checked: false });
+          }
+          for (const f of (ix.fields || [])) { const en = f.errorDomId ? nodeOf(f.errorDomId) : null; if (en) racts.push(...subtreeOf([en]).map(x => ({ type: 'hide', target: x.id, duration: 0 }))); }
+          if (ix.successDomId) { const sn = nodeOf(ix.successDomId); if (sn) racts.push(...subtreeOf([sn]).map(x => ({ type: 'hide', target: x.id, duration: 0 }))); }
+          if (!racts.length) continue;
+          rn.on = rn.on || {};
+          rn.on.click = [{ cases: [{ label: '清空重填', actions: racts }] }];
+          report.items.push({ kind: 'form-reset', trigger: rn.id, status: 'converted', actions: racts.length });
+        }
+      } catch (e) { reportWarnings.push('清空按钮绑定失败：' + String((e && e.message) || e)); }
       const totalCases = cases.reduce((n, g) => n + g.cases.length, 0);
       report.items.push({ kind: 'form', trigger: trigger.id, status: 'converted', cases: totalCases,
         conditionalCases: cases.reduce((n, g) => n + g.cases.filter(c => c.when).length, 0), event: 'click' });
@@ -9105,8 +9224,28 @@ function annotateNativeTableModels(models, state, harvest = null) {
               for (const f of det.fields) { if (!tryResolve(f, false)) pendingWeak.push(f); }
               for (const f of pendingWeak) {
                 if (!tryResolve(f, true)) {
-                  if (process.env.ZEE_DEBUG) console.error('[dbg] detail-miss', f.domId, JSON.stringify(String((f.values || []).find(x => x) || '').slice(0, 20)));
-                  dropped.push(String(f.domId) + ':no-node');
+                  // 详情字段初始为空文本（b2 d-name/d-price/d-stock）→ 提取时没进树；若 harvest 记下了
+                  // 它所属的初始隐藏容器（panelDomId）在树里，补一个空 label 节点再绑
+                  let created = false;
+                  try {
+                    const host = f.panelDomId ? (state.nodesByDomId.get(String(f.panelDomId)) || allNodes.find(n => String(n.id) === String(f.panelDomId))) : null;
+                    if (host && f.domId && !state.nodesByDomId.get(String(f.domId))) {
+                      const r0 = f.rect || {};
+                      const hx = Number(host.x) || 0, hy = Number(host.y) || 0;
+                      const nd = { id: String(f.domId), type: 'label', name: String(f.domId), text: '', x: (Number(r0.x) || hx) - hx, y: (Number(r0.y) || hy) - hy, w: Math.max(1, Number(r0.w) || 20), h: Math.max(1, Number(r0.h) || 20) };
+                      (host.children = host.children || []).push(nd);
+                      state.nodesByDomId.set(String(f.domId), nd);
+                      allNodes.push(nd); nodeRef.set(nd, String(f.domId));
+                      created = tryResolve(f, false);
+                      // 这块面板原来是隐藏子树（子节点全标了 hidden）：面板本身保留 hidden，但子节点要恢复
+                      // 可见——否则 show 面板后「关闭」按钮/『单价：』等标签仍然看不见（b2 实测）
+                      try { for (const c of (host.children || [])) if (c && c.hidden) delete c.hidden; state.__detailHostFix = host; } catch (e) {}
+                    }
+                  } catch (e) {}
+                  if (!created) {
+                    if (process.env.ZEE_DEBUG) console.error('[dbg] detail-miss', f.domId, JSON.stringify(String((f.values || []).find(x => x) || '').slice(0, 20)));
+                    dropped.push(String(f.domId) + ':no-node');
+                  }
                 }
               }
               if (fields.length) {
@@ -9157,6 +9296,18 @@ function annotateNativeTableModels(models, state, harvest = null) {
                 if (trigNode) {
                   trigNode.on = trigNode.on || {};
                   const list = (trigNode.on.click ||= []);
+                  // 详情面板是普通隐藏块（b2 #detail，不是折叠面板）：按钮点击还要 show 它（探针不认 addEventListener 时不生成 show）
+                  try {
+                    const detPanel = (det.fields || []).map(x => x && x.panelDomId).find(Boolean);
+                    const hostN = detPanel ? (state.nodesByDomId.get(String(detPanel)) || allNodes.find(n => String(n.id) === String(detPanel))) : null;
+                    if (hostN && hostN.id && !list.some(a => a && a.type === 'show' && String(a.target) === String(hostN.id))) list.push({ type: 'show', target: hostN.id, duration: 0 });
+                    if (hostN && hostN.id && state.__detailHostFix === hostN) {
+                      for (const c of (hostN.children || [])) if (c && c.hidden) delete c.hidden;
+                      // 面板内的「关闭/取消」按钮：事件是 addEventListener 时不认 → 补 hide 本面板
+                      const walkClose = (arr) => { for (const c of arr || []) { if (!c) continue; if (c.type === 'button' && /^(关闭|取消|close|×|✕|✖)$/i.test(String(c.text || c.name || '').trim()) && !(c.on && c.on.click)) { c.on = c.on || {}; c.on.click = [{ type: 'hide', target: hostN.id, duration: 0 }]; } walkClose(c.children); } };
+                      walkClose(hostN.children);
+                    }
+                  } catch (e) {}
                   for (let fi = 0; fi < fields.length; fi++) {
                     const col = 'Detail' + (fi + 1);
                     if (!list.some(a => a && a.type === 'set-text-from-repeater-item' && a.target === fields[fi].nodeRef)) {
