@@ -7095,7 +7095,14 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
           if (!resetBtnRe.test(label)) continue;
           if (b.on && b.on.click && (!Array.isArray(b.on.click) || b.on.click.length)) continue;
           const acts = [];
-          if (resetFormNode) acts.push(...resetVisActs(resetFormNode, 'show'));
+          if (resetFormNode) {
+            // 显示表单时排除字段错误提示（并在末尾显式 hide）：错误提示初始隐藏，重置恢复表单时应保持隐藏
+            // （u3 实测重置后 6 条校验错误又冒出来）
+            const errSet = new Set();
+            for (const f0 of ix.fields || []) { const en0 = f0.errorDomId ? nodeOf(f0.errorDomId) : null; if (en0) for (const x of subtreeOf([en0])) errSet.add(x); }
+            acts.push(...subtreeOf([resetFormNode]).filter(x => !errSet.has(x)).map(x => ({ type: 'show', target: x.id, duration: 0 })));
+            for (const x of errSet) if (x.id) acts.push({ type: 'hide', target: x.id, duration: 0 });
+          }
           acts.push(...resetVisActs(resetSuccessNode, 'hide'));
           for (const f of ix.fields || []) {
             const n = nodeOf(f.domId);
@@ -8427,6 +8434,39 @@ function applySemanticNames(state) {
   return changed;
 }
 
+// 月付/年付 二段切换按钮的选中视觉（u2 定价页）：原按钮改「非选中」样式（取年付按钮样式），
+// 各自复制一个「选中」样式副本（取月付按钮的深色样式、初始只显示月付那份），点击时互斥显隐副本；
+// 价格文字变化由既有 set-text 动作负责（本函数只补视觉）。
+function applyBillingToggle(state) {
+  if (!state || !state.rootNode) return 0;
+  const walkAll = (n, out = []) => { if (!n || typeof n !== 'object') return out; out.push(n); for (const k of (n.children || [])) walkAll(k, out); if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) walkAll(st.root, out); return out; };
+  const allNodes = walkAll(state.rootNode);
+  const btnM = allNodes.find(n => n.type === 'button' && /月付/.test(String(n.text || '')));
+  const btnY = allNodes.find(n => n.type === 'button' && /年付/.test(String(n.text || '')));
+  if (!btnM || !btnY) return 0;
+  const parentOf = (n) => (state.parentOf && state.parentOf.get(n.id)) || state.rootNode;
+  if (parentOf(btnM) !== parentOf(btnY)) return 0;
+  const KEYS = ['fill', 'color', 'shadow', 'fontWeight', 'fontSize', 'stroke', 'strokeWidth', 'borderSides', 'strokeDashPattern'];
+  const grab = (n) => { const o = {}; for (const k of KEYS) if (n[k] !== undefined) o[k] = n[k]; return o; };
+  const activeStyle = grab(btnM), normalStyle = grab(btnY);
+  for (const k of KEYS) { if (normalStyle[k] !== undefined) btnM[k] = normalStyle[k]; else delete btnM[k]; }
+  const mkClone = (src, style, hidden) => {
+    const c = { ...src, id: String(src.id) + '__act', name: String(src.name || src.text || '') + '（选中）' };
+    delete c.on; if (hidden) c.hidden = true; else delete c.hidden;
+    for (const k of KEYS) { if (style[k] !== undefined) c[k] = style[k]; else delete c[k]; }
+    return c;
+  };
+  const cM = mkClone(btnM, activeStyle, false);
+  const cY = mkClone(btnY, activeStyle, true);
+  parentOf(btnM).children.push(cM); parentOf(btnY).children.push(cY);
+  const seqOf = (b) => { const p = b.on && b.on.click; return !p ? [] : (Array.isArray(p) ? [...p] : [p]); };
+  btnM.on = btnM.on || {}; btnM.on.click = [...seqOf(btnM), { type: 'show', target: cM.id, duration: 0 }, { type: 'hide', target: cY.id, duration: 0 }];
+  btnY.on = btnY.on || {}; btnY.on.click = [...seqOf(btnY), { type: 'show', target: cY.id, duration: 0 }, { type: 'hide', target: cM.id, duration: 0 }];
+  cM.on = { click: btnM.on.click };
+  cY.on = { click: btnY.on.click };
+  return 1;
+}
+
 function annotateNativeTableModels(models, state, harvest = null) {
   if (!Array.isArray(models)) return;
   const cellText = cell => {
@@ -9288,6 +9328,10 @@ export async function importHtmlToRp1Spec(input, {
       const _st = applySuccessText(state);
       if (process.env.ZEE_DEBUG && _st) console.error('[dbg] success text applied');
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] success text failed:', e && e.message); }
+    // u2 定价页「月付/年付」切换按钮的选中高亮（副本盖章）
+    try {
+      if (applyBillingToggle(state)) { if (process.env.ZEE_DEBUG) console.error('[dbg] billing toggle applied'); }
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] billing toggle failed:', e && e.message); }
     // 能力 5：语义命名后处理（泛型名继承最近具名祖先）
     try {
       const _nm = applySemanticNames(state);
