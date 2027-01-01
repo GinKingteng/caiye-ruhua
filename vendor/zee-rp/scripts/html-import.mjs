@@ -8908,6 +8908,15 @@ function applyFixedPanels(state) {
     const idx = arr.indexOf(cand);
     if (idx >= 0) arr[idx] = panel; else { arr.push(panel); par.children = arr; }
     parentOf.set(panel, par); parentOf.set(stateRoot, panel); parentOf.set(cand, stateRoot);
+    // 交互才出现的固定浮层（内容根初始 hidden=true，如弹窗）：包装它的面板自身也 hidden=true 并置于底层
+    //（同父 children 最前）。否则它是一个「可见但内容隐藏」的空壳面板盖在页面上，真实鼠标被它拦截、
+    // 下面菜单点不动（用户实测：上面盖了两层动态面板）；触发时由 show 动作显示它。
+    if (cand.hidden === true) {
+      panel.hidden = true;
+      const a2 = par.children || [];
+      const i2 = a2.indexOf(panel);
+      if (i2 > 0) { a2.splice(i2, 1); a2.unshift(panel); }
+    }
     // 改写：所有 action 的 target（含 buttons/targets 数组）指向被包 subtree 节点的，加 panelId/s1/ 前缀
     const pref = panelId + '/s1/';
     const rw = (v) => { if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(rw); return; }
