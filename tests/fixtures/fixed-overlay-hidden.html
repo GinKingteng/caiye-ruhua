@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><title>固定浮层初始隐藏</title>
+<style>
+body{margin:0;font:14px -apple-system,sans-serif}
+.main{padding:16px}
+.nav{display:flex;gap:12px}
+.nav-item{padding:8px 14px;background:#eef;border-radius:6px}
+.btn{padding:8px 14px;background:#4f7cff;color:#fff;border:0;border-radius:6px}
+.modal-bg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4)}
+.modal-bg.open{display:flex}
+.modal{width:300px;background:#fff;padding:20px;border-radius:10px}
+.toast-wrap{position:fixed;top:20px;right:20px;display:flex;flex-direction:column;gap:10px;z-index:200}
+.toast{display:flex;align-items:center;min-width:220px;padding:13px 18px;background:#fff;border:1px solid #ddd;border-left:4px solid #22c55e;border-radius:10px;font-size:14px;box-shadow:0 12px 34px rgba(0,0,0,.15)}
+</style></head><body>
+<div class="nav">
+ <div class="nav-item">首页</div>
+ <div class="nav-item">产品</div>
+ <div class="nav-item">关于</div>
+</div>
+<div class="main">
+ <button class="btn" onclick="document.getElementById('modalA').classList.add('open')">打开弹窗</button>
+</div>
+<div class="modal-bg" id="modalA"><div class="modal"><h3>新建用户</h3><button onclick="document.getElementById('modalA').classList.remove('open')">关闭</button></div></div>
+<div class="toast-wrap" id="toastWrap"><div class="toast success">设置已保存成功</div></div>
+</body></html>
