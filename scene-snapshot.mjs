@@ -1124,6 +1124,15 @@ function inPageSnapshot(args) {
     if (!el || !visible(el)) continue;
     try { el.setAttribute('data-zi-nav', 'to:' + mk.key); } catch (e) {}
   }
+  // 交互版触发元素稳定 id：无 id 的元素补 ix_t_<hash>（base 与各状态页同一 selector → 同一 id）；
+  // 已有 id 的元素不动（scene-ix 用原 id）。
+  for (const ix of (a0.ixIds || [])) {
+    if (!ix || !ix.path || !ix.id) continue;
+    let ixEl = null;
+    try { ixEl = document.querySelector(ix.path); } catch (e) { ixEl = null; }
+    if (!ixEl) continue;
+    try { if (!ixEl.id) ixEl.setAttribute('id', ix.id); } catch (e) {}
+  }
   // 只有在捕获「输入后」状态时才把 input/textarea 的当前值固化到 HTML 里（value 是 property，
   // 不写进 outerHTML 输入框会变回空的）；纯点击快照不做这一步，保证与旧版生成结果一致。
   // 密码框/hidden/file 不写（快照里不留任何敏感值）。
@@ -2257,6 +2266,29 @@ export function mountScene(ctx) {
     const url = pathToFileURL(src).href;
     const states = [{ key: '__base__', label: '初始页面', steps: [] }];
     for (const c of selectedCands) states.push({ key: c.id, label: c.label, steps: c.steps || [], kind: c.kind || '', trigger: c.trigger || '', exampleText: c.exampleText || '' });
+    // 交互版触发元素稳定 id：悬停/聚焦/输入候选的触发元素在 DOM 上没有 id（selector 是 nth-of-type 路径）时，
+    // 采集时给快照里的该元素补一个由 selector 决定的稳定 id（ix_t_<hash>）；base 与各状态页的快照都用同一 id，
+    // rp1 的元件 id 随之稳定 → scene-ix 能把原生事件绑上（此前这类状态全被跳过并提示「没有稳定的 id」）。
+    const ixIdBySel = new Map();
+    const ixIdFor = (sel) => {
+      const str = String(sel || '');
+      if (!str) return '';
+      if (ixIdBySel.has(str)) return ixIdBySel.get(str);
+      let h = 2166136261;
+      for (let k = 0; k < str.length; k++) { h ^= str.charCodeAt(k); h = Math.imul(h, 16777619) >>> 0; }
+      const id = 'ix_t_' + (h >>> 0).toString(16).padStart(8, '0');
+      ixIdBySel.set(str, id);
+      return id;
+    };
+    const ixIds = [];
+    for (const c of selectedCands) {
+      const sts = Array.isArray(c && c.steps) ? c.steps : [];
+      const last = sts[sts.length - 1] || {};
+      if (last.action && last.action !== 'click' && last.selector) {
+        const id = ixIdFor(last.selector);
+        if (!ixIds.some((x) => x.path === last.selector)) ixIds.push({ path: last.selector, id });
+      }
+    }
     // 所有可见标记：顶层控件在所有状态可点；二级控件只在所属前缀状态下出现
     // 悬停/输入候选的触发元素不是点击跳转入口，不标成导航链接
     const marks = [];
@@ -2308,12 +2340,12 @@ export function mountScene(ctx) {
             const lastStep = stepsArr[stepsArr.length - 1] || {};
             if (lastStep.action && lastStep.action !== 'click' && lastStep.selector) {
               try {
-                triggerId = await page.evaluate(`(() => { try { const el = document.querySelector(${JSON.stringify(lastStep.selector)}); return el && el.id ? String(el.id) : ''; } catch (e) { return ''; } })()`);
+                triggerId = await page.evaluate(`(() => { try { const el = document.querySelector(${JSON.stringify(lastStep.selector)}); if (!el) return ''; if (el.id) return String(el.id); const want = ${JSON.stringify(ixIdFor(lastStep.selector))}; if (!want) return ''; el.setAttribute('id', want); return want; } catch (e) { return ''; } })()`);
               } catch (e) { triggerId = ''; }
             }
           }
           const curSteps = states[i].steps.map(x => x.label);
-          const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps, freezeValues, dropHoverRules })})`);
+          const snap = await page.evaluate(`(${inPageSnapshot.toString()})(${JSON.stringify({ marks, selfKey: states[i].key, curSteps, freezeValues, dropHoverRules, ixIds })})`);
           const snapPath = join(dir, `snap-${states[i].key}.html`);
           writeFileSync(snapPath, snap, 'utf8');
           // 静态快照→rp1（同一浏览器，只关自己的 page）
