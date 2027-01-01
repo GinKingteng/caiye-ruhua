@@ -693,6 +693,11 @@ async function probeDynamicOverlays() {
         // 没有出现「浮层样」容器：可能是手风琴/折叠（accordion-toggle 门禁：.acc-head 展开小文本块、#fold-toggle 收起可见块）。
         // 再点一次同按钮：可见文本恢复原样 → 把被显隐的元素记成 probe-toggle（2c 会按同一 trigger/target 去重）；
         // 否则才按 drifted 判切页（原行为）。不这样做的话，候选阶段点一下折叠按钮就会把页面判成切页、丢掉整次探针。
+        // 第一次点击后的可见性变化（probe-reveal：无浮层、再点不恢复、但隐藏元素出现/可见元素消失）
+        const visAfterClick = visSet();
+        const __revealed = []; const __gone = [];
+        for (const e of visAfterClick) if (!before.has(e)) __revealed.push(e);
+        for (const e of before) if (!visAfterClick.has(e)) __gone.push(e);
         const afterVis = visSet();
         const _st420 = observeStart();
         try { el.click(); } catch (e) {}
@@ -716,6 +721,26 @@ async function probeDynamicOverlays() {
               out.interactions.push({ kind: 'probe-toggle', event: 'click', triggerId: tid, targetIds: tIds, hideTargetIds: [], initiallyHidden: true, label: cand.label, ...(__txt1 && __txt1 !== __txt0 ? { toggleText: { off: __txt0, on: __txt1 } } : {}) });
             }
             out.notes.push('toggle-small:' + tid);
+            continue;
+          }
+        }
+        // probe-reveal：点击让隐藏元素出现 / 可见元素消失，再点不恢复（不是 toggle），也不是浮层
+        //（如「保存」→ 显示表单错误提示；houtai 复评：保存/确认删除无动作，这类点击此前被当 click-no-overlay/drifted 丢掉）。
+        if (__revealed.length || __gone.length) {
+          const topsOf = (list) => {
+            const set = new Set(list);
+            return list.filter(e => {
+              if (!e || e.nodeType !== 1) return false;
+              let p = e.parentElement;
+              while (p && p !== document.body && p !== document.documentElement) { if (set.has(p)) return false; p = p.parentElement; }
+              const txt = String(e.textContent || '').trim();
+              return txt.length >= 2 || !!(e.querySelector && e.querySelector('button,input,select,textarea,table,canvas,img'));
+            }).slice(0, 8);
+          };
+          const rt = topsOf(__revealed); const gt = topsOf(__gone);
+          if ((rt.length || gt.length) && ![...rt, ...gt].some(isViewContainer)) {
+            out.interactions.push({ kind: 'probe-reveal', event: 'click', triggerId: tid, targetIds: rt.map(ensureId), hideTargetIds: gt.map(ensureId), initiallyHidden: true, label: cand.label });
+            out.notes.push('reveal:' + tid + (rt.length ? '+show' + rt.length : '') + (gt.length ? '+hide' + gt.length : ''));
             continue;
           }
         }
@@ -6621,7 +6646,7 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
     return out;
   };
   // 这几种交互操作的「目标」是浮层容器，容器的显示/隐藏要连带它的后代一起
-  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'modal' || k === 'modal-close' || k === 'form';
+  const subtreeKind = k => k === 'probe-show' || k === 'probe-hide' || k === 'probe-toggle' || k === 'probe-reveal' || k === 'modal' || k === 'modal-close' || k === 'form';
   // 弹窗遮罩若是一个包住卡片/表单的大容器（如 .overlay 内含 .modal），把 hide 绑在大容器上会让
   // 点击卡片内部也向上冒泡触发关闭（u5/u10 复测：点输入框/标题/文本整窗关闭）。此时改绑到该容器的
   // 整幅背景子形状（leaf 且面积≈容器，如 bg-...）：只有点遮罩空白处才命中它，点卡片内容不命中。
@@ -7497,6 +7522,25 @@ function applyImportedInteractions(interactions, state, { panels = false, modals
           }
         }
       }
+    } else if (ix.kind === 'probe-reveal') {
+      // 点击后隐藏元素出现 / 可见元素消失（非浮层、非 toggle）→ show / hide（整组子树，与 toggle 一致）
+      const ev = ix.event || 'click';
+      const addReveal = (ids, type) => {
+        for (const id of ids || []) {
+          const n = nodeOf(id); if (!n) continue;
+          if (panelByTarget.has(n.id)) continue; // 面板状态内容由状态切换负责
+          liftToggleTarget(n);
+          for (const t of subtreeOf([n])) {
+            if (panelByTarget.has(t.id)) continue;
+            // 目标已折进弹窗/浮层动态面板状态（houtai 保存→errName 在 panel_userModal/s1 里）
+            // → 用状态内路径引用（同 set-text target=panel/s1/xxx），否则从按钮的 page 作用域解析不到。
+            const ft = foldedNodePanel.get(t.id);
+            push(trigger, ev, { type, target: ft ? (ft.panelId + '/' + ft.stateId + '/' + t.id) : t.id, duration: 0 });
+          }
+        }
+      };
+      addReveal(ix.targetIds, 'show');
+      addReveal(ix.hideTargetIds, 'hide');
     } else if (ix.kind === 'probe-statetext') {
       const ev = ix.event || 'click';
       if (Array.isArray(ix.setTexts)) {

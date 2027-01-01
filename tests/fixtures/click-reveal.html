@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><title>点击显示隐藏错误提示</title>
+<style>
+body{margin:0;font:14px -apple-system,sans-serif}
+.field{padding:16px}
+.btn{padding:8px 14px;background:#4f7cff;color:#fff;border:0;border-radius:6px}
+.err{display:none;color:#e11d48;font-size:12px}
+.err.show{display:block}
+</style></head><body>
+<div class="field">
+ <label for="name">姓名</label><br>
+ <input id="name" placeholder="请输入姓名">
+ <span class="err" id="err">请输入姓名</span>
+</div>
+<div class="field"><button class="btn" onclick="saveUser()">保存</button></div>
+<div class="field"><button class="btn" onclick="openModal()">打开弹窗</button></div>
+<div class="modal-bg" id="modal" role="dialog" aria-modal="true" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4)">
+ <div style="width:300px;background:#fff;padding:20px;border-radius:10px"><h3>确认</h3><button onclick="closeModal()">关闭</button></div>
+</div>
+<script>
+function openModal(){ document.getElementById('modal').style.display='flex'; }
+function closeModal(){ document.getElementById('modal').style.display='none'; }
+function saveUser(){
+  var v = document.getElementById('name').value;
+  if (!v) { document.getElementById('err').classList.add('show'); return; }
+}
+</script>
+</body></html>
