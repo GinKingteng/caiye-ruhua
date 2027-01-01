@@ -9187,10 +9187,11 @@ export function applyVisibilityGroups(state) {
   const subOf = (n) => { const out = []; (function w(x) { out.push(x); for (const c of (x.children || [])) w(c); })(n); return out; };
   const likeActions = (arr) => Array.isArray(arr) && arr.length && arr.every(a => a && typeof a === 'object' && (typeof a.type === 'string' || Array.isArray(a.cases) || Array.isArray(a.actions)));
   const blocks = [];
-  const eachBlock = (v) => {
+  const blockOwner = new WeakMap();
+  const eachBlock = (v, ownerNode = null) => {
     if (Array.isArray(v)) {
       if (likeActions(v)) {
-        blocks.push(v);
+        blocks.push(v); blockOwner.set(v, ownerNode);
         for (const a of v) { if (!a || typeof a !== 'object') continue; if (Array.isArray(a.actions)) eachBlock(a.actions); if (Array.isArray(a.cases)) for (const c of a.cases) if (c && Array.isArray(c.actions)) eachBlock(c.actions); }
         return;
       }
@@ -9205,8 +9206,8 @@ export function applyVisibilityGroups(state) {
       }
     }
   };
-  for (const n of allNodes) if (n.on && typeof n.on === 'object') eachBlock(n.on);
-  if (state.pageOn && typeof state.pageOn === 'object') eachBlock(state.pageOn);
+  for (const n of allNodes) if (n.on && typeof n.on === 'object') eachBlock(n.on, n);
+  if (state.pageOn && typeof state.pageOn === 'object') eachBlock(state.pageOn, null);
   const refd = new Set();
   for (const list of blocks) for (const a of list) {
     if (a && (a.type === 'show' || a.type === 'hide') && typeof a.target === 'string' && !a.target.includes('/')) refd.add(a.target);
@@ -9225,6 +9226,11 @@ export function applyVisibilityGroups(state) {
     if (!id) continue;
     const sub = subOf(n);
     if (sub.length < 3) continue;
+    // 表单字段区块（同父多个字段组整组 hide/show）不是列表项：含输入控件/中继器的容器不折——
+    // u6 复现：联系电话/预算范围/项目描述/提交预约 4 个字段区块被折后，条件与表达式引用输入控件 → rp-read 断链
+    //（TypeError widgetName undefined.body，wid 不在 rp 对象表里）。
+    const subTypes = new Set(sub.map(x => String(x.type || '')));
+    if (['input', 'textarea', 'combobox', 'checkbox', 'radio', 'listbox', 'repeater'].some(t => subTypes.has(t))) continue;
     const P = new Set(sub.map(idOf).filter(Boolean));
     if (P.size !== sub.length || !P.has(id)) continue;
     if (![...P].every(x => refd.has(x))) continue;
@@ -9248,7 +9254,38 @@ export function applyVisibilityGroups(state) {
   const chosen0 = cands.filter(n => { let p = parentOf.get(n); while (p) { if (candSet.has(p)) return false; p = parentOf.get(p); } return true; });
   // 只折叠「列表项成组」：同父下必须 ≥2 个满足整组条件的兄弟；孤立的表单/容器（如单个表单整组 hide 错误提示）
   // 不折——否则提交按钮被吸进面板，rp-read 对面板内按钮的交互输出为空（r3-form 回归）。
-  const chosen = chosen0.filter(n => { const par = parentOf.get(n); return chosen0.filter(x => parentOf.get(x) === par).length >= 2; });
+  const grouped = chosen0.filter(n => { const par = parentOf.get(n); return chosen0.filter(x => parentOf.get(x) === par).length >= 2; });
+  if (!grouped.length) return 0;
+  // 跨面板安全过滤：折叠后「A 面板状态内的动作 → B 面板内的 set-text 等节点引用」会断链
+  //（u6 复现：4 个折叠组后 rp-read widgetName undefined.body）。show/hide/toggle 收敛为面板引用、move 根→面板，安全；
+  // 其它引用（set-text 等）必须动作与目标同属一个折叠组（或动作为页面级）才安全。迭代去掉不安全的根。
+  const byId = new Map();
+  for (const n of allNodes) { const id = idOf(n); if (id) byId.set(id, n); }
+  const rootOfNode = new Map();
+  for (const n of grouped) for (const x of subOf(n)) rootOfNode.set(x, n);
+  const unsafeFor = (n) => {
+    for (const list of blocks) {
+      const actNode = blockOwner.get(list) || null;
+      const actRoot = actNode ? rootOfNode.get(actNode) || null : null;
+      for (const a of list) {
+        if (!a || typeof a !== 'object' || typeof a.target !== 'string') continue;
+        const t = a.target; const head = t.split('/')[0];
+        const tNode = byId.get(head);
+        if (!tNode || rootOfNode.get(tNode) !== n) continue;
+        if (a.type === 'show' || a.type === 'hide' || a.type === 'toggle') continue;
+        if (a.type === 'move' && t === head && head === idOf(n)) continue;
+        if (actRoot && actRoot !== n) return true;
+      }
+    }
+    return false;
+  };
+  let chosenSafe = grouped;
+  for (let r = 0; r < grouped.length + 1; r++) {
+    const bad = chosenSafe.filter(unsafeFor);
+    if (!bad.length) break;
+    chosenSafe = chosenSafe.filter(n => !bad.includes(n));
+  }
+  const chosen = chosenSafe;
   if (!chosen.length) return 0;
   const owner = new Map();
   const used = new Set(allNodes.map(idOf).filter(Boolean));
