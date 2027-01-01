@@ -202,6 +202,10 @@ test('A2-2 repeater-row-action：行按钮/展开行/排序/筛选/分页与未�
   assert.ok(rep, '应物化出中继器: ' + JSON.stringify(data.nativeRepeaters || []).slice(0, 400));
   assert.equal(rep.rows, 5, '隐藏的明细行不应计入 DataSet 行数，应只有 5 个数据行');
   assert.equal(rep.columns, 7, '列应为 5 列数据 + Expanded + Detail1');
+  // 交互摘要口径：中继器自动生成的交互（排序/分页/筛选/行绑定）单列 repeaterAuto，并在 warnings 说明
+  const ixs = data.interactionSummary || {};
+  assert.ok(Number(ixs.repeaterAuto) > 0, 'interactionSummary.repeaterAuto 应 > 0：' + JSON.stringify(ixs).slice(0, 300));
+  assert.ok((data.warnings || []).some(w => /中继器交互.*由「表格→中继器」自动生成/.test(String(w))), 'warnings 应说明中继器自动生成交互不计入源页面 converted');
 
   const { readRp } = await import(pathToFileURL(path.join(DIR, 'vendor/zee-rp/scripts/rp-read.mjs')).href);
   const rp = readRp(fs.readFileSync(data.rpPath), { full: true, path: data.rpPath, includeMasterWidgets: true });

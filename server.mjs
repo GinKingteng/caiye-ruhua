@@ -5653,6 +5653,11 @@ const server = http.createServer(async (req, res) => {
           if (bi) srcWarnings.push(`页面有 ${bi} 处元素级背景图未能提取（跨域或资源不可读），已按底色兜底；完整效果请用「可交互原页」查看。`);
         }
         if (mobileVp.mobile) srcWarnings.push(`按移动端视口 ${mobileVp.width}×${mobileVp.height} 出稿。`);
+        // 中继器自动生成的交互（表头排序/分页/筛选/数据行绑定）已写入产物；复评里 u8「38 detected → 0 converted」
+        // 被误读为「没有可用交互」——把自动生成数单列 repeaterAuto 并在 warnings 说明，不改 converted 口径（诚实统计）。
+        const repeaterAuto = (built.nativeRepeaters || []).reduce((n, r) => n + (Array.isArray(r.planInteractions) ? r.planInteractions.length : 0), 0);
+        if (interactionSummary && typeof interactionSummary === 'object') interactionSummary.repeaterAuto = repeaterAuto;
+        if (repeaterAuto > 0) srcWarnings.push(`另有 ${repeaterAuto} 个中继器交互（表头排序/分页/筛选/数据行绑定）由「表格→中继器」自动生成并已写入产物，不计入以上源页面交互数（converted）。`);
         const tableSkips = Array.isArray(sm.nativeTableSkipped) ? sm.nativeTableSkipped : [];
         if (tableSkips.length) {
           const uniq = Array.from(new Set(tableSkips.map(x => x.name).filter(Boolean)));
