@@ -8911,7 +8911,11 @@ function applyFixedPanels(state) {
     // 交互才出现的固定浮层（内容根初始 hidden=true，如弹窗）：包装它的面板自身也 hidden=true 并置于底层
     //（同父 children 最前）。否则它是一个「可见但内容隐藏」的空壳面板盖在页面上，真实鼠标被它拦截、
     // 下面菜单点不动（用户实测：上面盖了两层动态面板）；触发时由 show 动作显示它。
-    if (cand.hidden === true) {
+    // 「交互后才出现」的瞬态提示（toast/成功/失败/已保存等定时消失的提示）：内容初始可见（探针残留/页面状态），
+    // 也不应常驻可见——按同样规则初始隐藏并置底（houtai 的『设置已保存成功』toast 220x106 曾盖住搜索框 40px）。
+    const txtOf = (n) => { let str = ''; const w = (x) => { if (!x || typeof x !== 'object') return; if (x.text) str += ' ' + String(x.text); if (Array.isArray(x.children)) x.children.forEach(w); if (Array.isArray(x.states)) x.states.forEach(st => w(st && st.root)); }; w(n); return str; };
+    const isToast = (Number(cand.w) || 0) <= 320 && (Number(cand.h) || 0) <= 200 && /(已保存|保存成功|设置成功|保存失败|操作成功|操作失败|已复制|复制成功|已删除|删除成功|已发送|发送成功|登录成功|提交成功)/.test(txtOf(cand));
+    if (cand.hidden === true || isToast) {
       panel.hidden = true;
       const a2 = par.children || [];
       const i2 = a2.indexOf(panel);
