@@ -9165,6 +9165,165 @@ function applyModalMerging(state) {
   return mergedCount;
 }
 
+// R-03（2027-01-01）：「列表项整组显隐」折叠（u7 22k 动作治理）。
+// 现象：筛选/重建式 JS 交互把每个列表项（卡片）的每个子控件都单独 show/hide（u7 每卡 18 节点 × 40 个按钮 → 22,372 动作 / 3.45MB）。
+// 做法：当某容器的整棵子树节点总是被同一动作块「整组、同方向、同属性」show/hide 时，把该容器包进单状态 dynamic-panel
+//（尺寸/位置=容器本身，初始可见性随原容器），动作收敛：块内对子树节点的 show/hide → 对面板 1 条（去重）；
+// move 容器根 → move 面板（整张卡片带着走，不会被面板裁剪）；其它指向子树节点的动作（set-text/toggle 等）→ 面板/s1/节点路径。
+// 安全判据：子树全部节点都被 show/hide 直接引用；所有动作块中没有「只操作部分节点」或「同块混向」的例外块。
+export function applyVisibilityGroups(state) {
+  if (!state || !state.rootNode) return 0;
+  const rootNode = state.rootNode;
+  const parentOf = new Map();
+  const allNodes = [];
+  (function w(n, p) {
+    if (!n || typeof n !== 'object') return;
+    parentOf.set(n, p);
+    allNodes.push(n);
+    if (Array.isArray(n.children)) for (const c of n.children) w(c, n);
+    if (Array.isArray(n.states)) for (const st of n.states) if (st && st.root) w(st.root, n);
+  })(rootNode, null);
+  const idOf = (n) => (n && n.id != null ? String(n.id) : '');
+  const subOf = (n) => { const out = []; (function w(x) { out.push(x); for (const c of (x.children || [])) w(c); })(n); return out; };
+  const likeActions = (arr) => Array.isArray(arr) && arr.length && arr.every(a => a && typeof a === 'object' && (typeof a.type === 'string' || Array.isArray(a.cases) || Array.isArray(a.actions)));
+  const blocks = [];
+  const eachBlock = (v) => {
+    if (Array.isArray(v)) {
+      if (likeActions(v)) {
+        blocks.push(v);
+        for (const a of v) { if (!a || typeof a !== 'object') continue; if (Array.isArray(a.actions)) eachBlock(a.actions); if (Array.isArray(a.cases)) for (const c of a.cases) if (c && Array.isArray(c.actions)) eachBlock(c.actions); }
+        return;
+      }
+      for (const x of v) if (x && typeof x === 'object') eachBlock(x);
+      return;
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        if (k === 'when' || k === 'label') continue;
+        const x = v[k];
+        if (x && typeof x === 'object') eachBlock(x);
+      }
+    }
+  };
+  for (const n of allNodes) if (n.on && typeof n.on === 'object') eachBlock(n.on);
+  if (state.pageOn && typeof state.pageOn === 'object') eachBlock(state.pageOn);
+  const refd = new Set();
+  for (const list of blocks) for (const a of list) {
+    if (a && (a.type === 'show' || a.type === 'hide') && typeof a.target === 'string' && !a.target.includes('/')) refd.add(a.target);
+  }
+  const cands = [];
+  const sigOf = (a) => JSON.stringify(Object.keys(a).filter(k => k !== 'target').sort().map(k => [k, a[k]]));
+  for (const n of allNodes) {
+    if (n === rootNode) continue;
+    // 初始隐藏的容器（u7 的详情区 job-1..10 与空状态：hidden=true）不折叠：它们被 toggle 单独控制，
+    // 折叠后卡片面板内按钮对它的动作会变成「A 面板状态 → B 面板内节点」的跨面板引用 → rp 读回断链
+    //（TypeError widgetName undefined.body / DiagramObjectPath wid 找不到）。详情保持页面级，卡片面板内的
+    // toggle/show/hide 裸 id 经作用域上溯到 page_1 即可解析。
+    if (n.hidden === true) continue;
+    if (!Array.isArray(n.children) || !n.children.length) continue;
+    const id = idOf(n);
+    if (!id) continue;
+    const sub = subOf(n);
+    if (sub.length < 3) continue;
+    const P = new Set(sub.map(idOf).filter(Boolean));
+    if (P.size !== sub.length || !P.has(id)) continue;
+    if (![...P].every(x => refd.has(x))) continue;
+    let ok = true;
+    for (const list of blocks) {
+      const ss = []; const hh = [];
+      for (const a of list) {
+        if (!a || typeof a !== 'object') continue;
+        if ((a.type === 'show' || a.type === 'hide') && typeof a.target === 'string' && P.has(a.target)) (a.type === 'show' ? ss : hh).push(a);
+      }
+      if (!ss.length && !hh.length) continue;
+      if (ss.length && hh.length) { ok = false; break; }
+      const arr = ss.length ? ss : hh;
+      if (new Set(arr.map(a => a.target)).size !== P.size) { ok = false; break; }
+      if (new Set(arr.map(sigOf)).size !== 1) { ok = false; break; }
+    }
+    if (ok) cands.push(n);
+  }
+  if (!cands.length) return 0;
+  const candSet = new Set(cands);
+  const chosen0 = cands.filter(n => { let p = parentOf.get(n); while (p) { if (candSet.has(p)) return false; p = parentOf.get(p); } return true; });
+  // 只折叠「列表项成组」：同父下必须 ≥2 个满足整组条件的兄弟；孤立的表单/容器（如单个表单整组 hide 错误提示）
+  // 不折——否则提交按钮被吸进面板，rp-read 对面板内按钮的交互输出为空（r3-form 回归）。
+  const chosen = chosen0.filter(n => { const par = parentOf.get(n); return chosen0.filter(x => parentOf.get(x) === par).length >= 2; });
+  if (!chosen.length) return 0;
+  const owner = new Map();
+  const used = new Set(allNodes.map(idOf).filter(Boolean));
+  let added = 0;
+  for (const n of chosen) {
+    const rootId = idOf(n);
+    const par = parentOf.get(n);
+    if (!par || !Array.isArray(par.children)) continue;
+    let panelId = 'grp_' + rootId; let k = 2;
+    while (used.has(panelId)) panelId = 'grp_' + rootId + '_' + (k++);
+    used.add(panelId);
+    const px = Number(n.x) || 0, py = Number(n.y) || 0, pw = Number(n.w) || 0, ph = Number(n.h) || 0;
+    const hidden = n.hidden === true;
+    delete n.hidden;
+    n.x = 0; n.y = 0;
+    const stRoot = { id: panelId + '_s1_root', type: 'box', layout: 'stack', x: 0, y: 0, w: pw, h: ph, gap: 0, padding: 0, children: [n] };
+    // 面板名里的 / \ : * ? " < > | 会拼进 axvg 状态文件路径（E_SOURCE_IO），换成 ·
+    const safeGroupName = String(n.name || '组').replace(/[\/\\:*?"<>|]/g, '·');
+    const panel = { id: panelId, type: 'dynamic-panel', name: safeGroupName + '·组', x: px, y: py, w: pw, h: ph, states: [{ id: 's1', name: '默认', root: stRoot }] };
+    if (hidden) panel.hidden = true;
+    const idx = par.children.indexOf(n);
+    if (idx >= 0) par.children[idx] = panel;
+    parentOf.set(panel, par); parentOf.set(stRoot, panel); parentOf.set(n, stRoot);
+    // 编译器里 box 容器不占作用域段：state 内节点的 logical 是 page/panel/s1/<节点id>（没有容器根段），
+    // 例如 page_1/grp_job-1/s1/html_box_41。所以子树内节点的引用就是 panelId/s1/<节点id>。
+    for (const x of subOf(n)) { const xi = idOf(x); if (xi) owner.set(xi, { rootId, panelId }); }
+    added++;
+  }
+  if (!added) return 0;
+  const rewrite = (list) => {
+    const out = []; const seen = new Set();
+    for (const a of list) {
+      if (!a || typeof a !== 'object' || typeof a.target !== 'string') { out.push(a); continue; }
+      const t = a.target; const head = t.split('/')[0];
+      const own = owner.get(head);
+      if (!own) { out.push(a); continue; }
+      // show/hide/toggle 对子树节点的整组动作都收敛为「对面板」：toggle 也整组切换（纯子节点路径跨面板引用会断链）
+      if (a.type === 'show' || a.type === 'hide' || a.type === 'toggle') {
+        const key = a.type + '|' + own.panelId;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...a, target: own.panelId });
+      } else if (a.type === 'move' && t === head && head === own.rootId) {
+        out.push({ ...a, target: own.panelId });
+      } else {
+        // 子树内节点 → 面板状态内引用：panel/s1/<节点id>（box 容器不占 scope 段）
+        out.push({ ...a, target: own.panelId + '/s1/' + t });
+      }
+    }
+    return out;
+  };
+  const mapBlocks = (v) => {
+    if (Array.isArray(v)) {
+      if (likeActions(v)) {
+        const nl = rewrite(v);
+        if (nl !== v) { v.length = 0; for (const x of nl) v.push(x); }
+        for (const a of v) { if (!a || typeof a !== 'object') continue; if (Array.isArray(a.actions)) mapBlocks(a.actions); if (Array.isArray(a.cases)) for (const c of a.cases) if (c && Array.isArray(c.actions)) mapBlocks(c.actions); }
+        return;
+      }
+      for (const x of v) if (x && typeof x === 'object') mapBlocks(x);
+      return;
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        if (k === 'when' || k === 'label') continue;
+        const x = v[k];
+        if (x && typeof x === 'object') mapBlocks(x);
+      }
+    }
+  };
+  for (const n of allNodes) if (n.on && typeof n.on === 'object') mapBlocks(n.on);
+  if (state.pageOn && typeof state.pageOn === 'object') mapBlocks(state.pageOn);
+  return added;
+}
+
 // 能力 5 语义命名：泛型名（图标/文字/区块/按钮/列表项…）继承最近具名祖先——「卡片-设置·图标」「区块-设置·文字」。
 // 放在所有按 name 查找的交互生成之后，只改可读名，不动几何/交互。
 // 面板内「关闭/取消」按钮兜底：面板被固定包装（pinPanel_*）后，探针原来绑的 hide 目标可能
@@ -10325,6 +10484,11 @@ export async function importHtmlToRp1Spec(input, {
       const _mm = applyModalMerging(state);
       if (process.env.ZEE_DEBUG && _mm) console.error('[dbg] modal panels merged', _mm);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] modal merge failed:', e && e.stack ? e.stack : e); }
+    // R-03：列表项整组显隐折叠（u7 筛选逐子控件 show/hide → 卡片面板 1 条）
+    try {
+      const _vg = applyVisibilityGroups(state);
+      if (process.env.ZEE_DEBUG && _vg) console.error('[dbg] visibility groups folded', _vg);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] visibility groups failed:', e && e.stack ? e.stack : e); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }
