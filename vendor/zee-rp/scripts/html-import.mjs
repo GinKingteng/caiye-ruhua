@@ -8936,6 +8936,219 @@ function applyFixedPanels(state) {
   return added;
 }
 
+// R-02（2027-01-01）：交互才出现的多个弹窗合并成「一个动态面板 + 多个状态」。
+// 用户原话：「多个弹窗应该是动态面板不同状态切换」「交互才出现的应该置于底层隐藏，触发后才显示放出来，关闭后应该置于底层，不可见」。
+// 做法：同一父下的弹窗类动态面板（probe 折叠的「弹窗-/浮层-」隐藏面板 + applyFixedPanels 包装的遮罩级固定隐藏面板）
+// 合并到第一个面板（宿主）的 states 里（s1..sN）；改写所有动作 target；打开：setPanelState 切状态 → show（lightbox）→ bring-to-front；
+// 关闭：hide → send-to-back。宿主初始 hidden 且位于同父 children 最前（置底）。
+function applyModalMerging(state) {
+  if (!state || !state.rootNode) return 0;
+  const root = state.rootNode;
+  const parentOf = state.parentOf || null;
+  const isModalPanel = (n) => {
+    if (!n || n.type !== 'dynamic-panel' || !Array.isArray(n.states) || !n.states.length) return false;
+    if (n.hidden !== true) return false;
+    const nm = String(n.name || '');
+    if (/^(弹窗|浮层)/.test(nm)) return true;
+    if (/^pinPanel_/.test(String(n.id || ''))) {
+      const w = Number(n.w) || 0, h = Number(n.h) || 0;
+      return w >= 400 && h >= 300; // 全屏遮罩级固定浮层＝弹窗；toast 等小提示（≤320x200）不算
+    }
+    return false;
+  };
+  const likeActions = (arr) => Array.isArray(arr) && arr.length && arr.every(a => a && typeof a === 'object' && (typeof a.type === 'string' || Array.isArray(a.cases) || Array.isArray(a.actions)));
+  const mapActionList = (v, cb) => {
+    if (Array.isArray(v)) {
+      let list = v;
+      if (likeActions(list)) {
+        list = cb(list);
+        for (const a of list) {
+          if (!a || typeof a !== 'object') continue;
+          if (Array.isArray(a.actions)) a.actions = mapActionList(a.actions, cb);
+          if (Array.isArray(a.cases)) for (const c of a.cases) if (c && Array.isArray(c.actions)) c.actions = mapActionList(c.actions, cb);
+          if (Array.isArray(a.then)) a.then = mapActionList(a.then, cb);
+          if (Array.isArray(a.else)) a.else = mapActionList(a.else, cb);
+        }
+        return list;
+      }
+      return list.map(x => (x && typeof x === 'object' ? mapActionList(x, cb) : x));
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        if (k === 'when' || k === 'label' || k === 'name') continue;
+        v[k] = mapActionList(v[k], cb);
+      }
+    }
+    return v;
+  };
+  const statesOfOld = new Map(); // oldPanelId → Map(oldStateId → newStateId)
+  const hostOf = new Map();      // oldPanelId → hostPanelId
+  const modalHosts = new Set();  // 所有弹窗宿主（合并后的 + 未合并的单弹窗）
+  const showState = new WeakMap(); // show 动作 → 新状态 id（来自旧面板的打开动作）
+  const merged = [];             // 被合并的旧面板（非 host）
+  let mergedCount = 0;
+  const baseName = (p) => String(p.name || '').replace(/^(弹窗|浮层|卡片|区块|抽屉|菜单)[-·:：\s]+/, '').replace(/·固定$/, '').replace(/\s*\(\d+\)$/, '').trim() || '默认';
+  const collect = (parent) => {
+    const arr = Array.isArray(parent.children) ? parent.children : null;
+    if (arr) {
+      const modals = arr.filter(isModalPanel);
+      if (modals.length >= 2) {
+        const host = modals[0];
+        const idsOf = (n) => { const s = new Set(); (function w(x){ if (!x || typeof x !== 'object') return; if (x.id != null) s.add(String(x.id)); for (const c of (x.children||[])) w(c); for (const st of (x.states||[])) w(st && st.root); })(n); return s; };
+        const hostIds = idsOf(host);
+        const others = [];
+        for (const p of modals.slice(1)) {
+          let clash = false;
+          for (const id of idsOf(p)) if (hostIds.has(id)) { clash = true; break; }
+          if (!clash) others.push(p);
+        }
+        if (others.length) {
+          const newW = Math.max(...modals.map(p => Number(p.w) || 0)) || Number(host.w) || 0;
+          const newH = Math.max(...modals.map(p => Number(p.h) || 0)) || Number(host.h) || 0;
+          // 宿主自身状态名可读化（「默认」→ 面板名去前缀/固定后缀）
+          for (const st of host.states) if (st && (!st.name || st.name === '默认')) st.name = baseName(host);
+          const usedNames = new Set(host.states.map(st => String((st && st.name) || '')));
+          const hostStateIds = new Set(host.states.map(st => String((st && st.id) || '')));
+          for (const p of [host, ...others]) {
+            const map = new Map();
+            const oldSids = p.states.map(st => String(st && st.id));
+            for (let si = 0; si < p.states.length; si++) {
+              const st = p.states[si];
+              if (!st) continue;
+              let newSid = oldSids[si];
+              const rootEl = st.root;
+              const dx = Math.round((newW - (Number(p.w) || 0)) / 2);
+              const dy = Math.round((newH - (Number(p.h) || 0)) / 2);
+              if (p !== host) {
+                let k = hostStateIds.size + 1;
+                while (hostStateIds.has('s' + k)) k++;
+                newSid = 's' + k;
+                hostStateIds.add(newSid);
+                let sn = baseName(p);
+                if (st.name && st.name !== '默认') sn = `${sn}-${st.name}`;
+                const baseSn = sn; let sni = 2;
+                while (usedNames.has(sn)) sn = `${baseSn} ${sni++}`;
+                usedNames.add(sn);
+                host.states.push({ id: newSid, name: sn, root: rootEl });
+              }
+              if (rootEl) {
+                rootEl.w = newW; rootEl.h = newH;
+                if (p !== host) rootEl.id = `${host.id}_${newSid}_root`;
+                if (dx || dy) for (const ch of (rootEl.children || [])) { ch.x = (Number(ch.x) || 0) + dx; ch.y = (Number(ch.y) || 0) + dy; }
+                if (p !== host && parentOf) {
+                  const fix = (nd, par) => { parentOf.set(nd, par); for (const c of (nd.children || [])) fix(c, nd); for (const s2 of (nd.states || [])) if (s2 && s2.root) fix(s2.root, nd); };
+                  fix(rootEl, host);
+                }
+              }
+              map.set(oldSids[si], newSid);
+            }
+            statesOfOld.set(String(p.id), map);
+            hostOf.set(String(p.id), String(host.id));
+            if (p !== host) merged.push(p);
+          }
+          host.w = newW; host.h = newH;
+          for (const p of others) {
+            const i = arr.indexOf(p);
+            if (i >= 0) arr.splice(i, 1);
+            if (parentOf) parentOf.delete(p);
+          }
+          // host 置底（同父 children 最前）
+          const hi = arr.indexOf(host);
+          if (hi > 0) { arr.splice(hi, 1); arr.unshift(host); }
+          // 面板名保留各状态可读名（如「弹窗（规则须知、任务详情）」）：Axure 里一眼看清这个面板有哪些弹窗状态；
+          // 既有依赖面板名（按浮层名找 show/hide 目标）的检查也因此仍能匹配。
+          const pfx = modals.every(p => /^浮层/.test(String(p.name || ''))) ? '浮层' : '弹窗';
+          const stNames = host.states.map(st => String((st && st.name) || '')).filter(Boolean);
+          host.name = stNames.length ? `${pfx}（${stNames.join('、')}）` : pfx;
+          mergedCount++;
+        }
+      }
+    }
+    for (const c of [...(arr || [])]) collect(c);
+    for (const st of (parent.states || [])) if (st && st.root) collect(st.root);
+  };
+  collect(root);
+
+  // 未合并的单弹窗也纳入「打开置顶 / 关闭置底」增强
+  (function w(n) { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } if (isModalPanel(n) && !merged.includes(n)) modalHosts.add(String(n.id)); for (const c of (n.children || [])) w(c); for (const st of (n.states || [])) w(st && st.root); })(root);
+  for (const m of merged) modalHosts.add(hostOf.get(String(m.id)));
+
+  // 改写所有动作 target（旧面板/state → 宿主/新 state）
+  if (merged.length) {
+    const remap = (t) => {
+      if (typeof t !== 'string') return t;
+      const i = t.indexOf('/');
+      const head = i < 0 ? t : t.slice(0, i);
+      const map = statesOfOld.get(head);
+      if (!map) return t;
+      const hostId = hostOf.get(head);
+      if (i < 0) return hostId;
+      const rest = t.slice(i + 1);
+      const j = rest.indexOf('/');
+      const sid = j < 0 ? rest : rest.slice(0, j);
+      const tail = j < 0 ? '' : rest.slice(j);
+      const ns = map.get(sid) || map.get('s1') || 's1';
+      return hostId + '/' + ns + tail;
+    };
+    const rewrite = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(rewrite); return; }
+      if (typeof n.target === 'string') {
+        const head = n.target.split('/')[0];
+        const map = statesOfOld.get(head);
+        if (map) {
+          if ((n.type === 'show' || n.type === 'toggle') && n.target === head && !showState.has(n)) {
+            showState.set(n, map.get('s1') || 's1');
+          }
+          n.target = remap(n.target);
+        }
+      }
+      if (n.type === 'set-panel-state' && typeof n.target === 'string' && typeof n.state === 'string') {
+        const map = statesOfOld.get(n.target.split('/')[0]);
+        if (map) n.state = map.get(n.state) || n.state;
+      }
+      for (const k of Object.keys(n)) {
+        if (k === 'when' || k === 'label') continue;
+        const v = n[k];
+        if (v && typeof v === 'object') rewrite(v);
+      }
+    };
+    (function w(n) { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach(w); return; } for (const st of (n.states || [])) w(st && st.root); for (const c of (n.children || [])) w(c); if (n.on && typeof n.on === 'object') rewrite(n.on); })(root);
+    // 页面级事件（如 on.keyup 的 Esc 关闭弹窗）同样引用旧面板 id
+    if (state.pageOn && typeof state.pageOn === 'object') rewrite(state.pageOn);
+  }
+
+  // 打开：setPanelState（来自被合并旧面板）→ show → bring-to-front；关闭：hide → send-to-back
+  if (modalHosts.size) {
+    const enhance = (list) => {
+      const out = [];
+      for (const a of list) {
+        if (!a || typeof a !== 'object') { out.push(a); continue; }
+        const base = typeof a.target === 'string' ? a.target.split('/')[0] : null;
+        if (a.type === 'show' && base && modalHosts.has(base)) {
+          const st = showState.get(a);
+          if (st && !out.some(x => x && x.type === 'set-panel-state' && x.target === base)) out.push({ type: 'set-panel-state', target: base, state: st });
+          out.push(a);
+          if (!list.some(x => x && x.type === 'bring-to-front' && x.target === base)) out.push({ type: 'bring-to-front', target: base });
+        } else if (a.type === 'hide' && base && modalHosts.has(base)) {
+          out.push(a);
+          if (!list.some(x => x && x.type === 'send-to-back' && x.target === base)) out.push({ type: 'send-to-back', target: base });
+        } else out.push(a);
+      }
+      return out;
+    };
+    (function w(n) {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(w); return; }
+      if (n.on && typeof n.on === 'object') n.on = mapActionList(n.on, enhance);
+      for (const st of (n.states || [])) w(st && st.root);
+      for (const c of (n.children || [])) w(c);
+    })(root);
+    if (state.pageOn && typeof state.pageOn === 'object') state.pageOn = mapActionList(state.pageOn, enhance);
+  }
+  return mergedCount;
+}
+
 // 能力 5 语义命名：泛型名（图标/文字/区块/按钮/列表项…）继承最近具名祖先——「卡片-设置·图标」「区块-设置·文字」。
 // 放在所有按 name 查找的交互生成之后，只改可读名，不动几何/交互。
 // 面板内「关闭/取消」按钮兜底：面板被固定包装（pinPanel_*）后，探针原来绑的 hide 目标可能
@@ -10091,6 +10304,11 @@ export async function importHtmlToRp1Spec(input, {
       const _pc = applyPanelCloseButtons(state);
       if (process.env.ZEE_DEBUG && _pc) console.error('[dbg] panel close buttons added', _pc);
     } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] panel close failed:', e && e.message); }
+    // R-02：多个弹窗合并成「一个动态面板 + 多状态」；打开切状态并置顶、关闭隐藏并置底
+    try {
+      const _mm = applyModalMerging(state);
+      if (process.env.ZEE_DEBUG && _mm) console.error('[dbg] modal panels merged', _mm);
+    } catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] modal merge failed:', e && e.stack ? e.stack : e); }
     if (!(nativeWidgets && nativeWidgets.detectOnly)) {
       try { annotateNativeTableModels(extracted.nativeTables, state, tableHarvest); }
       catch (e) { if (process.env.ZEE_DEBUG) console.error('[dbg] annotate native tables failed:', e && e.message); }

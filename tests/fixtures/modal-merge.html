@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>多弹窗合并多状态</title>
+<style>
+body{margin:0;font:14px -apple-system,sans-serif}
+.nav{display:flex;gap:12px}
+.nav-item{padding:8px 14px;background:#eef;border-radius:6px}
+.btn{padding:8px 14px;background:#4f7cff;color:#fff;border:0;border-radius:6px}
+.modal-bg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4)}
+.modal-bg.open{display:flex}
+.modal{width:300px;background:#fff;padding:20px;border-radius:10px}
+</style></head><body>
+<div class="nav"><div class="nav-item">首页</div><div class="nav-item">产品</div></div>
+<div style="padding:16px;display:flex;gap:10px">
+ <button class="btn" onclick="document.getElementById('modalA').classList.add('open')">打开新建弹窗</button>
+ <button class="btn" onclick="document.getElementById('modalB').classList.add('open')">打开删除弹窗</button>
+</div>
+<div class="modal-bg" id="modalA" role="dialog" aria-modal="true">
+ <div class="modal"><h3>新建用户</h3><button onclick="document.getElementById('modalA').classList.remove('open')">关闭</button></div>
+</div>
+<div class="modal-bg" id="modalB" role="dialog" aria-modal="true">
+ <div class="modal"><h3>确认删除</h3><button onclick="document.getElementById('modalB').classList.remove('open')">关闭</button></div>
+</div>
+</body></html>
