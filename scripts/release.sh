@@ -72,6 +72,27 @@ echo "== 4.1c/5 交互结构门禁（ix-gate：rp-read 读 .rp 结构断言）==
 # 自起隔离实例（随机端口 + 临时数据），不依赖 7799 的状态；断言页数/动作数/页面引用/悬空引用/命名可读。
 "$NODE" "$HERE/scripts/ix-gate.mjs"
 
+echo "== 4.1d/5 通用性回归门禁（15 用户样例 + 基线对比）=="
+# 2027-01-01：整组显隐折叠曾把 u6 表单字段区块误当列表项 → 转换 500（只在批量重转时暴露）。
+# 样例 manifest/基线与仓库分开（仓库上一级 qa-evidence）；可用 CAIYE_SAMPLE_MANIFEST / CAIYE_SAMPLE_BASELINE 覆盖。
+# 转换失败、converted 下降、rpBytes/actions 增长 >20% 即 exit 1，由 set -e 拦住发布；样例缺文件时明确打印未验证。
+SAMPLE_MANIFEST="${CAIYE_SAMPLE_MANIFEST:-$HERE/../qa-evidence/2027-01-01-caiye-recheck/generality-gate-manifest-2027-01-01.json}"
+SAMPLE_BASELINE="${CAIYE_SAMPLE_BASELINE:-$HERE/../qa-evidence/2027-01-01-caiye-recheck/generality-gate-baseline-2027-01-01.json}"
+if [ -f "$SAMPLE_MANIFEST" ] && [ -f "$SAMPLE_BASELINE" ]; then
+  "$NODE" "$HERE/scripts/sample-regression-gate.mjs" --manifest "$SAMPLE_MANIFEST" --prev "$SAMPLE_BASELINE" --json /tmp/caiye-sample-gate.json | tail -8
+else
+  echo "  ！未验证：缺样例 manifest 或基线（$SAMPLE_MANIFEST）"
+fi
+
+echo "== 4.1e/5 全量单测（node --test tests/*.test.mjs）=="
+# 与之前手动跑的全量单测同一命令；输出存 /tmp，失败时 tail 出失败详情再退出（set -e 下 if 保护）。
+if ! "$NODE" --test --test-force-exit --test-concurrency=2 --test-timeout=240000 "$HERE"/tests/*.test.mjs > /tmp/caiye-full-tests.log 2>&1; then
+  tail -60 /tmp/caiye-full-tests.log
+  echo "  ！全量单测失败（/tmp/caiye-full-tests.log）"
+  exit 1
+fi
+grep -E "^ℹ (tests|pass|fail|skipped)" /tmp/caiye-full-tests.log | tail -4
+
 # UI 走查：只测「用户一上手会碰、且一碰就能看见」的路径。
 # 线上出过的两个 P0（只读输入框、tab 切回像死了）两个接口测试都抓不到，必须靠它。
 PORT=7799 "$NODE" "$HERE/scripts/ui-check.mjs" | tail -4
