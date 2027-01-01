@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><title>内联函数调用显示弹窗</title>
+<style>
+body{margin:0;font:14px -apple-system,sans-serif}
+.btn{padding:8px 14px;background:#4f7cff;color:#fff;border:0;border-radius:6px}
+.modal-bg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4)}
+.modal-bg.open{display:flex}
+.modal{width:300px;background:#fff;padding:20px;border-radius:10px}
+</style></head><body>
+<div style="padding:16px;display:flex;gap:10px">
+ <button class="btn" onclick="askDelete(1)">删除</button>
+</div>
+<div class="modal-bg" id="deleteModal" role="dialog" aria-modal="true">
+ <div class="modal"><h3>确认删除</h3><button onclick="closeModal('deleteModal')">取消</button></div>
+</div>
+<script>
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+function askDelete(id){ openModal('deleteModal'); }
+</script>
+</body></html>

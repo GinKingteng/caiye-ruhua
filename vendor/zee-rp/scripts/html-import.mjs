@@ -545,6 +545,22 @@ async function probeDynamicOverlays() {
       if (oc) {
         // 函数名/语句里有显示隐藏动作（openDetail('t1') / style.display / classList.add）
         if (ONCLICK_VERB.test(oc)) score += 2;
+        // 内联 onclick 只是调用页面函数（askDelete(1) → openModal('deleteModal') → classList.add）时，
+        // 函数名里没有 open/show，旧打分 0 → 探针从不点「删除」，确认删除弹窗的触发就丢了（houtai）。
+        // 读函数体（含被调用的一层页面函数）判断它是否做显示/隐藏/切状态 → 作为候选。
+        try {
+          const call = /^\s*([A-Za-z_$][\w$]*)\s*\(/.exec(oc);
+          const fn = call && window[call[1]];
+          if (typeof fn === 'function') {
+            let src = Function.prototype.toString.call(fn).slice(0, 4000);
+            const names = new Set((src.match(/\b[A-Za-z_$][\w$]*\s*\(/g) || []).map(s => s.replace(/\s*\($/, '')));
+            for (const nm of [...names].slice(0, 8)) {
+              const f2 = window[nm];
+              if (typeof f2 === 'function' && f2 !== fn) { try { src += Function.prototype.toString.call(f2).slice(0, 2000); } catch (e) {} }
+            }
+            if (/open|show|toggle|display|classList|style\s*\.|addEventListener|modal|dialog|\.hidden|removeAttribute|setAttribute/i.test(src)) score += 2;
+          }
+        } catch (e) {}
         const refs = oc.match(/getElementById\(['"][^'"]+['"]\)|querySelector\(['"]#[^'"\s]+['"]\)/g) || [];
         for (const frag of refs) {
           const idm = frag.match(/\(['"]#?([^'"\s]+)['"]\)/);
