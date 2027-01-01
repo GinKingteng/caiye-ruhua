@@ -8950,7 +8950,7 @@ function applyFixedPanels(state) {
     let conflict = false;
     for (const nd of all) {
       if (!nd.on || typeof nd.on !== 'object' || ids.has(String(nd.id))) continue;
-      const scanCond = (v) => { if (conflict) return; if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(scanCond); return; } for (const k of Object.keys(v)) { const x = v[k]; if (typeof x === 'string' && ids.has(x) && (k === 'ref' || k === 'name' || k === 'args')) { conflict = true; return; } stop: { scanCond(x); } } };
+      const scanCond = (v) => { if (conflict) return; if (typeof v === 'string') { if (ids.has(v)) conflict = true; return; } if (!v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(scanCond); return; } for (const k of Object.keys(v)) { const x = v[k]; if (typeof x === 'string' && ids.has(x) && (k === 'ref' || k === 'name' || k === 'args')) { conflict = true; return; } stop: { scanCond(x); } } };
       const walkOn = (v) => { if (conflict || !v || typeof v !== 'object') return; if (Array.isArray(v)) { v.forEach(walkOn); return; } if (v.when !== undefined) scanCond(v.when); for (const k of Object.keys(v)) if (k !== 'when') walkOn(v[k]); };
       walkOn(nd.on);
     }
